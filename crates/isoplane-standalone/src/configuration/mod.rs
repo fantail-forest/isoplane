@@ -13,10 +13,12 @@ pub(crate) mod offline;
 mod releases;
 pub use releases::RuntimeRelease;
 mod profile;
+use isoplane_contracts::config::AppManifest;
 use isoplane_providers::application_metadata_source::ConfiguredHosts;
+use isoplane_sandbox::wasm_sandbox::{ConnectionLimits, SandboxProfile};
 pub(crate) use profile::initialization_network;
 use std::{
-    collections::BTreeSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -73,7 +75,8 @@ pub enum FieldViolation {
 /// A loaded, verified trust bundle stays pinned to one immutable input set.
 pub(crate) struct ValidatedConfiguration {
     inputs: Arc<CommandInputs>,
-    profile: isoplane_sandbox::wasm_sandbox::SandboxProfile,
+    profile: SandboxProfile,
+    connections: ConnectionLimits,
 }
 impl ValidatedConfiguration {
     pub(crate) fn inputs(&self) -> &CommandInputs {
@@ -82,7 +85,10 @@ impl ValidatedConfiguration {
     pub(crate) fn shared_inputs(&self) -> Arc<CommandInputs> {
         self.inputs.clone()
     }
-    pub(crate) fn profile(&self) -> isoplane_sandbox::wasm_sandbox::SandboxProfile {
+    pub(crate) fn connections(&self) -> ConnectionLimits {
+        self.connections
+    }
+    pub(crate) fn profile(&self) -> SandboxProfile {
         self.profile.clone()
     }
 }
@@ -127,29 +133,29 @@ impl ServerConfiguration {
             source,
         })?;
         let mut config = CommandInputs::from_toml(&text)?;
-        if config.data_dir.is_relative() {
-            config.data_dir = parent.join(&config.data_dir);
-        }
-        {
-            for entry in &mut config.application_settings {
-                if let Some(file) = &mut entry.configuration_file {
-                    if file.is_relative() {
-                        *file = parent.join(&*file);
-                    }
-                }
+        let resolve = |value: &mut PathBuf| {
+            if value.is_relative() {
+                *value = parent.join(&*value);
             }
-            if let Some(preparation) = &mut config.preparation {
-                if let Some(directory) = &mut preparation.runtimes {
-                    if directory.is_relative() {
-                        *directory = parent.join(&*directory);
-                    }
-                }
+        };
+        resolve(&mut config.data_dir);
+        for entry in &mut config.application_settings {
+            if let Some(file) = &mut entry.configuration_file {
+                resolve(file);
+            }
+        }
+        if let Some(directory) = config
+            .preparation
+            .as_mut()
+            .and_then(|p| p.runtimes.as_mut())
+        {
+            // An empty setting cannot stand in for the configuration directory.
+            if !directory.as_os_str().is_empty() {
+                resolve(directory);
             }
         }
         if let Some(bundle) = &mut config.trust.bundle {
-            if bundle.is_relative() {
-                *bundle = parent.join(&*bundle);
-            }
+            resolve(bundle);
         }
         Ok(config)
     }
@@ -157,12 +163,14 @@ impl ServerConfiguration {
     pub(crate) fn validate(
         inputs: CommandInputs,
     ) -> Result<ValidatedConfiguration, ConfigurationError> {
-        Self::limits(&inputs)?;
-        Self::routes(
-            inputs.apps.iter().map(|app| (&app.manifest, &app.hosts)),
-            inputs.engine.memory_limit_mib << 20,
-        )?;
+        let connections = Self::limits(&inputs)?;
+        let mut routes = ApplicationRoutes::default();
         for app in &inputs.apps {
+            routes.insert(
+                &app.manifest,
+                &app.hosts,
+                inputs.engine.memory_limit_mib << 20,
+            )?;
             if let Some(pin) = &app.runtime_release {
                 pin.validate()?;
             } else if !cfg!(feature = "local-build") {
@@ -190,6 +198,7 @@ impl ServerConfiguration {
         Ok(ValidatedConfiguration {
             inputs: Arc::new(inputs),
             profile,
+            connections,
         })
     }
 
@@ -205,7 +214,7 @@ impl ServerConfiguration {
             .transpose()
     }
 
-    fn limits(config: &CommandInputs) -> Result<(), FieldViolation> {
+    fn limits(config: &CommandInputs) -> Result<ConnectionLimits, FieldViolation> {
         if config.owner.trim().is_empty() {
             return Err(FieldViolation::Owner);
         }
@@ -216,28 +225,26 @@ impl ServerConfiguration {
             });
         }
         config.engine.validate()?;
-        {
-            isoplane_local::settings::validate(&config.application_settings)
-                .map_err(|e| FieldViolation::Settings(e.to_string()))?;
-            for settings in &config.application_settings {
-                if !config
-                    .apps
-                    .iter()
-                    .any(|app| app.manifest.name == settings.application)
-                {
-                    return Err(FieldViolation::Settings(format!(
-                        "settings for `{}` must belong to a configured application and host owner",
-                        settings.application
-                    )));
-                }
+        isoplane_local::settings::validate(&config.application_settings)
+            .map_err(|e| FieldViolation::Settings(e.to_string()))?;
+        for settings in &config.application_settings {
+            if !config
+                .apps
+                .iter()
+                .any(|app| app.manifest.name == settings.application)
+            {
+                return Err(FieldViolation::Settings(format!(
+                    "settings for `{}` must belong to a configured application and host owner",
+                    settings.application
+                )));
             }
-            config.host.validate()?;
-            config.connection_limits()?;
-            if let Some(preparation) = &config.preparation {
-                preparation
-                    .validate()
-                    .map_err(|e| FieldViolation::Preparation(e.to_string()))?;
-            }
+        }
+        config.host.validate()?;
+        let connections = config.connection_limits()?;
+        if let Some(preparation) = &config.preparation {
+            preparation
+                .validate()
+                .map_err(|e| FieldViolation::Preparation(e.to_string()))?;
         }
         if config.response_queue_bytes == 0 {
             return Err(FieldViolation::ZeroResponseQueue);
@@ -246,55 +253,64 @@ impl ServerConfiguration {
         if config.admin.limits.max_connections.get() > tokio::sync::Semaphore::MAX_PERMITS {
             return Err(FieldViolation::Diagnostics);
         }
-        Ok(())
+        Ok(connections)
     }
 
-    /// Validate the routing and memory fields common to operator configuration
-    /// and live receipts. Only the operator supplies runtime release pins.
-    pub(crate) fn routes<'a>(
-        applications: impl IntoIterator<
-            Item = (
-                &'a isoplane_contracts::config::AppManifest,
-                &'a ConfiguredHosts,
-            ),
-        >,
+    /// Live activation has a single receipt. The installation owns conflicts
+    /// against previously selected applications.
+    pub(crate) fn activation(
+        manifest: &AppManifest,
+        hosts: &ConfiguredHosts,
         memory_ceiling: u64,
     ) -> Result<(), ConfigurationError> {
-        let mut hosts = std::collections::HashMap::new();
-        let mut names = BTreeSet::new();
-        for (manifest, routes) in applications {
-            if !names.insert(&manifest.name) {
+        ApplicationRoutes::default().insert(manifest, hosts, memory_ceiling)
+    }
+}
+
+#[derive(Default)]
+struct ApplicationRoutes<'a> {
+    names: HashSet<&'a str>,
+    hosts: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> ApplicationRoutes<'a> {
+    fn insert(
+        &mut self,
+        manifest: &'a AppManifest,
+        routes: &'a ConfiguredHosts,
+        memory_ceiling: u64,
+    ) -> Result<(), ConfigurationError> {
+        if !self.names.insert(&manifest.name) {
+            return Err(ConfigurationError::Conflict(format!(
+                "duplicate app name {}",
+                manifest.name
+            )));
+        }
+        if manifest.name.trim().is_empty() || routes.entries().len() == 0 {
+            return Err(FieldViolation::Routing(
+                "each application needs a name and at least one host".into(),
+            )
+            .into());
+        }
+        for name in routes.entries() {
+            let host = name.map_err(|host| {
+                FieldViolation::Routing(format!(
+                    "invalid host {host:?}, supply a hostname without a scheme, path or port"
+                ))
+            })?;
+            if let Some(previous) = self.hosts.insert(host, &manifest.name) {
                 return Err(ConfigurationError::Conflict(format!(
-                    "duplicate app name {}",
+                    "host `{host}` is repeated by `{previous}` and `{}`",
                     manifest.name
                 )));
             }
-            if manifest.name.trim().is_empty() || routes.entries().len() == 0 {
-                return Err(FieldViolation::Routing(
-                    "each application needs a name and at least one host".into(),
-                )
-                .into());
-            }
-            for name in routes.entries() {
-                let host = name.map_err(|host| {
-                    FieldViolation::Routing(format!(
-                        "invalid host {host:?}, supply a hostname without a scheme, path or port"
-                    ))
-                })?;
-                if let Some(previous) = hosts.insert(host, &manifest.name) {
-                    return Err(ConfigurationError::Conflict(format!(
-                        "host `{host}` is repeated by `{previous}` and `{}`",
-                        manifest.name
-                    )));
-                }
-            }
-            if manifest.memory_max_bytes() > memory_ceiling {
-                return Err(FieldViolation::InvalidEngine(format!(
-                    "application `{}` exceeds engine memory_limit_mib",
-                    manifest.name
-                ))
-                .into());
-            }
+        }
+        if manifest.memory_max_bytes() > memory_ceiling {
+            return Err(FieldViolation::InvalidEngine(format!(
+                "application `{}` exceeds engine memory_limit_mib",
+                manifest.name
+            ))
+            .into());
         }
 
         Ok(())

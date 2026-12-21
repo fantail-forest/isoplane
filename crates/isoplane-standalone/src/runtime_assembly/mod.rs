@@ -319,8 +319,8 @@ impl RuntimeAssembly {
             .map(|inventory| inventory.policies(&settings.apps, &sandbox))
             .transpose()?
             .unwrap_or_default();
-        let outgoing = ConnectionSettings::system(settings.connection_limits()?)?
-            .with_destinations(destinations);
+        let outgoing =
+            ConnectionSettings::system(verified.connections())?.with_destinations(destinations);
         let retirements = providers.artifacts.retirements();
         #[cfg(not(feature = "rust-guests"))]
         let services = OperationServices::new(outgoing);

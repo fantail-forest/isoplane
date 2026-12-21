@@ -265,7 +265,7 @@ impl CommandInputs {
         })
     }
     /// Validated outbound connection budgets.
-    pub fn connection_limits(
+    pub(super) fn connection_limits(
         &self,
     ) -> Result<isoplane_sandbox::wasm_sandbox::ConnectionLimits, FieldViolation> {
         isoplane_sandbox::wasm_sandbox::ConnectionLimits::new(

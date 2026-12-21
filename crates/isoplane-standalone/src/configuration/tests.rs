@@ -38,6 +38,7 @@ owner = "operator"
 [[apps]]
 hosts = ["api.example"]
 manifest = { name = "a" }
+runtime_release = { name = "sdk", sdk_version = "1.2.3", public_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" }
 [[apps]]
 hosts = ["API.example"]
 manifest = { name = "b" }
@@ -49,6 +50,29 @@ manifest = { name = "b" }
         Err(ConfigurationError::Conflict(_))
     ));
 }
+
+#[test]
+fn a_later_route_conflict_cannot_hide_an_invalid_runtime_release() {
+    let config = CommandInputs::from_toml(
+        r#"
+owner = "operator"
+[[apps]]
+manifest = { name = "first" }
+hosts = ["api.example"]
+runtime_release = { name = "sdk", sdk_version = "latest", public_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" }
+[[apps]]
+manifest = { name = "second" }
+hosts = ["api.example"]
+"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        ServerConfiguration::validate(config),
+        Err(ConfigurationError::InvalidField(FieldViolation::Preparation(reason)))
+            if reason.contains("exact SDK version")
+    ));
+}
+
 #[test]
 fn printed_configuration_preserves_operational_budgets() {
     let mut config = CommandInputs::from_toml(
