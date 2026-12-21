@@ -2,7 +2,7 @@ use crate::execution_engine::accounting::statistics::Count;
 use std::{sync::Arc, time::Duration};
 
 use isoplane_contracts::guest::status::PollStatus;
-use isoplane_sandbox::wasm_sandbox::{Completion, EntryError, ExecutionControl, SliceReport};
+use isoplane_sandbox::wasm_sandbox::{Completion, EntryError, SliceReport};
 
 use super::{BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason};
 use crate::execution_engine::{instances::Reuse, state::SettlementLease};
@@ -107,7 +107,7 @@ impl InvocationCompletion {
         let closed_response = slot
             .scopes()
             .dispatch(did)
-            .filter(|dispatch| dispatch.scope.has_reply())
+            .filter(|dispatch| dispatch.has_reply())
             .and_then(|_| slot.scopes().platform().finished_stream(did));
         let completion = if slice_completion == Completion::Cancelled
             && !slot
@@ -159,7 +159,7 @@ impl InvocationCompletion {
                 let streams = slot
                     .scopes()
                     .dispatch(did)
-                    .is_some_and(|dispatch| dispatch.scope.has_reply());
+                    .is_some_and(|dispatch| dispatch.has_reply());
                 use isoplane_sandbox::wasm_sandbox::ReplyOutput;
                 let (streaming_open, reply) = match slot
                     .scopes()

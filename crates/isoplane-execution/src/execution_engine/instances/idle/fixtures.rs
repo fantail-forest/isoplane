@@ -1,6 +1,6 @@
 //! Isolated pool exercises do not need a deployed executable.
 use super::*;
-use crate::execution_engine::state::scope::{InstanceExecution, LivePlatform};
+use crate::execution_engine::state::scope::InstanceExecution;
 use isoplane_sandbox::wasm_sandbox::{testing::InstanceSource, InstanceStore};
 
 pub(in crate::execution_engine) struct FixturePool {
@@ -35,8 +35,8 @@ impl FixturePool {
         }
         let id = InstanceId::issue().unwrap();
         let ctx = make(id);
-        let guest = self.source.activate(LivePlatform::boxed(ctx.clone()))?;
-        let store = InstanceStore::fixture(ctx.clone(), guest);
+        let guest = self.source.activate(Box::new(ctx.bindings()))?;
+        let store = InstanceStore::fixture(ctx.test_platform().clone(), guest);
         Ok((
             Arc::new(ResidentInstance::fixture(ctx, store)),
             Allocation::Restored,

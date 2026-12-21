@@ -83,7 +83,7 @@ fn vtable_with_resolver(
         Some(rt),
     ));
     ctx.begin_dispatch(1_000, 1);
-    let bindings = LivePlatform::new(ctx.clone());
+    let bindings = ctx.bindings();
     Vt {
         ctx,
         bindings,
@@ -340,7 +340,7 @@ async fn cancelling_a_future_through_the_import_cannot_affect_another_instance()
         Some(owner.ctx.test_runtime().clone()),
     );
     other_context.begin_dispatch(1_000, 1);
-    let mut other = LivePlatform::new(Arc::new(other_context));
+    let mut other = other_context.bindings();
     let cancel = || GuestImport {
         import: HostImport::FutureCancel,
         payload: &[],

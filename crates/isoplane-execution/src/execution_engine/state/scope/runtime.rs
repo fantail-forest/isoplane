@@ -1,8 +1,14 @@
 use crate::execution_engine::{
+    accounting::{
+        reactor::{Attribution, TaskUsage},
+        ApplicationUsage,
+    },
     background::BackgroundSignals,
-    callbacks::{CompletionPort, InstanceCallbacks},
+    callbacks::CompletionPort,
+    operations::InstanceOperations,
 };
 use isoplane_contracts::identity::InstanceId;
+use isoplane_sandbox::wasm_sandbox::DispatchScope;
 use isoplane_sandbox::wasm_sandbox::{InstancePlatform, OperationContext};
 use std::sync::{Arc, Weak};
 
@@ -39,6 +45,63 @@ pub struct OperationRuntime {
     reactor: tokio::runtime::Handle,
 }
 
+/// The resident's account and metering fixed at activation. The guest can
+/// only report through the narrower port bound to one of its dispatches.
+pub(super) struct ResidentOperations {
+    host: Arc<OperationRuntime>,
+    account: InstanceOperations,
+    meters: Arc<ApplicationUsage>,
+    instance: InstanceId,
+}
+
+impl ResidentOperations {
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn host(&self) -> &Arc<OperationRuntime> {
+        &self.host
+    }
+
+    pub(super) fn has_runnable(&self) -> bool {
+        self.host.futures.has_runnable(self.instance)
+    }
+
+    pub(super) fn has_retained(&self) -> bool {
+        self.host.futures.pending_total(self.instance) > 0
+            || self.host.futures.has_background_ready(self.instance)
+    }
+
+    pub(super) fn connections(&self) -> u64 {
+        self.host.services.instance_connections(self.instance)
+    }
+
+    /// Retained operations keep their generation and allowance across idle periods.
+    pub(super) fn retained(
+        &self,
+        turn: Weak<dyn RequestBackgroundTurn>,
+        attribution: Attribution,
+    ) -> Option<OperationContext> {
+        let port = CompletionPort::retained(self.account.retained()?, self.host.wake.clone(), turn);
+        Some(self.host.context(
+            port,
+            TaskUsage::new(self.meters.clone(), attribution),
+            Default::default(),
+        ))
+    }
+
+    pub(super) fn bind(
+        &self,
+        scope: &DispatchScope,
+        attribution: Attribution,
+    ) -> Option<(OperationContext, Arc<CompletionPort>)> {
+        let port = CompletionPort::new(self.account.request(scope.id())?, self.host.wake.clone());
+        let work = self.host.context(
+            port.clone(),
+            TaskUsage::new(self.meters.clone(), attribution),
+            scope.lifetime(),
+        );
+        Some((work, port))
+    }
+}
+
 impl OperationRuntime {
     pub(in crate::execution_engine) fn new(
         services: Arc<OperationServices>,
@@ -65,42 +128,32 @@ impl OperationRuntime {
         )
     }
 
-    pub(super) fn has_runnable(&self, instance: InstanceId) -> bool {
-        self.futures.has_runnable(instance)
-    }
-
-    pub(super) fn has_retained(&self, instance: InstanceId) -> bool {
-        self.futures.pending_total(instance) > 0 || self.futures.has_background_ready(instance)
-    }
-
-    pub(super) fn instance_connections(&self, instance: InstanceId) -> u64 {
-        self.services.instance_connections(instance)
-    }
-
     pub(super) fn release_instance(&self, instance: InstanceId) {
         self.futures.release_instance(instance);
     }
 
-    pub(super) fn now(&self) -> tokio::time::Instant {
-        isoplane_sandbox::wasm_sandbox::reactor_now_on(&self.reactor)
-    }
-
-    pub(super) fn bind(
-        &self,
+    pub(super) fn open(
+        self: &Arc<Self>,
         platform: &InstancePlatform,
         requests: std::num::NonZeroU16,
-        background: Weak<dyn RequestBackgroundTurn>,
-    ) -> InstanceCallbacks {
+        meters: Arc<ApplicationUsage>,
+    ) -> ResidentOperations {
+        let instance = platform.instance();
         let account = self.futures.open_instance(
-            platform.instance(),
+            instance,
             platform.resource_limits().native_handles,
             platform.limits().pending_futures_per_dispatch,
             requests,
         );
-        InstanceCallbacks::new(account, self.wake.clone(), background)
+        ResidentOperations {
+            host: self.clone(),
+            account,
+            meters,
+            instance,
+        }
     }
 
-    pub(super) fn context(
+    fn context(
         &self,
         operations: Arc<CompletionPort>,
         usage: crate::execution_engine::accounting::reactor::TaskUsage,

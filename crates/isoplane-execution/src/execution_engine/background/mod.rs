@@ -543,7 +543,7 @@ mod tests {
         pool.charge(Duration::from_secs(6));
         let attribution = Attribution::default();
         let observer: Arc<dyn Observer> = pool.clone();
-        attribution.set(&observer);
+        attribution.set(observer.clone());
         let meters = Arc::new(crate::execution_engine::accounting::ApplicationUsage::new());
         let polls = std::cell::Cell::new(0);
         let mut operation = Box::pin(TaskUsage::new(meters.clone(), attribution).measure(poll_fn(

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::{
-    ActivationError, InstancePlatform, ServingTemplate, StoreRequest, WasmSandbox,
+    ActivationError, InstancePlatform, ServingTemplate, WasmSandbox,
 };
 
 use crate::execution_engine::instances::{
@@ -59,7 +59,7 @@ impl InstanceManager {
             self.occupancy.request_limit(),
             idle.clone(),
         ));
-        let mut request = StoreRequest::new(id, ctx.clone(), backing);
+        let mut request = ctx.reserve(backing);
         let generation = entry.generation();
         let mapping = if consume_prefetch {
             generation.mapping.take()

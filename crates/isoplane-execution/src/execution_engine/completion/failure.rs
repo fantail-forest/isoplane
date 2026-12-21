@@ -191,7 +191,7 @@ impl InvocationCompletion {
             _response_settlement = turn.scopes().and_then(|scopes| {
                 let stream = scopes
                     .dispatch(did)
-                    .and_then(|dispatch| dispatch.scope.take_reply());
+                    .and_then(|dispatch| dispatch.take_reply());
                 scopes.end_dispatch(did);
                 stream.map(|stream| {
                     stream.fail(failure.code().into());
@@ -230,7 +230,7 @@ impl InvocationCompletion {
             let owner = dispatch.owner();
             failure.select(owner);
             let state = scopes.and_then(|scopes| scopes.dispatch(owner.dispatch_id()));
-            let stream = state.as_ref().and_then(|state| state.scope.take_reply());
+            let stream = state.as_ref().and_then(|state| state.take_reply());
             let _response = stream.as_ref().map(|stream| stream.clone().settlement());
             let _completion = owner.settlement();
             if let Some(stream) = stream {

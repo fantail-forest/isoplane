@@ -48,7 +48,7 @@ impl PreparationReceiver {
         let polls = Arc::new(PreparationPolls::default());
         let observer: Arc<dyn Observer> = polls.clone();
         let attribution = Attribution::default();
-        attribution.set(&observer);
+        attribution.set(observer.clone());
         let usage = TaskUsage::new(
             Arc::new(crate::execution_engine::accounting::ApplicationUsage::new()),
             attribution,
@@ -465,7 +465,7 @@ mod tests {
             ..Default::default()
         });
         context.begin_dispatch(0, 1);
-        (LivePlatform::new(Arc::new(context)), futures)
+        (context.bindings(), futures)
     }
 
     fn instance_handle(bindings: &mut LivePlatform, request: Request) -> ResourceHandle {

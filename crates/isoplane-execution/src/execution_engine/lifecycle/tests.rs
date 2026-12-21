@@ -45,17 +45,18 @@ fn an_instance_keeps_its_versions_settings_after_retirement() {
     executor.retire_module(&Revision::new("app", "v1"));
     for (slot, expected) in [(old, first.as_slice()), (new, second.as_slice())] {
         let mut actual = [0; 64];
-        let size =
-            crate::execution_engine::state::scope::LivePlatform::new(slot.test_context().clone())
-                .call_fill(
-                    GuestImport {
-                        import: isoplane_contracts::guest::imports::HostImport::RuntimeConfigGet,
-                        payload: &[],
-                        scalars: [0; 3],
-                    },
-                    &mut actual,
-                )
-                .unwrap();
+        let size = slot
+            .test_context()
+            .bindings()
+            .call_fill(
+                GuestImport {
+                    import: isoplane_contracts::guest::imports::HostImport::RuntimeConfigGet,
+                    payload: &[],
+                    scalars: [0; 3],
+                },
+                &mut actual,
+            )
+            .unwrap();
         assert_eq!(size, expected.len() as i64);
         assert_eq!(&actual[..expected.len()], expected);
     }

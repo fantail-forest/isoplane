@@ -158,6 +158,7 @@ struct State {
 /// A single accepted invocation and its attribution record. The reactor
 /// can retain this owner after a slice returns, without retaining a worker.
 pub(super) struct InvocationOwner {
+    attribution: super::accounting::reactor::Attribution,
     entry: Arc<Registration>,
     accounting: ExecutionAccounting,
     state: Mutex<State>,
@@ -191,6 +192,7 @@ impl InvocationOwner {
             ExecutionAccounting::start(entry.accounting(), record, invocation, budget)?;
         let ownership = entry.retain_work();
         Ok(Arc::new(Self {
+            attribution: Default::default(),
             accounting,
             entry,
             state: Mutex::new(State {
@@ -443,7 +445,15 @@ impl InvocationOwner {
             .map(|(reason, status)| (reason.label(), status))
     }
 
+    /// Each poll pins its observer until the interval ends. A new poll
+    /// after handover sees the retained work owner instead.
+    pub(super) fn attribution(self: &Arc<Self>) -> super::accounting::reactor::Attribution {
+        self.attribution.set(self.clone());
+        self.attribution.clone()
+    }
+
     fn donate_to(&self, background: &Arc<crate::execution_engine::background::BackgroundWork>) {
+        self.attribution.set(background.clone());
         self.state.lock().donation = Some(Arc::downgrade(background));
     }
 

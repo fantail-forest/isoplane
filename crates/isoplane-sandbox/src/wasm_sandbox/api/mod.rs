@@ -158,9 +158,6 @@ pub use context::{OperationContext, OperationServices, ResourceOwner};
 pub(super) use context::{Operation, ReactorWork};
 pub use operation::{OperationValue, ReadReservation, ResultDelivery};
 
-mod execution;
-pub use execution::{ExecutionControl, InvocationControl};
-
 mod module;
 pub use super::admission::AdmittedModule;
 pub use module::{AdmissionFault, ModuleInput, ModuleProfile, ModulePurpose};

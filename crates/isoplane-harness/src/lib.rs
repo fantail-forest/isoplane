@@ -28,7 +28,7 @@ use isoplane_sandbox::wasm_sandbox::testing::Response;
 use isoplane_sandbox::wasm_sandbox::ConnectionSettings;
 use {
     isoplane_execution::execution_engine::testing::{
-        InstanceExecution, LivePlatform, OperationRuntime, ReadySignal,
+        InstanceExecution, OperationRuntime, ReadySignal,
     },
     isoplane_sandbox::wasm_sandbox::{testing::ApplicationPolicy, OperationServices},
 };
@@ -617,7 +617,7 @@ impl ReturnedGuest {
     fn activate(&mut self) -> PrivateStore {
         let mut instance = self
             .engine
-            .open_fixture(&self.template, LivePlatform::boxed(self.context.clone()))
+            .open_fixture(&self.template, Box::new(self.context.bindings()))
             .expect("the guest must activate");
         if let Some(snapshot) = self.snapshot.take() {
             snapshot
@@ -654,7 +654,7 @@ impl ReturnedGuest {
                 .spawn(|| {
                     let mut instance = self
                         .engine
-                        .open_fixture(&self.template, LivePlatform::boxed(self.context.clone()))
+                        .open_fixture(&self.template, Box::new(self.context.bindings()))
                         .expect("the guest must activate on another worker");
                     match &mut saved {
                         Saved::Memory(snapshot) => snapshot.restore(&mut instance),

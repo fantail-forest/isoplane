@@ -18,7 +18,7 @@ impl InvocationCompletion {
     ) -> Option<BoundaryAction> {
         let did = owner.dispatch_id();
         let dispatch = slot.scopes().dispatch(did)?;
-        let stream = dispatch.scope.reply_for(owner.accounting.invocation()?)?;
+        let stream = dispatch.reply_for(owner.accounting.invocation()?)?;
         let completion = Arc::downgrade(self);
         let target = slot.grace_target(owner);
         let response = Arc::downgrade(&stream);
@@ -69,7 +69,7 @@ impl InvocationCompletion {
         let entry = owner.registration();
         let did = owner.dispatch_id();
         if let Some(request) = slot.scopes().dispatch(did) {
-            request.scope.close_upload();
+            request.close_upload();
         }
         let work = self.operations.survivors(owner.operations(slot.id()));
         // With no work to transfer, the instance still goes through
@@ -91,7 +91,7 @@ impl InvocationCompletion {
         let stream = slot
             .scopes()
             .dispatch(did)
-            .and_then(|dispatch| dispatch.scope.reply_for(owner.accounting.invocation()?));
+            .and_then(|dispatch| dispatch.reply_for(owner.accounting.invocation()?));
         let stream = stream.filter(|stream| stream.has_started());
         // Record a failure before settlement can make a bodyless reply
         // final. Only the successful end belongs to the reply handoff.
@@ -120,7 +120,7 @@ impl InvocationCompletion {
     ) -> Option<BoundaryAction> {
         let owner = slot.owner(did)?;
         let dispatch = slot.scopes().dispatch(did)?;
-        let stream = dispatch.scope.reply_for(owner.accounting.invocation()?)?;
+        let stream = dispatch.reply_for(owner.accounting.invocation()?)?;
         let failure = stream.failure();
         let ended_by_client = stream.is_cancelled() || failure.is_some();
         let head = if ended_by_client {

@@ -1174,7 +1174,7 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
     let meters = executor.meters(&module).expect("tenant meters");
     let attribution = crate::execution_engine::accounting::reactor::Attribution::default();
     let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> = owner.clone();
-    attribution.set(&observer);
+    attribution.set(observer.clone());
     let task = crate::execution_engine::accounting::reactor::TaskUsage::new(
         meters.clone(),
         attribution.clone(),
@@ -1190,7 +1190,7 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
         child = Some(Box::pin(isoplane_sandbox::wasm_sandbox::task::inherit(
             std::future::pending(),
         )));
-        attribution.set(&background);
+        attribution.set(background.clone());
         owner.select(TerminalReason::Success, 200);
         owner.finish();
         assert!(

@@ -61,7 +61,7 @@ impl Probe {
             |policy| policy.allowlist = Some(vec![allowlist.into()]),
         );
         reactor.context.begin_dispatch(1, 1);
-        let mut bindings = LivePlatform::new(reactor.context.clone());
+        let mut bindings = reactor.context.bindings();
         let network = handle(
             bindings
                 .native_io(Request::Network)

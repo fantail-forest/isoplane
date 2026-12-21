@@ -230,7 +230,7 @@ async fn partial_debugger_headers_and_delayed_payloads_preserve_packet_boundarie
         let reactor = debug_reactor(endpoint);
         let injected = Arc::new(AtomicBool::new(false));
         let bindings = FragmentedReads {
-            inner: LivePlatform::new(reactor.context.clone()),
+            inner: reactor.context.bindings(),
             fragment,
             received_bytes: 0,
             injected: injected.clone(),

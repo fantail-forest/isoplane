@@ -1,4 +1,3 @@
-use super::LivePlatform;
 #[cfg(test)]
 mod tests {
     use isoplane_contracts::guest::result::ResultRecord;
@@ -44,7 +43,6 @@ mod tests {
     }
 
     use super::super::tests::{call, ctx};
-    use super::*;
     use isoplane_contracts::guest::invocation::ResponseHead;
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
 
@@ -59,8 +57,8 @@ mod tests {
             });
         context.begin_dispatch(1, 1);
         let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
-        context.current().scope.attach_reply(transport.clone());
-        let mut bindings = LivePlatform::new(context.clone());
+        context.current().attach_reply(transport.clone());
+        let mut bindings = context.bindings();
         let head = ResponseHead {
             status: 200,
             headers: vec![],
@@ -91,7 +89,7 @@ mod tests {
         let context = ctx();
         context.begin_dispatch(1, 1);
         let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
-        context.current().scope.attach_reply(transport.clone());
+        context.current().attach_reply(transport.clone());
         assert!(
             transport.exchange().now_or_never().is_none(),
             "no response headers exist for the requester to receive"
@@ -100,7 +98,7 @@ mod tests {
             transport.is_cancelled(),
             "the requester left before headers"
         );
-        let mut bindings = LivePlatform::new(context.clone());
+        let mut bindings = context.bindings();
         let head = ResponseHead {
             status: 499,
             headers: vec![],
@@ -134,8 +132,8 @@ mod tests {
         let context = ctx();
         context.begin_dispatch(1, 1);
         let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
-        context.current().scope.attach_reply(transport.clone());
-        let mut bindings = LivePlatform::new(context.clone());
+        context.current().attach_reply(transport.clone());
+        let mut bindings = context.bindings();
         let head = postcard::to_allocvec(&ResponseHead {
             status: 200,
             headers: vec![],
@@ -162,19 +160,15 @@ mod tests {
         let second = context.start_dispatch(2, 202);
         let first_stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
         let second_stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
-        first.scope.attach_reply(first_stream.clone());
-        second.scope.attach_reply(second_stream.clone());
-        first
-            .scope
-            .attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
-                None, true,
-            ));
-        second
-            .scope
-            .attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
-                None, false,
-            ));
-        let mut bindings = LivePlatform::new(context.clone());
+        first.attach_reply(first_stream.clone());
+        second.attach_reply(second_stream.clone());
+        first.attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
+            None, true,
+        ));
+        second.attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
+            None, false,
+        ));
+        let mut bindings = context.bindings();
         let head = postcard::to_allocvec(&ResponseHead {
             status: 200,
             headers: vec![],
@@ -223,15 +217,13 @@ mod tests {
         }
         let (context, _) = super::super::tests::reactor_bindings();
         let futures = context.test_runtime().futures();
-        let mut bindings = LivePlatform::new(context.clone());
+        let mut bindings = context.bindings();
         for (owner, bytes) in [(11, b"first".as_slice()), (22, b"second".as_slice())] {
             let dispatch = context.start_dispatch(0, owner);
-            dispatch
-                .scope
-                .attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
-                    Some(Box::new(Upload(Some(bytes.to_vec())))),
-                    true,
-                ));
+            dispatch.attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
+                Some(Box::new(Upload(Some(bytes.to_vec())))),
+                true,
+            ));
         }
         for (owner, bytes) in [(11, b"first".as_slice()), (22, b"second".as_slice())] {
             let id = bindings.call_future(call("req_body_read", &[], [16, owner, 0]));
@@ -279,7 +271,7 @@ mod tests {
     fn responses_are_built_through_the_vtable() {
         let c = ctx();
         c.begin_dispatch(1, 1);
-        let mut b = LivePlatform::new(c.clone());
+        let mut b = c.bindings();
         let head = ResponseHead {
             status: 201,
             headers: vec![],

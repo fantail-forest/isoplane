@@ -6,7 +6,7 @@ use isoplane_contracts::guest::native_io::{
     ResourceKind, Response, SocketBuffer,
 };
 use isoplane_sandbox::wasm_sandbox::testing::{
-    ConnectedPeer, NativeResources, Output, ResourceCount, ResourceLimits,
+    ConnectedPeer, NativeResources, Output, ResourceCount, ResourceLimits, ResourceOwner,
 };
 use std::sync::Arc;
 use tokio::net::TcpStream;
@@ -28,7 +28,7 @@ mod tests {
                     native_handles: limit,
                     ..Default::default()
                 });
-            let bindings = LivePlatform::new(context.clone());
+            let bindings = context.bindings();
             let resources = context.test_platform().native_resources();
             for _ in 0..limit {
                 assert!(
@@ -48,10 +48,10 @@ mod tests {
     }
 
     fn resources(handles: usize) -> (NativeResources, LivePlatform) {
-        let bindings = LivePlatform::new(super::super::tests::ctx());
+        let bindings = super::super::tests::ctx().bindings();
         (
             NativeResources::new(
-                bindings.execution().instance(),
+                bindings.instance(),
                 ResourceLimits {
                     handles: ResourceCount(handles),
                 },
@@ -617,10 +617,10 @@ mod timer_tests {
     use isoplane_contracts::guest::native_io::DurationNanos;
 
     fn resources(handles: usize) -> (NativeResources, LivePlatform) {
-        let bindings = LivePlatform::new(super::super::tests::ctx());
+        let bindings = super::super::tests::ctx().bindings();
         (
             NativeResources::new(
-                bindings.execution().instance(),
+                bindings.instance(),
                 ResourceLimits {
                     handles: ResourceCount(handles),
                 },
@@ -688,10 +688,10 @@ mod timer_tests {
             .expect("egress policy"),
             capped(2),
         );
-        let bindings = LivePlatform::new(context.clone());
+        let bindings = context.bindings();
         let futures = context.test_runtime().futures().clone();
         let resources = NativeResources::new(
-            bindings.execution().instance(),
+            bindings.instance(),
             ResourceLimits {
                 handles: ResourceCount(4),
             },
@@ -765,10 +765,10 @@ mod timer_tests {
         .expect("egress policy")
         .with_destinations(Arc::new(super::tests::EndpointPeer(remote)));
         let (context, _woken) = reactor_bindings_with(egress, capped(1));
-        let bindings = LivePlatform::new(context.clone());
+        let bindings = context.bindings();
         let futures = context.test_runtime().futures().clone();
         let resources = NativeResources::new(
-            bindings.execution().instance(),
+            bindings.instance(),
             ResourceLimits {
                 handles: ResourceCount(6),
             },
@@ -870,9 +870,9 @@ mod timer_tests {
     #[tokio::test(start_paused = true)]
     async fn a_sub_millisecond_timer_is_rounded_up_to_the_clock_quantum() {
         let (context, _woken) = reactor_bindings();
-        let bindings = LivePlatform::new(context.clone());
+        let bindings = context.bindings();
         let resources = NativeResources::new(
-            bindings.execution().instance(),
+            bindings.instance(),
             ResourceLimits {
                 handles: ResourceCount(1),
             },
@@ -898,10 +898,10 @@ mod timer_tests {
     #[tokio::test(start_paused = true)]
     async fn a_timer_outlives_the_dispatch_that_created_it() {
         let (context, woken) = reactor_bindings();
-        let bindings = LivePlatform::new(context.clone());
+        let bindings = context.bindings();
         let futures = context.test_runtime().futures().clone();
         let resources = NativeResources::new(
-            bindings.execution().instance(),
+            bindings.instance(),
             ResourceLimits {
                 handles: ResourceCount(2),
             },
@@ -958,11 +958,11 @@ mod timer_tests {
     async fn a_background_timer_wakes_only_background_execution() {
         let (context, woken) = reactor_bindings();
         context.begin_dispatch(0, crate::execution_engine::operations::INSTANCE_WORK);
-        let bindings = LivePlatform::new(context.clone());
+        let bindings = context.bindings();
         let futures = context.test_runtime().futures().clone();
 
         let resources = NativeResources::new(
-            bindings.execution().instance(),
+            bindings.instance(),
             ResourceLimits {
                 handles: ResourceCount(1),
             },
@@ -998,7 +998,7 @@ mod timer_tests {
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let (context, _) = reactor_bindings();
         context.begin_dispatch(1, 2);
-        let mut bindings = LivePlatform::new(context.clone());
+        let mut bindings = context.bindings();
         bindings.begin_slice();
         bindings.call_sync(call("native_io_dispatch", &[], [1, 0, 0]));
         bindings
@@ -1045,7 +1045,7 @@ mod timer_tests {
     fn cancellation_refuses_new_deadlines_but_allows_polling_and_disposal() {
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let context = super::super::tests::ctx();
-        let mut bindings = LivePlatform::new(context.clone());
+        let mut bindings = context.bindings();
         context.start_dispatch(0, 2);
         context.start_dispatch(1, 1).request_cancellation();
         bindings.begin_slice();
@@ -1171,7 +1171,7 @@ mod timer_tests {
 
         let (context, _woken) = reactor_bindings();
         let futures = context.test_runtime().futures().clone();
-        let mut bindings = LivePlatform::new(context.clone());
+        let mut bindings = context.bindings();
         let deadline = |bindings: &mut LivePlatform| {
             bindings.call_future(GuestImport {
                 import: HostImport::ClockDeadlineIn,
@@ -1255,13 +1255,23 @@ mod readiness {
         }
     }
 
-    async fn connected() -> (ConnectedPeer, TcpStream, LivePlatform, Arc<Wake>) {
+    async fn connected() -> (
+        ConnectedPeer,
+        TcpStream,
+        Arc<super::super::InstanceExecution>,
+        Arc<Wake>,
+    ) {
         connected_with(Arc::new(Wake(tokio::sync::Notify::new()))).await
     }
 
     async fn connected_with<W: ReadySignal>(
         wake: Arc<W>,
-    ) -> (ConnectedPeer, TcpStream, LivePlatform, Arc<W>) {
+    ) -> (
+        ConnectedPeer,
+        TcpStream,
+        Arc<super::super::InstanceExecution>,
+        Arc<W>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("the owned stream peer must bind");
@@ -1312,15 +1322,16 @@ mod readiness {
         (
             state,
             peer.expect("the owned peer must accept").0,
-            LivePlatform::new(Arc::new(context)),
+            Arc::new(context),
             wake,
         )
     }
 
     #[tokio::test]
     async fn closing_tcp_revokes_both_streams_and_their_pending_subscriptions() {
-        let (connected, mut peer, bindings, _) = connected().await;
-        let owner = bindings.execution().instance();
+        let (connected, mut peer, context, _) = connected().await;
+        let bindings = context.bindings();
+        let owner = context.instance();
         let resources = NativeResources::new(
             owner,
             ResourceLimits {
@@ -1348,7 +1359,7 @@ mod readiness {
             resources.apply(Request::Poll(vec![polls[1]]), &bindings),
             Err(Error::Unsupported(_))
         ));
-        let runtime = bindings.execution().test_runtime();
+        let runtime = context.test_runtime();
         assert_eq!(runtime.futures().pending_total(owner), 1);
         assert_eq!(runtime.services().instance_connections(owner), 1);
         resources
@@ -1401,8 +1412,9 @@ mod readiness {
 
     #[tokio::test]
     async fn a_rejected_poll_must_not_arm_an_earlier_valid_subscription() {
-        let (state, _peer, bindings, _) = connected().await;
-        let owner = bindings.execution().instance();
+        let (state, _peer, context, _) = connected().await;
+        let bindings = context.bindings();
+        let owner = context.instance();
         let resources = NativeResources::new(owner, ResourceLimits::default());
         let input = state.install_input(&resources).expect("input");
         let Ok(Response::Handle(subscription)) =
@@ -1413,11 +1425,7 @@ mod readiness {
         let result = resources.apply(Request::Poll(vec![subscription, input]), &bindings);
         assert!(matches!(result, Err(Error::InvalidHandle(invalid)) if invalid == input));
         assert_eq!(
-            bindings
-                .execution()
-                .test_runtime()
-                .futures()
-                .pending_total(owner),
+            context.test_runtime().futures().pending_total(owner),
             0,
             "a wrong-kind item invalidates the entire poll before any side effects"
         );
@@ -1425,9 +1433,10 @@ mod readiness {
 
     #[tokio::test]
     async fn polling_an_unreadable_input_arms_the_wake_a_blocked_read_would() {
-        let (state, mut peer, bindings, wake) = connected().await;
+        let (state, mut peer, context, wake) = connected().await;
+        let bindings = context.bindings();
         let resources = NativeResources::new(
-            bindings.execution().instance(),
+            context.instance(),
             ResourceLimits {
                 handles: ResourceCount(4),
             },
@@ -1447,9 +1456,9 @@ mod readiness {
             ),
             "a poll finding nothing ready still refuses to wait synchronously"
         );
-        let runtime = bindings.execution().test_runtime();
+        let runtime = context.test_runtime();
         assert_eq!(
-            runtime.futures().pending_total(bindings.execution().instance()),
+            runtime.futures().pending_total(context.instance()),
             1,
             "a zero-byte read implemented as a poll must leave the guest one readiness wake to park on"
         );
@@ -1457,10 +1466,7 @@ mod readiness {
             matches!(
                 resources.apply(Request::Poll(vec![subscription]), &bindings),
                 Err(Error::Unsupported(_))
-            ) && runtime
-                .futures()
-                .pending_total(bindings.execution().instance())
-                == 1,
+            ) && runtime.futures().pending_total(context.instance()) == 1,
             "polling again while the wake is armed must not arm a second one"
         );
         peer.write_all(b"ping")
@@ -1470,10 +1476,7 @@ mod readiness {
             .await
             .expect("the peer's bytes must wake the polling instance");
         assert!(
-            runtime
-                .futures()
-                .take_ready(bindings.execution().instance())
-                .is_some(),
+            runtime.futures().take_ready(context.instance()).is_some(),
             "the readable wake must belong to the polling instance"
         );
         assert!(
@@ -1487,14 +1490,13 @@ mod readiness {
 
     #[tokio::test]
     async fn a_full_socket_parks_one_output_wake_and_preserves_partial_send_counts() {
-        let (state, mut peer, bindings, wake) = connected().await;
+        let (state, mut peer, context, wake) = connected().await;
+        let bindings = context.bindings();
         let mut output = state.output();
         let sent = fill_output(&mut output, &bindings);
-        let runtime = bindings.execution().test_runtime();
+        let runtime = context.test_runtime();
         assert_eq!(
-            runtime
-                .futures()
-                .pending_total(bindings.execution().instance()),
+            runtime.futures().pending_total(context.instance()),
             1,
             "backpressure must retain exactly one output readiness task"
         );
@@ -1514,10 +1516,7 @@ mod readiness {
             .await
             .expect("draining the peer must wake the blocked sender");
         assert!(
-            runtime
-                .futures()
-                .take_ready(bindings.execution().instance())
-                .is_some(),
+            runtime.futures().take_ready(context.instance()).is_some(),
             "the writable wake must belong to the blocked instance"
         );
         assert!(
@@ -1565,21 +1564,22 @@ mod readiness {
     async fn a_delivered_readiness_wake_can_rearm_before_its_old_task_returns() {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let (wake,release)=hold_first_wake();
-            let (state,mut peer,bindings,wake)=connected_with(wake).await;
+            let (state,mut peer,context,wake)=connected_with(wake).await;
+            let bindings = context.bindings();
             let mut input = state.input();
             assert!(matches!(input.read(ByteCount(1), &bindings), Ok(Response::Bytes(bytes)) if bytes.is_empty()), "the first read must wait for the real peer");
             let old = input.watcher().expect("first watcher");
             peer.write_all(b"a").await.expect("first peer byte");
             wake.signalled.notified().await;
-            let runtime = bindings.execution().test_runtime();
-            assert!(runtime.futures().take_ready(bindings.execution().instance()).is_some(), "the first readiness result must already be deliverable");
+            let runtime = context.test_runtime();
+            assert!(runtime.futures().take_ready(context.instance()).is_some(), "the first readiness result must already be deliverable");
             assert!(!old.is_finished(), "the explicit wake barrier must keep the settled watcher running");
             assert!(matches!(input.read(ByteCount(1), &bindings), Ok(Response::Bytes(bytes)) if bytes == b"a"), "the first ready read must consume the peer byte");
             assert!(matches!(input.read(ByteCount(1), &bindings), Ok(Response::Bytes(bytes)) if bytes.is_empty()), "the drained stream must wait again");
-            assert_eq!(runtime.futures().pending_total(bindings.execution().instance()), 1, "a drained stream must acquire a new wake even while the delivered watcher is still returning");
+            assert_eq!(runtime.futures().pending_total(context.instance()), 1, "a drained stream must acquire a new wake even while the delivered watcher is still returning");
             peer.write_all(b"b").await.expect("second peer byte");
             wake.signalled.notified().await;
-            assert!(runtime.futures().take_ready(bindings.execution().instance()).is_some(), "later input must wake the rearmed stream without a timer or retry");
+            assert!(runtime.futures().take_ready(context.instance()).is_some(), "later input must wake the rearmed stream without a timer or retry");
             assert!(matches!(input.read(ByteCount(1), &bindings), Ok(Response::Bytes(bytes)) if bytes == b"b"), "the second wake must expose the second real peer byte");
             release.send(()).expect("release old watcher");
         }).await.expect("the rearm regression must not hang");
@@ -1609,22 +1609,23 @@ mod readiness {
     async fn a_delivered_output_wake_can_rearm_before_its_old_task_returns() {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let (wake,release)=hold_first_wake();
-            let (state,mut peer,bindings,wake)=connected_with(wake).await;
+            let (state,mut peer,context,wake)=connected_with(wake).await;
+            let bindings = context.bindings();
             let mut output = state.output();
             let first_bytes = fill_output(&mut output, &bindings);
             let old = output.watcher().expect("first output watcher");
             let mut received = vec![0; first_bytes];
             peer.read_exact(&mut received).await.expect("drain first output");
             wake.signalled.notified().await;
-            let runtime = bindings.execution().test_runtime();
-            assert!(runtime.futures().take_ready(bindings.execution().instance()).is_some(), "the first writable result must already be deliverable");
+            let runtime = context.test_runtime();
+            assert!(runtime.futures().take_ready(context.instance()).is_some(), "the first writable result must already be deliverable");
             assert!(!old.is_finished(), "the explicit wake barrier must keep the settled output watcher running");
             let second_bytes = fill_output(&mut output, &bindings);
-            assert_eq!(runtime.futures().pending_total(bindings.execution().instance()), 1, "new backpressure must acquire a new wake before the delivered output watcher returns");
+            assert_eq!(runtime.futures().pending_total(context.instance()), 1, "new backpressure must acquire a new wake before the delivered output watcher returns");
             received.resize(second_bytes, 0);
             peer.read_exact(&mut received).await.expect("drain rearmed output");
             wake.signalled.notified().await;
-            assert!(runtime.futures().take_ready(bindings.execution().instance()).is_some(), "later peer drainage must wake the rearmed sender without a timer or retry");
+            assert!(runtime.futures().take_ready(context.instance()).is_some(), "later peer drainage must wake the rearmed sender without a timer or retry");
             release.send(()).expect("release old output watcher");
         }).await.expect("the output rearm regression must not hang");
     }
@@ -1637,9 +1638,10 @@ mod readiness {
     ) {
         use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
-        let (state, mut peer, mut bindings, _) = connected().await;
+        let (state, mut peer, context, _) = connected().await;
+        let mut bindings = context.bindings();
         let input = state
-            .install_input(bindings.execution().test_platform().native_resources())
+            .install_input(context.test_platform().native_resources())
             .expect("the pending input must fit the instance's resource budget");
         let result = bindings.native_io(Request::Read {
             stream: input,
@@ -1651,16 +1653,16 @@ mod readiness {
         );
         let activator = crate::fakes::FakeActivator::new(crate::fakes::FakeBehaviour::done());
         let instance = activator
-            .activate(LivePlatform::boxed(bindings.execution().clone()))
+            .activate(Box::new(context.bindings()))
             .expect("the slot fixture must activate");
         let slot = crate::execution_engine::instances::fixtures::ResidentInstance::fixture(
-            bindings.execution().clone(),
+            context.clone(),
             isoplane_sandbox::wasm_sandbox::InstanceStore::fixture(
-                bindings.execution().clone(),
+                context.test_platform().clone(),
                 instance,
             ),
         );
-        let runtime = bindings.execution().test_runtime().clone();
+        let runtime = context.test_runtime().clone();
         assert_eq!(
             runtime.services().instance_connections(slot.id()),
             1,
@@ -1704,17 +1706,16 @@ mod readiness {
     #[tokio::test]
     async fn dropping_a_pending_input_removes_its_wake_before_late_peer_data() {
         use tokio::io::AsyncWriteExt;
-        let (state, mut peer, bindings, _) = connected().await;
+        let (state, mut peer, context, _) = connected().await;
+        let bindings = context.bindings();
         let mut input = state.clone().input();
         assert!(
             matches!(input.read(ByteCount(1), &bindings), Ok(Response::Bytes(bytes)) if bytes.is_empty()),
             "an empty peer must arm input readiness without blocking the worker"
         );
-        let runtime = bindings.execution().test_runtime();
+        let runtime = context.test_runtime();
         assert_eq!(
-            runtime
-                .futures()
-                .pending_total(bindings.execution().instance()),
+            runtime.futures().pending_total(context.instance()),
             1,
             "the pending read must own exactly one wake"
         );
@@ -1723,9 +1724,7 @@ mod readiness {
             .expect("the pending read must retain its task");
         drop(input);
         assert_eq!(
-            runtime
-                .futures()
-                .pending_total(bindings.execution().instance()),
+            runtime.futures().pending_total(context.instance()),
             0,
             "dropping input must remove its future before cancellation is processed"
         );
@@ -1741,10 +1740,7 @@ mod readiness {
         .await
         .expect("the cancelled readiness task must terminate before the deadline");
         assert!(
-            runtime
-                .futures()
-                .take_ready(bindings.execution().instance())
-                .is_none(),
+            runtime.futures().take_ready(context.instance()).is_none(),
             "late peer data must not recreate a dropped input wake"
         );
         assert_eq!(
@@ -1756,7 +1752,8 @@ mod readiness {
 
     #[tokio::test]
     async fn a_peer_reset_completes_a_pending_read_with_an_error() {
-        let (state, peer, bindings, wake) = connected().await;
+        let (state, peer, context, wake) = connected().await;
+        let bindings = context.bindings();
         let mut input = state.input();
         assert!(
             matches!(input.read(ByteCount(1), &bindings), Ok(Response::Bytes(bytes)) if bytes.is_empty()),
@@ -1769,12 +1766,9 @@ mod readiness {
         tokio::time::timeout(std::time::Duration::from_secs(60), wake.0.notified())
             .await
             .expect("the peer reset must wake the pending reader");
-        let runtime = bindings.execution().test_runtime();
+        let runtime = context.test_runtime();
         assert!(
-            runtime
-                .futures()
-                .take_ready(bindings.execution().instance())
-                .is_some(),
+            runtime.futures().take_ready(context.instance()).is_some(),
             "the reset wake must belong to the waiting instance"
         );
         assert!(
@@ -1799,13 +1793,12 @@ mod readiness {
 #[test]
 fn colliding_numbers_do_not_authorize_foreign_or_retired_handles() {
     use isoplane_contracts::guest::native_io::{DurationNanos, PreparedResources};
-    let a = LivePlatform::new(super::tests::ctx());
-    let b = LivePlatform::new(Arc::new(crate::fakes::instance_ctx(
-        InstanceId(2),
-        isoplane_contracts::config::Limits::default(),
-    )));
-    let table = NativeResources::new(a.execution().instance(), ResourceLimits::default());
-    let second = NativeResources::new(b.execution().instance(), ResourceLimits::default());
+    let a = super::tests::ctx().bindings();
+    let b =
+        crate::fakes::instance_ctx(InstanceId(2), isoplane_contracts::config::Limits::default())
+            .bindings();
+    let table = NativeResources::new(a.instance(), ResourceLimits::default());
+    let second = NativeResources::new(b.instance(), ResourceLimits::default());
     let make = || Request::Timer(DurationNanos(0));
     let Ok(Response::Handle(id)) = table.apply(make(), &a) else {
         panic!("first allocation")
@@ -1833,7 +1826,7 @@ fn colliding_numbers_do_not_authorize_foreign_or_retired_handles() {
 async fn next_address_preserves_an_answer_when_its_provenance_charge_is_refused() {
     let (context, _) = super::tests::reactor_bindings();
     let instance = context.instance();
-    let bindings = LivePlatform::new(context.clone());
+    let bindings = context.bindings();
     let resources = NativeResources::new(
         instance,
         ResourceLimits {
@@ -1921,7 +1914,7 @@ async fn a_cancelled_dispatch_stops_its_own_lookup_before_instance_teardown() {
         ConnectionLimits::uniform(1).unwrap(),
     );
     let (context, _) = super::tests::reactor_bindings_with(service, Default::default());
-    let bindings = LivePlatform::new(context.clone());
+    let bindings = context.bindings();
     let resources = context.test_platform().native_resources();
     let Ok(Response::Handle(network)) = resources.apply(Request::Network, &bindings) else {
         panic!("network capability")

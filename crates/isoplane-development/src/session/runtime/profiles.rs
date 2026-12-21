@@ -55,7 +55,7 @@ fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
         testing::StoreBackend, Completion, RemainingBudget, WasmSandbox,
     };
     use {
-        isoplane_execution::execution_engine::testing::{InstanceExecution, LivePlatform},
+        isoplane_execution::execution_engine::testing::InstanceExecution,
         isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy,
     };
 
@@ -112,7 +112,7 @@ fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
             None,
         );
         let mut instance = engine
-            .open_fixture(&template, LivePlatform::boxed(Arc::new(context)))
+            .open_fixture(&template, Box::new(context.bindings()))
             .unwrap();
         let outcome = instance.run_initialize(RemainingBudget::default());
         assert_eq!(outcome.completion, Completion::Done, "{outcome:?}");

@@ -1,4 +1,3 @@
-use super::LivePlatform;
 use isoplane_sandbox::wasm_sandbox::GUEST_LOG_TARGET;
 #[cfg(test)]
 mod tests {
@@ -45,8 +44,8 @@ mod tests {
                 log_bytes_per_dispatch: u32::MAX,
                 ..Default::default()
             });
-        context.current().scope.set_log_usage(u32::MAX - 1);
-        let mut bindings = LivePlatform::new(context.clone());
+        context.current().set_log_usage(u32::MAX - 1);
+        let mut bindings = context.bindings();
         bindings.call_sync(call("log_emit", b"a", [2, 0, 0]));
         bindings.call_sync(call("log_emit", b"b", [2, 0, 0]));
         assert_eq!(
@@ -68,7 +67,7 @@ mod tests {
                     ..Default::default()
                 });
             context.begin_dispatch(1, 1);
-            let mut bindings = LivePlatform::new(context.clone());
+            let mut bindings = context.bindings();
             bindings.call_sync(call("log_emit", b"abc", [2, 0, 0]));
             bindings.call_sync(call("log_emit", b"d", [2, 0, 0]));
             assert_eq!(
@@ -85,7 +84,7 @@ mod tests {
             let events = Events::new("guest-log");
             let context = ctx(&events);
             context.begin_dispatch(1, 1);
-            let mut bindings = LivePlatform::new(context.clone());
+            let mut bindings = context.bindings();
             bindings.call_sync(call("log_emit", b"unknown severity", [level, 0, 0]));
             bindings.call_sync(call("log_emit", b"again", [level, 0, 0]));
             assert_eq!(
@@ -118,7 +117,7 @@ mod tests {
         let events = Events::new("guest-log");
         let context = ctx(&events);
         context.begin_dispatch(1, 1);
-        let mut bindings = LivePlatform::new(context.clone());
+        let mut bindings = context.bindings();
         bindings.call_sync(call(
             "log_emit",
             &vec![
@@ -136,7 +135,7 @@ mod tests {
             1,
             "the exact log-byte boundary is accepted and subsequent bytes are refused"
         );
-        context.current().scope.set_log_usage(u32::MAX);
+        context.current().set_log_usage(u32::MAX);
         bindings.call_sync(call("log_emit", b"cannot wrap", [2, 0, 0]));
         assert_eq!(
             logs(&events).len(),
@@ -157,7 +156,7 @@ mod tests {
         let events = Events::new("guest-log");
         let c = ctx(&events);
         c.begin_dispatch(10, 1);
-        let mut b = LivePlatform::new(c.clone());
+        let mut b = c.bindings();
         b.call_sync(call("log_emit", b"{\"msg\":\"hello\"}", [2, 0, 0]));
         assert_eq!(logs(&events).len(), 1, "the line is emitted");
         assert_eq!(logs(&events)[0]["level"], 2, "with its level");

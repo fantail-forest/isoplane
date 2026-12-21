@@ -1,8 +1,6 @@
-use super::LivePlatform;
 #[cfg(test)]
 mod tests {
     use super::super::tests::{call, ctx};
-    use super::*;
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     use std::sync::Arc;
 
@@ -10,7 +8,7 @@ mod tests {
     fn discarding_an_instance_releases_trace_and_response_buffers_while_its_context_is_retained() {
         let context = ctx();
         context.begin_dispatch(1, 1);
-        let mut bindings = LivePlatform::new(context.clone());
+        let mut bindings = context.bindings();
         assert_ne!(
             bindings.call_sync(call("trace_span_begin", b"retained", [0; 3])),
             0
@@ -28,7 +26,7 @@ mod tests {
                 },
             )
             .expect("retain response");
-        context.release_native_resources();
+        context.test_platform().revoke();
         assert_eq!(context.test_platform().trace_usage(), (0, 0));
         assert!(context
             .test_platform()
@@ -47,7 +45,7 @@ mod tests {
                 trace_name_bytes: 4,
                 ..Default::default()
             });
-        let mut bindings = LivePlatform::new(context.clone());
+        let mut bindings = context.bindings();
         for dispatch in 1..=8 {
             context.begin_dispatch(dispatch, dispatch);
             assert_ne!(
@@ -58,7 +56,7 @@ mod tests {
                 bindings.call_sync(call("trace_span_begin", b"name", [0; 3])),
                 0
             );
-            assert_eq!(context.current().scope.dropped_spans(), 1);
+            assert_eq!(context.current().dropped_spans(), 1);
             assert_eq!(
                 context.take_trap(),
                 None,

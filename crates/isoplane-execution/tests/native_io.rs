@@ -315,7 +315,7 @@ async fn dropping_a_native_timer_removes_its_host_work_without_entering_managed_
     let context = &reactor.context;
     let futures = &reactor.futures;
     context.begin_slice(1, 1);
-    let mut bindings = LivePlatform::new(context.clone());
+    let mut bindings = context.bindings();
     let Response::Handle(timer) = bindings
         .native_io(Request::Timer(DurationNanos(100_000_000)))
         .expect("the host must create a bounded timer")
@@ -907,7 +907,7 @@ async fn a_native_tcp_policy_refusal_counts_once_without_starting_owned_work() {
         isoplane_harness::Network::with_resolver(Box::new(NoDns)),
     );
     reactor.context.begin_dispatch(0, 1);
-    let mut bindings = LivePlatform::new(reactor.context.clone());
+    let mut bindings = reactor.context.bindings();
     let Response::Handle(network) = bindings
         .native_io(Request::Network)
         .expect("the instance network must exist")
@@ -987,7 +987,7 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
     let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(owner, policy);
     reactor.context.begin_slice(1, 1);
-    let mut bindings = LivePlatform::new(reactor.context.clone());
+    let mut bindings = reactor.context.bindings();
     let (network, socket) = {
         let mut handle = |request| match bindings
             .native_io(request)
@@ -1068,7 +1068,7 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
     let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(owner, policy);
     reactor.context.begin_slice(1, 1);
-    let mut bindings = LivePlatform::new(reactor.context.clone());
+    let mut bindings = reactor.context.bindings();
     let handle = |bindings: &mut LivePlatform, request| match bindings
         .native_io(request)
         .expect("the owned native resource must allocate")
@@ -1156,7 +1156,7 @@ impl NativeSockets {
         use isoplane_contracts::guest::native_io::{Request, Response};
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         reactor.context.begin_slice(1, 1);
-        let mut bindings = LivePlatform::new(reactor.context.clone());
+        let mut bindings = reactor.context.bindings();
         let Ok(Response::Handle(network)) = bindings.native_io(Request::Network) else {
             panic!("the instance network must exist")
         };
@@ -1320,7 +1320,7 @@ async fn a_failed_connection_retains_readable_and_configurable_socket_options() 
             .with_connections(Arc::new(RefusedConnections)),
     );
     reactor.context.begin_dispatch(1, 1);
-    let mut bindings = LivePlatform::new(reactor.context.clone());
+    let mut bindings = reactor.context.bindings();
     let (network, socket) = {
         let mut handle = |request| match bindings
             .native_io(request)

@@ -23,6 +23,12 @@ pub(super) struct RequestStreams {
     reply: Mutex<Option<Arc<ReplyStream>>>,
 }
 
+impl Drop for RequestStreams {
+    fn drop(&mut self) {
+        self.close_upload();
+    }
+}
+
 impl RequestStreams {
     pub fn new(dispatch: u64) -> Self {
         Self {

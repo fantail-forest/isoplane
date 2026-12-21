@@ -1,16 +1,14 @@
-mod control;
-
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use isoplane_contracts::guest::status::TrapCode;
-use parking_lot::Mutex;
 
-use super::dispatch::InvocationState;
+use super::runtime::ResidentOperations;
 use super::OperationRuntime;
-use crate::execution_engine::accounting::ApplicationUsage;
-use crate::execution_engine::callbacks::{CompletionPort, InstanceCallbacks};
 use crate::execution_engine::state::DispatchAddress;
+use crate::execution_engine::{
+    accounting::{reactor::Attribution, ApplicationUsage},
+    operations::INSTANCE_WORK,
+};
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::DispatchScope;
 
@@ -20,27 +18,18 @@ use isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy;
 use isoplane_sandbox::wasm_sandbox::GuestResourceLimits;
 use isoplane_sandbox::wasm_sandbox::{IdleTimers, InstancePlatform};
 
-#[derive(Default)]
-struct Dispatches {
-    active: HashMap<u64, Arc<InvocationState>>,
-    closed: bool,
-    /// The first live dispatch or native operation opens this binding.
-    /// Failed activations leave no entry in the operation directory.
-    callbacks: Option<InstanceCallbacks>,
-}
-
 /// A wake can select only a scope that was installed on first entry.
 /// Borrow the instance through the exclusive lease until the result has
 /// been taken. A stale ticket drops this value without switching scopes.
 #[must_use]
 pub(in crate::execution_engine) struct ParkedScope<'a> {
-    instance: &'a InstanceExecution,
-    state: Arc<InvocationState>,
+    platform: &'a InstancePlatform,
+    state: Arc<DispatchScope>,
 }
 
 impl ParkedScope<'_> {
     pub(in crate::execution_engine) fn enter(self) {
-        self.instance.select(
+        self.platform.resume(
             crate::execution_engine::accounting::wall_millis(),
             self.state,
         );
@@ -50,23 +39,27 @@ impl ParkedScope<'_> {
 /// Execution's active scopes and accounting for one physical instance.
 pub struct InstanceExecution {
     background: Arc<crate::execution_engine::background::BackgroundWork>,
-    platform: InstancePlatform,
-    requests_per_instance: std::num::NonZeroU16,
-    meters: Arc<ApplicationUsage>,
-    /// `None` in tests that exercise the slot machinery without an executor.
-    runtime: Option<Arc<OperationRuntime>>,
-
-    /// The dispatches in progress on this instance.
-    dispatches: Mutex<Dispatches>,
-    /// The dispatch the current or most recent slice runs.
-    current: Mutex<Arc<InvocationState>>,
-    /// Current during initialization and between dispatches.
-    no_dispatch: Arc<InvocationState>,
-    /// Native work retains the instance allowance between scheduled background slices.
-    background_io: Arc<InvocationState>,
+    platform: Arc<InstancePlatform>,
+    /// Fixtures can exercise placement without starting a reactor.
+    operations: Option<ResidentOperations>,
 }
 
 impl InstanceExecution {
+    pub(in crate::execution_engine) fn platform(&self) -> &InstancePlatform {
+        &self.platform
+    }
+
+    pub(in crate::execution_engine) fn reserve(
+        &self,
+        backing: impl Send + 'static,
+    ) -> isoplane_sandbox::wasm_sandbox::StoreRequest {
+        isoplane_sandbox::wasm_sandbox::StoreRequest::new(
+            self.instance(),
+            self.platform.clone(),
+            backing,
+        )
+    }
+
     pub fn instance(&self) -> InstanceId {
         self.platform.instance()
     }
@@ -78,19 +71,27 @@ impl InstanceExecution {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub fn test_platform(&self) -> &InstancePlatform {
+    pub fn bindings(&self) -> super::LivePlatform {
+        super::LivePlatform::new(self.platform.clone())
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn test_platform(&self) -> &Arc<InstancePlatform> {
         &self.platform
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn test_runtime(&self) -> &Arc<OperationRuntime> {
-        self.runtime.as_ref().expect("reactor-backed fixture")
+        self.operations
+            .as_ref()
+            .expect("reactor-backed fixture")
+            .host()
     }
 
     pub(in crate::execution_engine) fn has_runnable_operation(&self) -> bool {
-        self.runtime
+        self.operations
             .as_ref()
-            .is_some_and(|host| host.has_runnable(self.platform.instance()))
+            .is_some_and(ResidentOperations::has_runnable)
     }
 
     fn has_background_work(&self) -> bool {
@@ -100,15 +101,16 @@ impl InstanceExecution {
         }
         self.background.has_work()
             || self
-                .runtime
+                .operations
                 .as_ref()
-                .is_some_and(|host| host.has_retained(self.platform.instance()))
+                .is_some_and(ResidentOperations::has_retained)
     }
 
     pub(in crate::execution_engine) fn report_background(&self) {
-        let connections = self.runtime.as_ref().map_or(0, |runtime| {
-            runtime.instance_connections(self.platform.instance())
-        });
+        let connections = self
+            .operations
+            .as_ref()
+            .map_or(0, ResidentOperations::connections);
         self.background.report(
             self.platform.tenant(),
             self.platform.revision(),
@@ -118,14 +120,9 @@ impl InstanceExecution {
 
     #[cfg(test)]
     pub(in crate::execution_engine) fn configure_resources(&mut self, limits: GuestResourceLimits) {
-        self.platform.configure_resources(limits);
-    }
-
-    /// Uses the slice start for native timer readiness and latches cancellation
-    /// before guest entry. Socket and DNS readiness can change asynchronously.
-    fn begin_guest_slice(&self, now: tokio::time::Instant) {
-        self.platform.begin_slice(now);
-        self.current().begin_slice();
+        Arc::get_mut(&mut self.platform)
+            .expect("configure before creating a binding")
+            .configure_resources(limits);
     }
 
     /// Observe retained host operations even if no timer can run.
@@ -135,28 +132,6 @@ impl InstanceExecution {
             self.report_background();
         }
         timers
-    }
-
-    pub(super) fn release_native_resources(&self) {
-        // No new operation authority after this transition, including for
-        // retained work that has no active dispatch entry.
-        let active = {
-            let mut dispatches = self.dispatches.lock();
-            dispatches.closed = true;
-            dispatches.active.values().cloned().collect::<Vec<_>>()
-        };
-        self.platform.revoke();
-        for dispatch in active {
-            dispatch.close();
-        }
-    }
-
-    /// Reclaims every host future the instance held, including work it kept
-    /// pending while idle.
-    fn release_futures(&self) {
-        if let Some(runtime) = &self.runtime {
-            runtime.release_instance(self.platform.instance());
-        }
     }
 
     #[cfg(feature = "test-util")]
@@ -195,29 +170,45 @@ impl InstanceExecution {
         idle: Arc<crate::execution_engine::instances::IdleDeadline>,
     ) -> Self {
         let instance = platform.instance();
-        let no_dispatch = InvocationState::new(DispatchScope::new(0), None);
         let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
             instance,
             runtime.as_ref().map(|host| host.background_signals()),
             idle,
         ));
-        let background_io = InvocationState::new(
-            DispatchScope::new(crate::execution_engine::operations::INSTANCE_WORK),
-            None,
+        let operations = runtime
+            .as_ref()
+            .map(|host| host.open(&platform, requests_per_instance, meters));
+        let retained = operations.as_ref().and_then(|account| {
+            let attribution = Attribution::default();
+            attribution.set(background.clone());
+            let turn = Arc::downgrade(&background);
+            account.retained(turn, attribution)
+        });
+        let cleanup = runtime.clone();
+        let retiring = background.clone();
+        let platform = platform.serving(
+            retained,
+            crate::execution_engine::scheduling::handoff_requested,
+            move || {
+                retiring.retire();
+                if let Some(host) = &cleanup {
+                    host.release_instance(instance);
+                }
+            },
         );
-        let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
-            background.clone();
-        background_io.attribute_to(&observer);
+        #[cfg(any(test, feature = "test-util"))]
+        let platform = {
+            let counts = runtime.clone();
+            platform.observe_refusal(move || {
+                if let Some(host) = &counts {
+                    host.launch_refused();
+                }
+            })
+        };
         Self {
-            background_io,
             background,
-            platform,
-            requests_per_instance,
-            meters,
-            runtime,
-            dispatches: Mutex::default(),
-            current: Mutex::new(no_dispatch.clone()),
-            no_dispatch,
+            platform: Arc::new(platform),
+            operations,
         }
     }
 
@@ -225,14 +216,14 @@ impl InstanceExecution {
     #[cfg(any(test, feature = "test-util"))]
     pub fn begin_slice(&self, now_ms: u64, dispatch: u64) {
         if dispatch == 0 {
-            self.select(now_ms, self.no_dispatch.clone());
+            self.platform.between_dispatches(now_ms);
         } else if let Some(scope) = self.parked(DispatchAddress {
             instance: self.instance(),
             dispatch_id: dispatch,
         }) {
-            self.select(now_ms, scope.state);
+            self.platform.resume(now_ms, scope.state);
         } else {
-            self.start_scope(now_ms, DispatchScope::new(dispatch));
+            self.start_dispatch(now_ms, dispatch);
         }
     }
 
@@ -240,54 +231,13 @@ impl InstanceExecution {
         &self,
         target: DispatchAddress,
     ) -> Option<ParkedScope<'_>> {
-        let dispatches = self.dispatches.lock();
-        if dispatches.closed || self.instance() != target.instance {
+        if self.instance() != target.instance {
             return None;
         }
         Some(ParkedScope {
-            instance: self,
-            state: dispatches.active.get(&target.dispatch_id)?.clone(),
+            platform: &self.platform,
+            state: self.platform.dispatch(target.dispatch_id)?,
         })
-    }
-
-    fn select(&self, now_ms: u64, state: Arc<InvocationState>) {
-        self.platform.advance(now_ms);
-        *self.current.lock() = state;
-    }
-
-    fn open_callbacks(
-        &self,
-        dispatches: &mut Dispatches,
-        dispatch: u64,
-    ) -> Option<Arc<CompletionPort>> {
-        let runtime = self.runtime.as_ref()?;
-        dispatches
-            .callbacks
-            .get_or_insert_with(|| {
-                let retained = Arc::downgrade(&self.background);
-                runtime.bind(&self.platform, self.requests_per_instance, retained)
-            })
-            .for_dispatch(dispatch)
-    }
-
-    /// Look up the exact live dispatch. Dispatch numbers can recur, and a
-    /// retained callback must never grant launch rights after retirement.
-    fn callbacks_for(&self, owner: &InvocationState) -> Option<Arc<CompletionPort>> {
-        let mut dispatches = self.dispatches.lock();
-        if dispatches.closed {
-            return None;
-        }
-        if std::ptr::eq(owner, &*self.background_io) {
-            return self.open_callbacks(
-                &mut dispatches,
-                crate::execution_engine::operations::INSTANCE_WORK,
-            );
-        }
-        let live = dispatches.active.get(&owner.id())?;
-        if !std::ptr::eq(owner, &**live) {
-            return None;
-        }
-        live.operations()
     }
 
     /// Enters a bodyless HTTP request in a harness that selects slices directly.
@@ -295,7 +245,6 @@ impl InstanceExecution {
     pub fn begin_bodyless_http_slice(&self, now_ms: u64, dispatch: u64) {
         self.begin_slice(now_ms, dispatch);
         self.current()
-            .scope
             .attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
                 None, false,
             ));
@@ -310,76 +259,59 @@ impl InstanceExecution {
     /// Starts the state for a new dispatch and makes it current. A dispatch
     /// with the same id that is still in progress is ended first.
     #[cfg(any(test, feature = "test-util"))]
-    pub(super) fn start_dispatch(&self, now_ms: u64, dispatch: u64) -> Arc<InvocationState> {
+    pub(super) fn start_dispatch(&self, now_ms: u64, dispatch: u64) -> Arc<DispatchScope> {
         self.end_dispatch(dispatch);
-        self.start_scope(now_ms, DispatchScope::new(dispatch))
+        if dispatch == INSTANCE_WORK {
+            return self.platform.start_background(now_ms);
+        }
+        let scope = DispatchScope::new(dispatch);
+        let operations = self
+            .operations
+            .as_ref()
+            .and_then(|account| account.bind(&scope, Attribution::default()))
+            .map(|(work, _)| work);
+        self.platform.start_dispatch(now_ms, scope, operations)
     }
 
-    /// Publication and attribution share one dispatch state. Only the
-    /// implicit cancellation id is needed in the guest record.
+    /// All scope data is fixed before guest entry. Only the implicit
+    /// cancellation id enters the guest record.
     pub(in crate::execution_engine) fn start_request(
         &self,
         scope: DispatchScope,
-        observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer>,
+        attribution: Attribution,
     ) -> u64 {
-        let dispatch = self.start_scope(crate::execution_engine::accounting::wall_millis(), scope);
-        dispatch.attribute_to(&observer);
-        dispatch.arm_cancellation()
+        let bound = self
+            .operations
+            .as_ref()
+            .and_then(|account| account.bind(&scope, attribution));
+        let cancellation = bound.as_ref().and_then(|(_, port)| port.cancellation_id());
+        self.platform.start_dispatch(
+            crate::execution_engine::accounting::wall_millis(),
+            scope,
+            bound.map(|(work, _)| work),
+        );
+        cancellation.map_or(0, |id| id.0)
     }
 
     pub(in crate::execution_engine) fn start_background(&self) {
-        let dispatch = self.start_scope(
-            crate::execution_engine::accounting::wall_millis(),
-            DispatchScope::new(crate::execution_engine::operations::INSTANCE_WORK),
-        );
-        let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
-            self.background.clone();
-        dispatch.attribute_to(&observer);
-    }
-
-    fn start_scope(&self, now_ms: u64, scope: DispatchScope) -> Arc<InvocationState> {
-        let dispatch = scope.dispatch();
-        let state = {
-            let mut dispatches = self.dispatches.lock();
-            if dispatches.closed {
-                return self.no_dispatch.clone();
-            }
-            let port = self.open_callbacks(&mut dispatches, dispatch);
-            let state = InvocationState::new(scope, port);
-            dispatches.active.insert(dispatch, state.clone());
-            state
-        };
-        self.select(now_ms, state.clone());
-        state
-    }
-
-    /// Ends a dispatch's state, closing what it held open.
-    pub(in crate::execution_engine) fn end_dispatch(&self, dispatch: u64) {
-        let ended = self.dispatches.lock().active.remove(&dispatch);
-        if let Some(state) = &ended {
-            let background: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
-                self.background.clone();
-            state.attribute_to(&background);
-        }
         self.platform
-            .end_dispatch(dispatch, ended.as_ref().map(|state| &state.scope));
-        let mut current = self.current.lock();
-        if current.id() == dispatch {
-            *current = self.no_dispatch.clone();
-        }
+            .start_background(crate::execution_engine::accounting::wall_millis());
     }
 
-    /// A dispatch in progress on this instance.
+    pub(in crate::execution_engine) fn end_dispatch(&self, dispatch: u64) {
+        self.platform.end_dispatch(dispatch);
+    }
+
     pub(in crate::execution_engine) fn dispatch(
         &self,
         dispatch: u64,
-    ) -> Option<Arc<InvocationState>> {
-        self.dispatches.lock().active.get(&dispatch).cloned()
+    ) -> Option<Arc<DispatchScope>> {
+        self.platform.dispatch(dispatch)
     }
 
-    /// The dispatch the current slice runs.
-    pub(in crate::execution_engine) fn current(&self) -> Arc<InvocationState> {
-        self.current.lock().clone()
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn current(&self) -> Arc<DispatchScope> {
+        self.platform.current()
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -388,14 +320,14 @@ impl InstanceExecution {
     }
     /// The dispatch the current slice runs; 0 outside any dispatch.
     pub fn dispatch_id(&self) -> u64 {
-        self.current().id()
+        self.platform.current().id()
     }
     /// The most host operations `dispatch` may have pending at once: the
     /// application's per-dispatch limit for a request, and for the instance's
     /// own work the native handles it may retain, since that work waits on
     /// those handles rather than fanning out on a request's behalf.
     pub fn pending_futures_limit(&self, dispatch: u64) -> u32 {
-        if dispatch == crate::execution_engine::operations::INSTANCE_WORK {
+        if dispatch == INSTANCE_WORK {
             self.platform
                 .resource_limits()
                 .native_handles

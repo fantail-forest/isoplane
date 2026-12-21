@@ -166,7 +166,7 @@ impl Rig {
         ));
         ctx.begin_dispatch(0, 1);
         Self {
-            bindings: LivePlatform::new(ctx.clone()),
+            bindings: ctx.bindings(),
             ctx,
             runtime,
             wake,

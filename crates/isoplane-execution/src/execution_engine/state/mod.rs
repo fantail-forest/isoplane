@@ -98,7 +98,7 @@ impl UnstartedInvocation {
     ) -> StartedInvocation {
         let mut record = self.record;
         self.owner.acquired(destination.instance(), source);
-        record.cancel_future = destination.start_request(self.scope, self.owner.clone());
+        record.cancel_future = destination.start_request(self.scope, self.owner.attribution());
         StartedInvocation {
             record,
             owner: self.owner,

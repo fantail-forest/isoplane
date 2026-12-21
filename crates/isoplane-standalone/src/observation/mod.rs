@@ -53,7 +53,6 @@ mod export_tests;
 #[cfg(test)]
 mod tests {
     use super::build;
-    use isoplane_execution::execution_engine::testing::LivePlatform;
     use isoplane_harness::logging::LogCapture;
     use isoplane_sandbox::wasm_sandbox::testing::{GuestImport, PlatformServices};
     use std::sync::Arc;
@@ -78,7 +77,7 @@ mod tests {
             ));
             context.begin_dispatch(400, 42);
             tracing::dispatcher::with_default(&dispatch, || {
-                let mut bindings = LivePlatform::new(context.clone());
+                let mut bindings = context.bindings();
                 bindings.call_sync(GuestImport {
                     import: isoplane_contracts::guest::imports::HostImport::LogEmit,
                     payload: payload.as_bytes(),

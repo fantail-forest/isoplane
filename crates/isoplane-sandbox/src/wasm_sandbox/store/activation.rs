@@ -2,7 +2,7 @@
 //! attempt after a capacity failure, but never sees the backend.
 use super::super::{
     api::{ActivationError, ExecutableLease},
-    WasmSandbox,
+    InstancePlatform, WasmSandbox,
 };
 use super::{InstanceStore, Prefetched, PrivateStore, ServingTemplate};
 use std::sync::Arc;
@@ -18,9 +18,9 @@ pub struct StoreRequest {
 }
 
 impl StoreRequest {
-    pub fn new<E: super::super::api::ExecutionControl>(
+    pub fn new(
         instance: InstanceId,
-        resources: Arc<E>,
+        resources: Arc<InstancePlatform>,
         backing: impl Send + 'static,
     ) -> Self {
         Self::reserve(instance, resources, backing)
@@ -58,8 +58,7 @@ impl Drop for StoreRequest {
     }
 }
 
-/// A private view of the serving scope. The caller supplies scheduling
-/// callbacks. Only the sandbox can install the platform implementation.
+/// Only the sandbox installs the serving platform and revokes its resources.
 pub(in crate::wasm_sandbox) trait StoreResources:
     Send + Sync + 'static
 {
@@ -70,21 +69,21 @@ pub(in crate::wasm_sandbox) trait StoreResources:
     fn release(&self);
 }
 
-impl<E: super::super::api::ExecutionControl> StoreResources for E {
+impl StoreResources for InstancePlatform {
     fn instance(&self) -> isoplane_contracts::identity::InstanceId {
-        self.platform().instance()
+        self.instance()
     }
     fn belongs_to(&self, lease: &Arc<ExecutableLease>) -> bool {
-        self.platform().belongs_to(lease)
+        self.belongs_to(lease)
     }
     fn bindings(self: Arc<Self>) -> Box<dyn super::super::PlatformServices> {
         super::super::platform::ServingPlatform::boxed(self)
     }
     fn has_trap(&self) -> bool {
-        self.platform().has_trap()
+        self.has_trap()
     }
     fn release(&self) {
-        super::super::api::ExecutionControl::release(self)
+        self.revoke()
     }
 }
 
@@ -183,8 +182,8 @@ impl InstanceStore {
 
 #[cfg(any(test, feature = "test-util"))]
 impl InstanceStore {
-    pub fn fixture<E: super::super::api::ExecutionControl>(
-        resources: Arc<E>,
+    pub fn fixture(
+        resources: Arc<InstancePlatform>,
         guest: Box<dyn super::StoreBackend + Send>,
     ) -> Self {
         Self::bind(

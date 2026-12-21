@@ -33,11 +33,12 @@ fn retained_non_timer_work_arms_the_idle_stop() {
         )
         .expect("retained operation");
     {
-        use isoplane_sandbox::wasm_sandbox::{ControlSignal, ExecutionControl, SignalResult};
+        use isoplane_sandbox::wasm_sandbox::{ControlSignal, SignalResult};
         let _turn = slot.lock_execution();
         let retained = slot
             .scopes()
-            .context_for(&slot.scopes().retained())
+            .test_platform()
+            .test_context(&slot.scopes().test_platform().test_retained())
             .unwrap();
         slot.background().charge(Duration::from_secs(30));
         slot.idle.begin(slot.background().now());

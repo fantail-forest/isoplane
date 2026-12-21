@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use isoplane_execution::execution_engine::testing::LivePlatform;
 use isoplane_harness::logging::GuestLogs;
 use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
 use tokio::net::TcpListener;
@@ -19,7 +18,7 @@ async fn a_debug_runtimes_native_console_writes_arrive_whole_without_their_line_
     let _stop = StopOnDrop(activator.clone());
     let reactor = debug_reactor(endpoint);
     let mut instance = activator
-        .activate(Box::new(LivePlatform::new(reactor.context.clone())))
+        .activate(Box::new(reactor.context.bindings()))
         .unwrap();
     let guest = tokio::task::spawn_blocking(move || {
         let (record, budget) = first_dispatch("/native-console");

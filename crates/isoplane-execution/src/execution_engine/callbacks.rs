@@ -2,7 +2,7 @@
 //! Only the wake destination and the optional background recipient are held
 //! here. Request bookkeeping and task disposition belong to PendingOperations.
 use super::{
-    operations::{InstanceOperations, OperationAuthority, INSTANCE_WORK},
+    operations::OperationAuthority,
     state::scope::{ReadySignal, RequestBackgroundTurn},
 };
 use isoplane_sandbox::wasm_sandbox::{
@@ -11,45 +11,6 @@ use isoplane_sandbox::wasm_sandbox::{
     ReadReservation, SignalResult,
 };
 use std::sync::{Arc, Weak};
-
-/// One wake destination per resident. Requests get distinct ports while
-/// instance work keeps its generation and allowance across idle periods.
-pub(super) struct InstanceCallbacks {
-    operations: InstanceOperations,
-    destination: Arc<dyn ReadySignal>,
-    background: Weak<dyn RequestBackgroundTurn>,
-    retained: Option<Arc<CompletionPort>>,
-}
-
-impl InstanceCallbacks {
-    pub(super) fn new(
-        operations: InstanceOperations,
-        destination: Arc<dyn ReadySignal>,
-        background: Weak<dyn RequestBackgroundTurn>,
-    ) -> Self {
-        Self {
-            operations,
-            destination,
-            background,
-            retained: None,
-        }
-    }
-
-    pub(super) fn for_dispatch(&mut self, dispatch: u64) -> Option<Arc<CompletionPort>> {
-        if dispatch != INSTANCE_WORK {
-            let authority = self.operations.request(dispatch)?;
-            return Some(CompletionPort::new(authority, self.destination.clone()));
-        }
-        if self.retained.is_none() {
-            self.retained = Some(Arc::new(CompletionPort {
-                authority: self.operations.retained()?,
-                destination: self.destination.clone(),
-                background: Some(self.background.clone()),
-            }));
-        }
-        self.retained.clone()
-    }
-}
 
 pub(super) struct CompletionPort {
     authority: OperationAuthority,
@@ -66,6 +27,18 @@ impl CompletionPort {
             authority,
             destination,
             background: None,
+        })
+    }
+
+    pub(super) fn retained(
+        authority: OperationAuthority,
+        destination: Arc<dyn ReadySignal>,
+        background: Weak<dyn RequestBackgroundTurn>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            authority,
+            destination,
+            background: Some(background),
         })
     }
 

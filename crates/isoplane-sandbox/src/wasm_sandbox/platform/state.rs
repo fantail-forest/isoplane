@@ -1,19 +1,24 @@
 use crate::wasm_sandbox::api::ExecutableLease;
+use isoplane_contracts::guest::invocation::INSTANCE_WORK;
+
+mod scopes;
 use crate::wasm_sandbox::{
     platform::NativeResources,
     resources::{GuestResourceLimits, ResourceCount, ResourceLimits},
-    streams::{handles::ReplyHandles, ReplyStream, RequestStreams, UploadReader},
+    streams::handles::ReplyHandles,
 };
 use isoplane_contracts::lifecycle::TemplateReference;
 use isoplane_contracts::{
     config::Limits,
     guest::status::TrapCode,
-    identity::{HostGrant, InstanceId, InvocationId, Revision},
+    identity::{HostGrant, InstanceId, Revision},
 };
 use isoplane_providers::application_secret_source::SettingsError;
 use parking_lot::Mutex;
+pub use scopes::DispatchScope;
+use scopes::Dispatches;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
     Arc,
 };
 
@@ -26,76 +31,16 @@ pub struct ApplicationPolicy {
     pub allowlist: Option<Vec<String>>,
 }
 
-/// Only the active caller's platform state is visible at a guest entry.
-pub struct DispatchScope {
-    pub(super) streams: RequestStreams,
-    pub(super) log_bytes: AtomicU32,
-    pub(super) log_level_reported: AtomicBool,
-    #[cfg(feature = "rust-guests")]
-    pub(super) trace_dropped: AtomicU64,
-}
-impl DispatchScope {
-    #[cfg(feature = "test-util")]
-    pub fn set_log_usage(&self, used: u32) {
-        self.log_bytes.store(used, Ordering::Relaxed);
-    }
-    /// A turn that carries no caller-owned HTTP exchange.
-    pub fn new(dispatch: u64) -> Self {
-        Self::bind(RequestStreams::new(dispatch))
-    }
-
-    pub fn request(
-        dispatch: u64,
-        invocation: InvocationId,
-        upload: Option<Arc<UploadReader>>,
-        reply: Option<Arc<ReplyStream>>,
-    ) -> Self {
-        Self::bind(RequestStreams::request(dispatch, invocation, upload, reply))
-    }
-
-    pub fn dispatch(&self) -> u64 {
-        self.streams.dispatch()
-    }
-    pub fn close_upload(&self) {
-        self.streams.close_upload()
-    }
-    pub fn has_reply(&self) -> bool {
-        self.streams.reply().is_some()
-    }
-    pub fn reply_for(&self, invocation: InvocationId) -> Option<Arc<ReplyStream>> {
-        self.streams.reply_for(invocation)
-    }
-    pub fn take_reply(&self) -> Option<Arc<ReplyStream>> {
-        self.streams.take_reply()
-    }
-
-    #[cfg(feature = "test-util")]
-    pub fn attach_upload(&self, upload: Arc<UploadReader>) {
-        self.streams.attach_upload(upload)
-    }
-    #[cfg(feature = "test-util")]
-    pub fn attach_reply(&self, reply: Arc<ReplyStream>) {
-        self.streams.attach_reply(reply)
-    }
-
-    fn bind(streams: RequestStreams) -> Self {
-        Self {
-            streams,
-            log_bytes: AtomicU32::new(0),
-            log_level_reported: AtomicBool::new(false),
-            #[cfg(feature = "rust-guests")]
-            trace_dropped: AtomicU64::new(0),
-        }
-    }
-    #[cfg(all(feature = "rust-guests", feature = "test-util"))]
-    pub fn dropped_spans(&self) -> u64 {
-        self.trace_dropped.load(Ordering::Relaxed)
-    }
-}
-
 /// Capabilities, request handles and trap state stay with one instance across
 /// parking and restore. The platform reads the revision's frozen settings.
 pub struct InstancePlatform {
+    dispatches: Mutex<Dispatches>,
+    outside: Arc<DispatchScope>,
+    retained: Arc<DispatchScope>,
+    handoff: fn() -> bool,
+    retire: Option<Box<dyn Fn() + Send + Sync>>,
+    #[cfg(feature = "test-util")]
+    refusal: Option<Box<dyn Fn() + Send + Sync>>,
     executable: std::sync::Weak<ExecutableLease>,
     pub(super) instance: InstanceId,
     pub(super) module: Revision,
@@ -204,7 +149,15 @@ impl InstancePlatform {
         limits: GuestResourceLimits,
         grant: HostGrant,
     ) -> Self {
+        let outside = Arc::new(DispatchScope::new(0));
         Self {
+            dispatches: Mutex::new(Dispatches::new(outside.clone())),
+            outside,
+            retained: Arc::new(DispatchScope::new(INSTANCE_WORK)),
+            handoff: || false,
+            retire: None,
+            #[cfg(feature = "test-util")]
+            refusal: None,
             executable: std::sync::Weak::new(),
             instance,
             module: tenancy.module,
@@ -288,10 +241,6 @@ impl InstancePlatform {
         self.resources.has_bodies()
     }
 
-    pub fn begin_slice(&self, now: tokio::time::Instant) {
-        self.resources.begin_slice(now);
-    }
-
     pub fn idle_timers(&self) -> Option<crate::wasm_sandbox::resources::IdleTimers> {
         self.resources.idle_timers()
     }
@@ -315,30 +264,6 @@ impl InstancePlatform {
         attached: bool,
     ) -> crate::wasm_sandbox::ReplyOutput {
         self.responses.lock().collect(handle, attached)
-    }
-
-    pub fn end_dispatch(&self, dispatch: u64, scope: Option<&DispatchScope>) {
-        if let Some(scope) = scope {
-            scope.streams.close_upload();
-            #[cfg(feature = "rust-guests")]
-            {
-                let dropped_spans = scope.trace_dropped.load(Ordering::Relaxed);
-                let abandoned_spans = self.spans.lock().end_dispatch(dispatch);
-                if abandoned_spans != 0 || dropped_spans != 0 {
-                    tracing::debug!(tenant=%self.tenant,instance=%self.instance,dispatch,abandoned_spans,dropped_spans,"guest trace resources released");
-                }
-            }
-        }
-        self.responses.lock().end_dispatch(dispatch);
-    }
-
-    pub fn revoke(&self) {
-        #[cfg(feature = "rust-guests")]
-        {
-            self.spans.lock().clear();
-        }
-        self.resources.revoke();
-        self.responses.lock().clear();
     }
 }
 

@@ -1,5 +1,3 @@
-mod cancellation;
-mod dispatch;
 #[cfg(test)]
 mod http;
 mod instance;
@@ -18,7 +16,7 @@ pub use runtime::{OperationRuntime, ReadySignal};
 
 /// Serving import adapter specialized for execution's invocation scopes.
 #[cfg(any(test, feature = "test-util"))]
-pub type LivePlatform = isoplane_sandbox::wasm_sandbox::testing::ServingPlatform<InstanceExecution>;
+pub use isoplane_sandbox::wasm_sandbox::testing::ServingPlatform as LivePlatform;
 
 #[cfg(test)]
 use isoplane_contracts::guest::{imports, status::TrapCode};
@@ -88,20 +86,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_retired_dispatch_cannot_rebind_to_a_replacement_with_the_same_number() {
-        use isoplane_sandbox::wasm_sandbox::ExecutionControl;
         let (owner, woken) = reactor_bindings();
         let first = owner.current();
         let id = first.id();
-        assert!(owner.context_for(&first).is_some());
+        assert!(owner.test_platform().test_context(&first).is_some());
         owner.end_dispatch(id);
         owner
             .test_runtime()
             .futures()
             .end_dispatch(owner.instance(), id);
         let second = owner.start_dispatch(50, id);
-        assert!(owner.context_for(&second).is_some());
+        assert!(owner.test_platform().test_context(&second).is_some());
         assert!(
-            owner.context_for(&first).is_none(),
+            owner.test_platform().test_context(&first).is_none(),
             "a stale owner must not issue callbacks for its successor"
         );
         assert!(woken.0.lock().is_empty());
@@ -110,7 +107,7 @@ mod tests {
     #[tokio::test]
     async fn a_full_dispatch_can_yield_to_itself_or_a_live_peer_without_charging_an_operation() {
         let (execution, woken) = reactor_bindings();
-        let mut platform = LivePlatform::new(execution.clone());
+        let mut platform = execution.bindings();
         let owner = execution.instance();
         let table = execution.test_runtime().futures();
         let next = execution.start_dispatch(51, 2);
@@ -146,16 +143,16 @@ mod tests {
     #[tokio::test]
     async fn revocation_cannot_reopen_background_work_or_the_disposed_operation_account() {
         use isoplane_sandbox::wasm_sandbox::{
-            ControlSignal, ExecutionControl, OperationError, OperationKind, SignalResult,
+            ControlSignal, OperationError, OperationKind, SignalResult,
         };
         let (execution, _) = reactor_bindings();
-        let retained = execution.retained();
-        let old = execution.context_for(&retained).unwrap();
+        let retained = execution.test_platform().test_retained();
+        let old = execution.test_platform().test_context(&retained).unwrap();
         assert_eq!(
             old.callbacks().signal(ControlSignal::Background),
             SignalResult::BackgroundRequested
         );
-        execution.release();
+        execution.test_platform().revoke();
         assert_eq!(
             old.callbacks().signal(ControlSignal::Background),
             SignalResult::Inactive
@@ -165,10 +162,13 @@ mod tests {
             Err(OperationError::Cancelled)
         );
         assert!(
-            execution.context_for(&retained).is_none(),
+            execution.test_platform().test_context(&retained).is_none(),
             "retirement forbids minting a new operation owner"
         );
-        assert!(execution.context_for(&execution.current()).is_none());
+        assert!(execution
+            .test_platform()
+            .test_context(&execution.current())
+            .is_none());
         assert!(!execution.background().has_work());
     }
 
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn every_out_buffer_import_is_routed_through_call_fill() {
-        let mut b = LivePlatform::new(ctx());
+        let mut b = ctx().bindings();
         let mut out = [0u8; 64];
         for def in IMPORTS
             .iter()
@@ -214,7 +214,7 @@ mod tests {
     fn the_coarse_clock_reads_the_host_selected_slice_time() {
         let c = ctx();
         c.begin_dispatch(1_000, 1);
-        let mut b = LivePlatform::new(c.clone());
+        let mut b = c.bindings();
         assert_eq!(
             b.call_sync(call("clock_now_coarse", &[], [0; 3])),
             1_000,
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn entropy_is_drawn_per_call_and_never_cached() {
         let c = ctx();
-        let mut b = LivePlatform::new(c.clone());
+        let mut b = c.bindings();
         let mut seen = std::collections::HashSet::new();
         let mut buf = [0u8; 32];
         for _ in 0..64 {
@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn an_out_buffer_larger_than_the_cap_is_refused() {
         let c = ctx();
-        let mut b = LivePlatform::new(c.clone());
+        let mut b = c.bindings();
         let mut big = vec![0u8; imports::MAX_OUT_BUFFER_BYTES + 1];
         assert!(
             b.call_fill(call("entropy_fill", &[], [0; 3]), &mut big)
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn entropy_through_a_path_with_no_out_buffer_is_denied() {
         let c = ctx();
-        let mut b = LivePlatform::new(c.clone());
+        let mut b = c.bindings();
         assert_eq!(
             b.call_sync(call("entropy_fill", &[], [32, 0, 0])),
             0,
@@ -300,8 +300,8 @@ mod tests {
             InstanceId(2),
             isoplane_contracts::config::Limits::default(),
         ));
-        let mut ba = LivePlatform::new(a);
-        let mut bz = LivePlatform::new(z);
+        let mut ba = a.bindings();
+        let mut bz = z.bindings();
         let (mut x, mut y) = ([0u8; 32], [0u8; 32]);
         ba.call_fill(call("entropy_fill", &[], [0; 3]), &mut x)
             .expect("first draw");
@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn abort_latches_a_panic_trap() {
         let c = ctx();
-        let mut b = LivePlatform::new(c.clone());
+        let mut b = c.bindings();
         b.call_sync(call("abort", b"boom", [0; 3]));
         assert_eq!(
             c.take_trap(),
@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn the_two_call_paths_do_not_accept_each_others_imports() {
         let c = ctx();
-        let mut b = LivePlatform::new(c.clone());
+        let mut b = c.bindings();
         b.call_sync(call("http_fetch", &[], [0; 3]));
         assert_eq!(
             c.take_trap(),

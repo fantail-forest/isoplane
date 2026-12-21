@@ -31,8 +31,8 @@ enum PollOwner {
 }
 
 impl Attribution {
-    pub(in crate::execution_engine) fn set(&self, observer: &Arc<dyn Observer>) {
-        *self.0.lock() = Some(Arc::downgrade(observer));
+    pub(in crate::execution_engine) fn set(&self, observer: Arc<dyn Observer>) {
+        *self.0.lock() = Some(Arc::downgrade(&observer));
     }
 
     fn begin_poll(&self) -> PollOwner {
@@ -164,7 +164,7 @@ mod tests {
         ));
         let observer: Arc<dyn Observer> = background.clone();
         let attribution = Attribution::default();
-        attribution.set(&observer);
+        attribution.set(observer.clone());
         let task = TaskUsage::new(Arc::new(ApplicationUsage::new()), attribution);
         let ran = std::cell::Cell::new(0);
         let attempt = || {
@@ -191,7 +191,7 @@ mod tests {
         let observed = Arc::new(Observed::default());
         let attribution = Attribution::default();
         let observer: Arc<dyn Observer> = observed.clone();
-        attribution.set(&observer);
+        attribution.set(observer.clone());
         let task = TaskUsage::new(meters.clone(), attribution);
         let mut child = None;
         let mut parent = Box::pin(task.measure(async {
@@ -222,7 +222,7 @@ mod tests {
         let observed = Arc::new(Observed::default());
         let attribution = Attribution::default();
         let observer: Arc<dyn Observer> = observed.clone();
-        attribution.set(&observer);
+        attribution.set(observer.clone());
         let task = TaskUsage::new(meters.clone(), attribution);
         let mut future = Box::pin(task.measure(std::future::pending()));
         let mut context = Context::from_waker(Waker::noop());

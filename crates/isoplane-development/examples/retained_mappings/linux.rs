@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
 use {
-    isoplane_execution::execution_engine::testing::{InstanceExecution, LivePlatform},
+    isoplane_execution::execution_engine::testing::InstanceExecution,
     isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy,
 };
 
@@ -34,17 +34,20 @@ fn request_budget() -> RemainingBudget {
 }
 
 fn bindings(id: usize) -> Box<dyn PlatformServices> {
-    LivePlatform::boxed(Arc::new(InstanceExecution::new(
-        InstanceId(id as u64),
-        ApplicationPolicy {
-            module: Revision::new(format!("unique-{id}"), "v1"),
-            tenant: "mapping-experiment".into(),
-            limits: isoplane_contracts::config::Limits::default(),
-            allowlist: None,
-        },
-        Arc::new(isoplane_execution::execution_engine::testing::ApplicationUsage::new()),
-        None,
-    )))
+    Box::new(
+        InstanceExecution::new(
+            InstanceId(id as u64),
+            ApplicationPolicy {
+                module: Revision::new(format!("unique-{id}"), "v1"),
+                tenant: "mapping-experiment".into(),
+                limits: isoplane_contracts::config::Limits::default(),
+                allowlist: None,
+            },
+            Arc::new(isoplane_execution::execution_engine::testing::ApplicationUsage::new()),
+            None,
+        )
+        .bindings(),
+    )
 }
 
 fn identity(id: usize) -> PreparedIdentity {

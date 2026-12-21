@@ -10,7 +10,7 @@ use isoplane_contracts::identity::{InstanceId, Revision};
 /// Lifecycle state shared with the host interface.
 pub(in crate::execution_engine) use isoplane_contracts::config::LifecycleTier;
 
-use isoplane_sandbox::wasm_sandbox::{ExecutionControl, InstanceStore};
+use isoplane_sandbox::wasm_sandbox::InstanceStore;
 
 type DeferredWake = Box<dyn FnOnce() + Send>;
 
@@ -387,8 +387,7 @@ mod tests {
 
     fn pollable(slot: &ResidentInstance) -> isoplane_contracts::guest::native_io::ResourceHandle {
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
-        let mut bindings =
-            crate::execution_engine::state::scope::LivePlatform::new(slot.test_context().clone());
+        let mut bindings = slot.test_context().bindings();
         match bindings
             .native_io(isoplane_contracts::guest::native_io::Request::Timer(
                 isoplane_contracts::guest::native_io::DurationNanos(0),
@@ -405,8 +404,7 @@ mod tests {
         handle: isoplane_contracts::guest::native_io::ResourceHandle,
     ) {
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
-        let mut bindings =
-            crate::execution_engine::state::scope::LivePlatform::new(slot.test_context().clone());
+        let mut bindings = slot.test_context().bindings();
         assert!(
             matches!(bindings.native_io(isoplane_contracts::guest::native_io::Request::Ready(handle)),
             Err(isoplane_contracts::guest::native_io::Error::InvalidHandle(received)) if received == handle),

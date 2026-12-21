@@ -72,7 +72,7 @@ impl InvocationCompletion {
         let _settlement = slot
             .scopes()
             .dispatch(did)
-            .and_then(|dispatch| dispatch.scope.take_reply())
+            .and_then(|dispatch| dispatch.take_reply())
             .map(|stream| stream.settlement());
         let req = removal.dispatch;
         let _completion = req.as_ref().map(|owner| owner.owner().settlement());

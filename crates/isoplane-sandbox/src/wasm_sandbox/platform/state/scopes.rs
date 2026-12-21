@@ -1,0 +1,328 @@
+//! One set of guest bindings per live dispatch. Only scheduling selects the
+//! current scope. An import can target a peer without changing that selection.
+use crate::wasm_sandbox::{
+    api::{ControlSignal, OperationContext},
+    streams::{ReplyStream, RequestStreams, UploadReader},
+    NetworkLifetime,
+};
+use isoplane_contracts::identity::InvocationId;
+#[cfg(feature = "rust-guests")]
+use std::sync::atomic::AtomicU64;
+#[cfg(any(feature = "test-util", feature = "rust-guests"))]
+use std::sync::atomic::Ordering;
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, AtomicU32},
+        Arc,
+    },
+};
+
+use super::{InstancePlatform, INSTANCE_WORK};
+mod cancellation;
+use cancellation::Cancellation;
+
+/// Only the active caller's platform state is visible at a guest entry.
+pub struct DispatchScope {
+    cancellation: Cancellation,
+    operations: Option<OperationContext>,
+    pub(in crate::wasm_sandbox::platform) streams: RequestStreams,
+    pub(in crate::wasm_sandbox::platform) log_bytes: AtomicU32,
+    pub(in crate::wasm_sandbox::platform) log_level_reported: AtomicBool,
+    #[cfg(feature = "rust-guests")]
+    pub(in crate::wasm_sandbox::platform) trace_dropped: AtomicU64,
+}
+impl DispatchScope {
+    #[cfg(feature = "test-util")]
+    pub fn set_log_usage(&self, used: u32) {
+        self.log_bytes.store(used, Ordering::Relaxed);
+    }
+    /// A turn that carries no caller-owned HTTP exchange.
+    pub fn new(dispatch: u64) -> Self {
+        Self::bind(RequestStreams::new(dispatch))
+    }
+
+    pub fn request(
+        dispatch: u64,
+        invocation: InvocationId,
+        upload: Option<Arc<UploadReader>>,
+        reply: Option<Arc<ReplyStream>>,
+    ) -> Self {
+        Self::bind(RequestStreams::request(dispatch, invocation, upload, reply))
+    }
+
+    pub fn id(&self) -> u64 {
+        self.streams.dispatch()
+    }
+    pub fn close_upload(&self) {
+        self.streams.close_upload()
+    }
+    pub fn has_reply(&self) -> bool {
+        self.streams.reply().is_some()
+    }
+    pub fn reply_for(&self, invocation: InvocationId) -> Option<Arc<ReplyStream>> {
+        self.streams.reply_for(invocation)
+    }
+    pub fn take_reply(&self) -> Option<Arc<ReplyStream>> {
+        self.streams.take_reply()
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn attach_upload(&self, upload: Arc<UploadReader>) {
+        self.streams.attach_upload(upload)
+    }
+    #[cfg(feature = "test-util")]
+    pub fn attach_reply(&self, reply: Arc<ReplyStream>) {
+        self.streams.attach_reply(reply)
+    }
+
+    fn bind(streams: RequestStreams) -> Self {
+        Self {
+            streams,
+            cancellation: Cancellation::default(),
+            operations: None,
+            log_bytes: AtomicU32::new(0),
+            log_level_reported: AtomicBool::new(false),
+            #[cfg(feature = "rust-guests")]
+            trace_dropped: AtomicU64::new(0),
+        }
+    }
+    #[cfg(all(feature = "rust-guests", feature = "test-util"))]
+    pub fn dropped_spans(&self) -> u64 {
+        self.trace_dropped.load(Ordering::Relaxed)
+    }
+}
+
+impl DispatchScope {
+    /// Lifetime of native operations started by this request, including
+    /// work that can survive a healthy handover.
+    pub fn lifetime(&self) -> NetworkLifetime {
+        self.cancellation.network_lifetime()
+    }
+
+    /// A cancellation requested while running becomes visible at the next entry.
+    pub fn request_cancellation(&self) -> bool {
+        self.cancellation.request()
+    }
+
+    /// The host observes a cancellation immediately, before guest delivery.
+    pub fn cancellation_requested(&self) -> bool {
+        self.cancellation.is_requested()
+    }
+
+    /// Publish after the running slice returns or immediately while parked.
+    pub fn deliver_cancellation(&self) {
+        if self.cancellation.take_undelivered() {
+            if let Some(operations) = &self.operations {
+                operations.signal(ControlSignal::Cancellation);
+            }
+        }
+    }
+
+    pub(in crate::wasm_sandbox::platform) fn cancelled(&self) -> bool {
+        self.cancellation.observed()
+    }
+}
+
+pub(super) struct Dispatches {
+    active: HashMap<u64, Arc<DispatchScope>>,
+    current: Arc<DispatchScope>,
+    closed: bool,
+}
+
+impl Dispatches {
+    pub(super) fn new(outside: Arc<DispatchScope>) -> Self {
+        Self {
+            active: HashMap::new(),
+            current: outside,
+            closed: false,
+        }
+    }
+}
+
+impl InstancePlatform {
+    /// Bind retained work independently of the lifetime of an HTTP dispatch.
+    /// Only the worker that owns this store can request a cooperative handoff.
+    pub fn serving(
+        mut self,
+        retained: Option<OperationContext>,
+        handoff: fn() -> bool,
+        retire: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Arc::get_mut(&mut self.retained)
+            .expect("unshared before activation")
+            .operations = retained;
+        self.handoff = handoff;
+        self.retire = Some(Box::new(retire));
+        self
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn observe_refusal(mut self, refusal: impl Fn() + Send + Sync + 'static) -> Self {
+        self.refusal = Some(Box::new(refusal));
+        self
+    }
+
+    /// Stop new work first. Unregister the instance and release its streams
+    /// without holding the dispatch lock across cancellation or task drops.
+    pub fn revoke(&self) {
+        let active = {
+            let mut dispatches = self.dispatches.lock();
+            if dispatches.closed {
+                return;
+            }
+            dispatches.closed = true;
+            dispatches.active.values().cloned().collect::<Vec<_>>()
+        };
+        if let Some(retire) = &self.retire {
+            retire();
+        }
+        for scope in active {
+            scope.close_upload();
+        }
+        #[cfg(feature = "rust-guests")]
+        {
+            self.spans.lock().clear();
+        }
+        self.resources.revoke();
+        self.responses.lock().clear();
+    }
+
+    /// Use a fresh observation scope for the turn. Its operation context
+    /// stays bound to the same instance allowance and cancellation scope.
+    pub fn start_background(&self, now_ms: u64) -> Arc<DispatchScope> {
+        self.start_dispatch(
+            now_ms,
+            DispatchScope::new(INSTANCE_WORK),
+            self.retained.operations.clone(),
+        )
+    }
+
+    /// Install a fresh invocation, including its pre-bound completion and
+    /// accounting authority. Rejected entries receive no launch rights.
+    pub fn start_dispatch(
+        &self,
+        now_ms: u64,
+        mut scope: DispatchScope,
+        operations: Option<OperationContext>,
+    ) -> Arc<DispatchScope> {
+        let mut dispatches = self.dispatches.lock();
+        if dispatches.closed {
+            return self.outside.clone();
+        }
+        scope.operations = operations;
+        let scope = Arc::new(scope);
+        let previous = dispatches.active.insert(scope.id(), scope.clone());
+        dispatches.current = scope.clone();
+        self.advance(now_ms);
+        drop(dispatches);
+        drop(previous);
+        scope
+    }
+
+    /// Reselect a parked scope without letting a stale number select a successor.
+    pub fn resume(&self, now_ms: u64, scope: Arc<DispatchScope>) {
+        let mut dispatches = self.dispatches.lock();
+        if dispatches.closed
+            || !(Arc::ptr_eq(&scope, &self.outside)
+                || dispatches
+                    .active
+                    .get(&scope.id())
+                    .is_some_and(|live| Arc::ptr_eq(live, &scope)))
+        {
+            return;
+        }
+        dispatches.current = scope;
+        self.advance(now_ms);
+    }
+
+    /// The invocation running at the current boundary, or an empty scope.
+    pub fn current(&self) -> Arc<DispatchScope> {
+        self.dispatches.lock().current.clone()
+    }
+
+    /// Resolve only an existing dispatch, without changing the running slice.
+    pub fn dispatch(&self, dispatch: u64) -> Option<Arc<DispatchScope>> {
+        self.dispatches.lock().active.get(&dispatch).cloned()
+    }
+
+    pub(in crate::wasm_sandbox::platform) fn handoff_requested(&self) -> bool {
+        (self.handoff)()
+    }
+
+    #[cfg(feature = "test-util")]
+    pub(in crate::wasm_sandbox::platform) fn launch_refused(&self) {
+        if let Some(observe) = &self.refusal {
+            observe();
+        }
+    }
+
+    pub(in crate::wasm_sandbox::platform) fn retained(&self) -> Arc<DispatchScope> {
+        self.retained.clone()
+    }
+
+    pub(in crate::wasm_sandbox::platform) fn context_for(
+        &self,
+        owner: &DispatchScope,
+    ) -> Option<OperationContext> {
+        let live = self.dispatches.lock();
+        if live.closed
+            || !(std::ptr::eq(owner, &*self.retained)
+                || live
+                    .active
+                    .get(&owner.id())
+                    .is_some_and(|active| std::ptr::eq(owner, &**active)))
+        {
+            return None;
+        }
+        owner.operations.clone()
+    }
+
+    pub(in crate::wasm_sandbox::platform) fn begin_slice(&self) {
+        let current = self.current();
+        let now = current
+            .operations
+            .as_ref()
+            .map_or_else(tokio::time::Instant::now, OperationContext::reactor_now);
+        self.resources.begin_slice(now);
+        current.cancellation.begin_slice();
+    }
+
+    /// Tear down the dispatch and its guest resources together.
+    pub fn end_dispatch(&self, dispatch: u64) {
+        let removed = {
+            let mut scopes = self.dispatches.lock();
+            if scopes.current.id() == dispatch {
+                scopes.current = self.outside.clone();
+            }
+            scopes.active.remove(&dispatch)
+        };
+        if let Some(scope) = removed {
+            scope.close_upload();
+            #[cfg(feature = "rust-guests")]
+            {
+                let dropped_spans = scope.trace_dropped.load(Ordering::Relaxed);
+                let abandoned_spans = self.spans.lock().end_dispatch(dispatch);
+                if abandoned_spans != 0 || dropped_spans != 0 {
+                    tracing::debug!(tenant=%self.tenant,instance=%self.instance,dispatch,abandoned_spans,dropped_spans,"guest trace resources released");
+                }
+            }
+        }
+        self.responses.lock().end_dispatch(dispatch);
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn test_retained(&self) -> Arc<DispatchScope> {
+        self.retained()
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn test_context(&self, scope: &DispatchScope) -> Option<OperationContext> {
+        self.context_for(scope)
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn between_dispatches(&self, now_ms: u64) {
+        self.resume(now_ms, self.outside.clone());
+    }
+}
