@@ -85,25 +85,18 @@ impl HandleAccess<'_> {
         }
     }
 
-    fn limit(&self) -> ResourceCount {
-        self.0.limits.handles
-    }
-
     /// Check both budget and frontier before starting reactor work.
     pub(in crate::wasm_sandbox) fn launch<T: Readiness>(
         &mut self,
         start: impl FnOnce(ResourceCount) -> Result<T, Error>,
     ) -> Result<ResourceHandle, Error> {
-        self.0.reserve(ResourceCount(1))?;
-        let source = start(self.limit())?;
-        self.insert(source)
-    }
-
-    fn insert(&mut self, source: impl Readiness) -> Result<ResourceHandle, Error> {
-        self.0.insert(Resource::Source {
-            source: Box::new(source),
-            parent: None,
-        })
+        let [handle] = self.0.allocate(|table| {
+            Ok([Resource::Source {
+                source: Box::new(start(table.limits.handles)?),
+                parent: None,
+            }])
+        })?;
+        Ok(handle)
     }
 
     pub(in crate::wasm_sandbox) fn borrow<T: Readiness>(
@@ -123,15 +116,18 @@ impl HandleAccess<'_> {
         if self.0.entries.get(&socket).and_then(Resource::kind) != Some(ResourceKind::Tcp) {
             return Err(Error::InvalidHandle(socket));
         }
-        self.0.reserve(ResourceCount(2))?;
         let parent = Some(socket);
-        let input = self.0.insert(Resource::Source {
-            source: Box::new(input),
-            parent,
-        })?;
-        let output = self.0.insert(Resource::Source {
-            source: Box::new(output),
-            parent,
+        let [input, output] = self.0.allocate(|_| {
+            Ok([
+                Resource::Source {
+                    source: Box::new(input),
+                    parent,
+                },
+                Resource::Source {
+                    source: Box::new(output),
+                    parent,
+                },
+            ])
         })?;
         Ok(Response::Streams { input, output })
     }
@@ -200,6 +196,6 @@ impl super::GuestResourceTable {
         let mut live = self.generation.lock();
         live.check_owner(live.instance)
             .map_err(|_| Error::InvalidState("resource owner closed"))?;
-        HandleAccess(&mut live).insert(source)
+        HandleAccess(&mut live).launch(|_| Ok(source))
     }
 }

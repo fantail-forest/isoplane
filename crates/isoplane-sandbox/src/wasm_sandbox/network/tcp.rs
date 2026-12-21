@@ -7,10 +7,11 @@ use super::{
 };
 use crate::wasm_sandbox::{
     api::{NativeIo, OperationKind, ReactorWork},
-    resources::Readiness,
+    resources::{HandleAccess, Readiness},
 };
 use isoplane_contracts::guest::native_io::{
-    AddressFamily, ByteCount, Error, KeepAlive, KeepAliveChange, ResourceKind, SocketBuffer,
+    AddressFamily, ByteCount, Error, KeepAlive, KeepAliveChange, ResourceHandle, ResourceKind,
+    Response, SocketBuffer,
 };
 use parking_lot::Mutex;
 use std::net::SocketAddr;
@@ -178,19 +179,20 @@ impl TcpSocket {
         Ok(())
     }
 
-    pub(super) fn streams(&self) -> Result<(Input, Output), Error> {
-        self.endpoint.stream()?;
-        if self.streams_taken {
+    pub(super) fn finish(
+        handles: &mut HandleAccess<'_>,
+        id: ResourceHandle,
+    ) -> Result<Response, Error> {
+        let socket = handles.borrow::<Self>(id)?;
+        socket.endpoint.stream()?;
+        if socket.streams_taken {
             return Err(Error::InvalidState("connected streams already acquired"));
         }
-        Ok((
-            Input::new(self.endpoint.clone()),
-            Output::new(self.endpoint.clone()),
-        ))
-    }
-
-    pub(super) fn mark_streams_taken(&mut self) {
-        self.streams_taken = true;
+        let input = Input::new(socket.endpoint.clone());
+        let output = Output::new(socket.endpoint.clone());
+        let result = handles.streams(id, input, output)?;
+        handles.borrow::<Self>(id)?.streams_taken = true;
+        Ok(result)
     }
 
     pub(super) fn address(&self, peer: bool) -> Result<SocketAddr, Error> {

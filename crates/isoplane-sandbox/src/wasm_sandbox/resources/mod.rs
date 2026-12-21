@@ -12,7 +12,7 @@ pub(super) use bodies::{BodyClaim, BodyHandle};
 pub(super) use access::{HandleAccess, Readiness};
 pub use limits::{GuestResourceLimits, ResourceCount, ResourceLimits};
 pub use timers::reactor_now_on;
-use timers::{arm_timer, quantized, Timer};
+use timers::Timer;
 
 use crate::wasm_sandbox::api::NativeIo;
 use isoplane_contracts::guest::native_io::PreparedResources;
@@ -298,11 +298,23 @@ impl Generation {
         Ok(())
     }
 
+    /// Check the whole issuance before starting work. A failed construction
+    /// consumes no IDs and a successful one cannot publish a partial pair.
+    fn allocate<const N: usize>(
+        &mut self,
+        build: impl FnOnce(&mut Self) -> Result<[Resource; N], Error>,
+    ) -> Result<[ResourceHandle; N], Error> {
+        self.reserve(ResourceCount(N))?;
+        Ok(build(self)?.map(|resource| {
+            let handle = ResourceHandle(self.next);
+            self.next += 1;
+            self.entries.insert(handle, resource);
+            handle
+        }))
+    }
+
     fn insert(&mut self, resource: Resource) -> Result<ResourceHandle, Error> {
-        self.reserve(ResourceCount(1))?;
-        let handle = ResourceHandle(self.next);
-        self.next += 1;
-        self.entries.insert(handle, resource);
+        let [handle] = self.allocate(|_| Ok([resource]))?;
         Ok(handle)
     }
 
@@ -332,38 +344,10 @@ impl Generation {
                     .map(Response::Handle)
             }
             HandleRequest::Timer(duration) => {
-                self.reserve(ResourceCount(1))?;
-                #[cfg(feature = "rust-guests")]
-                let deadlines = bindings.reactor.map_or(0, |r| r.pending_deadlines());
-                #[cfg(not(feature = "rust-guests"))]
-                let deadlines = 0_usize;
-                if self.over_timer_limit(deadlines.saturating_add(1)) {
-                    return Err(Error::ResourceLimit);
-                }
-                let timer = if duration.0 == 0 {
-                    Timer {
-                        deadline: None,
-                        wake: None,
-                    }
-                } else {
-                    let runtime = bindings
-                        .reactor
-                        .ok_or(Error::Unsupported("native timer without reactor"))?;
-                    // SECURITY: side-channel mitigation. Counted from the
-                    // slice's start, not from when the guest asked: two timers
-                    // armed at different points in one slice would otherwise
-                    // fire in an order that reveals the time between them.
-                    let deadline = self
-                        .slice(bindings)
-                        .checked_add(quantized(duration))
-                        .ok_or(Error::InvalidArgument("timer deadline overflow"))?;
-                    let wake = arm_timer(deadline, runtime)?;
-                    Timer {
-                        deadline: Some(deadline),
-                        wake,
-                    }
-                };
-                self.insert(Resource::Timer(timer)).map(Response::Handle)
+                let [handle] = self.allocate(|table| {
+                    Ok([Resource::Timer(table.start_timer(duration, bindings)?)])
+                })?;
+                Ok(Response::Handle(handle))
             }
             HandleRequest::Ready(handle) => {
                 let slice = self.slice(bindings);

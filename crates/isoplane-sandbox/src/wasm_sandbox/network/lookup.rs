@@ -1,8 +1,8 @@
 use crate::wasm_sandbox::{
     api::{NativeIo, OperationKind, ReactorWork},
-    resources::{Readiness, ResourceCount},
+    resources::{HandleAccess, Readiness, ResourceCount},
 };
-use isoplane_contracts::guest::native_io::{Error, ResourceKind};
+use isoplane_contracts::guest::native_io::{Error, ResourceHandle, ResourceKind};
 use parking_lot::Mutex;
 use std::{collections::VecDeque, net::IpAddr, sync::Arc};
 
@@ -35,18 +35,22 @@ impl Lookup {
         Ok(lookup)
     }
 
-    pub(super) fn peek(&self) -> Result<Option<IpAddr>, Error> {
-        match &*self.answer.lock() {
+    pub(super) fn next(
+        handles: &mut HandleAccess<'_>,
+        id: ResourceHandle,
+    ) -> Result<Option<IpAddr>, Error> {
+        let answer = handles.borrow::<Self>(id)?.answer.clone();
+        let mut state = answer.lock();
+        match &mut *state {
             Answer::Waiting => Err(Error::WouldBlock),
-            Answer::Resolved(Ok(addresses)) => Ok(addresses.front().copied()),
+            Answer::Resolved(Ok(addresses)) => {
+                if let Some(&address) = addresses.front() {
+                    handles.remember(address)?;
+                }
+                Ok(addresses.pop_front())
+            }
             Answer::Resolved(Err(error)) => Err(error.clone()),
             Answer::Closed => Err(Error::InvalidState("DNS stream was dropped")),
-        }
-    }
-
-    pub(super) fn advance(&mut self) {
-        if let Answer::Resolved(Ok(addresses)) = &mut *self.answer.lock() {
-            addresses.pop_front();
         }
     }
 }

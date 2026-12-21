@@ -112,12 +112,7 @@ impl OutboundConnections {
                         .map(Response::Handle)
                 }
                 SocketOperation::NextAddress(id) => {
-                    let next = handles.borrow::<Lookup>(id)?.peek()?;
-                    if let Some(ip) = next {
-                        handles.remember(ip)?;
-                        handles.borrow::<Lookup>(id)?.advance();
-                    }
-                    Ok(Response::Address(next))
+                    Lookup::next(&mut handles, id).map(Response::Address)
                 }
                 SocketOperation::CreateTcp(family) => handles
                     .launch(|_| Ok(TcpSocket::new(family)))
@@ -134,12 +129,7 @@ impl OutboundConnections {
                         .connect(owner, destination, yielded)?;
                     Ok(Response::Done)
                 }
-                SocketOperation::FinishConnect(socket) => {
-                    let (input, output) = handles.borrow::<TcpSocket>(socket)?.streams()?;
-                    let result = handles.streams(socket, input, output)?;
-                    handles.borrow::<TcpSocket>(socket)?.mark_streams_taken();
-                    Ok(result)
-                }
+                SocketOperation::FinishConnect(socket) => TcpSocket::finish(&mut handles, socket),
                 SocketOperation::Read { stream, length } => {
                     match handles.borrow::<Input>(stream)?.try_read(length, owner) {
                         Ok(response) => Ok(response),

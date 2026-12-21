@@ -1,5 +1,45 @@
 use crate::wasm_sandbox::api::{NativeIo, NativeReactor, OperationKind, ReactorWork};
-use isoplane_contracts::guest::native_io::Error;
+use isoplane_contracts::guest::native_io::{DurationNanos, Error};
+
+impl super::Generation {
+    pub(super) fn start_timer(
+        &mut self,
+        duration: DurationNanos,
+        bindings: NativeIo<'_>,
+    ) -> Result<Timer, Error> {
+        #[cfg(feature = "rust-guests")]
+        let deadlines = bindings.reactor.map_or(0, |r| r.pending_deadlines());
+        #[cfg(not(feature = "rust-guests"))]
+        let deadlines = 0_usize;
+        if self.over_timer_limit(deadlines.saturating_add(1)) {
+            return Err(Error::ResourceLimit);
+        }
+        let timer = if duration.0 == 0 {
+            Timer {
+                deadline: None,
+                wake: None,
+            }
+        } else {
+            let runtime = bindings
+                .reactor
+                .ok_or(Error::Unsupported("native timer without reactor"))?;
+            // SECURITY: side-channel mitigation. Counted from the
+            // slice's start, not from when the guest asked: two timers
+            // armed at different points in one slice would otherwise
+            // fire in an order that reveals the time between them.
+            let deadline = self
+                .slice(bindings)
+                .checked_add(quantized(duration))
+                .ok_or(Error::InvalidArgument("timer deadline overflow"))?;
+            let wake = arm_timer(deadline, runtime)?;
+            Timer {
+                deadline: Some(deadline),
+                wake,
+            }
+        };
+        Ok(timer)
+    }
+}
 
 pub(super) struct Timer {
     /// When the timer is due, on the reactor's clock; `None` for one created
@@ -48,9 +88,7 @@ impl Timer {
 ///
 /// SECURITY: side-channel mitigation. No timer is finer than the clock the
 /// guest reads, or comparing timers would measure below the clock's quantum.
-pub(super) fn quantized(
-    duration: isoplane_contracts::guest::native_io::DurationNanos,
-) -> std::time::Duration {
+fn quantized(duration: DurationNanos) -> std::time::Duration {
     let quantum_ns = isoplane_contracts::guest::pal::CLOCK_QUANTUM_NS as u64;
     std::time::Duration::from_nanos(duration.0.div_ceil(quantum_ns).saturating_mul(quantum_ns))
 }
@@ -63,7 +101,7 @@ pub fn reactor_now_on(reactor: &tokio::runtime::Handle) -> tokio::time::Instant 
 
 /// The wake for a timer's deadline, or `None` while the dispatch has no
 /// future to spare: the timer keeps its deadline and the next poll arms it.
-pub(super) fn arm_timer(
+fn arm_timer(
     deadline: tokio::time::Instant,
     runtime: NativeReactor<'_>,
 ) -> Result<Option<ReactorWork>, Error> {
