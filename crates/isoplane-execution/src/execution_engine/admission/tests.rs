@@ -672,6 +672,7 @@ mod activation {
             (TerminalReason::AcquisitionFailed, 0)
         );
         assert_eq!(registration.confirm(Decision::Selected), Err(Error::Stale));
+        assert_eq!(registration.confirm(Decision::Rejected), Err(Error::Stale));
         assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
     }
 

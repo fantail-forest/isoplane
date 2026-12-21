@@ -17,7 +17,8 @@ enum Phase {
     AwaitingDecision,
     Committing,
     Ready(SelectionDecision),
-    Rejected(LifecycleError),
+    Rejected,
+    Failed(LifecycleError),
 }
 
 pub(super) struct FirstActivation {
@@ -104,7 +105,10 @@ impl FirstActivation {
                     }
                 }
                 Phase::Ready(_) => return Ok(None),
-                Phase::Rejected(error) => return Err(PlacementError::Selection(error)),
+                Phase::Rejected => {
+                    return Err(PlacementError::Selection(LifecycleError::Verification))
+                }
+                Phase::Failed(error) => return Err(PlacementError::Selection(error)),
                 _ => changed
                     .changed()
                     .await
@@ -121,7 +125,7 @@ impl FirstActivation {
                 current,
                 Phase::Pending | Phase::Restoring | Phase::AwaitingDecision
             ) {
-                *current = Phase::Rejected(LifecycleError::Stale);
+                *current = Phase::Failed(LifecycleError::Stale);
                 return true;
             }
             false
@@ -129,7 +133,7 @@ impl FirstActivation {
     }
 
     fn rejected(&self) -> bool {
-        matches!(*self.phase.borrow(), Phase::Rejected(_))
+        matches!(*self.phase.borrow(), Phase::Rejected | Phase::Failed(_))
     }
     pub(super) fn committing(&self) -> bool {
         *self.phase.borrow() == Phase::Committing
@@ -160,7 +164,7 @@ impl RestorePermit {
         let result = restore();
         let next = match &result {
             Ok(_) => Phase::AwaitingDecision,
-            Err(PlacementError::Activation(_)) => Phase::Rejected(LifecycleError::Verification),
+            Err(PlacementError::Activation(_)) => Phase::Failed(LifecycleError::Verification),
             Err(_) => return result,
         };
         if self.0.replace(Phase::Restoring, next) {
@@ -185,8 +189,8 @@ impl FirstUseDecision for DecisionOwner {
                     }
                 }
                 Phase::Committing => return Ok(()),
-                Phase::Ready(_) => return Err(LifecycleError::Stale),
-                Phase::Rejected(error) => return Err(error),
+                Phase::Ready(_) | Phase::Rejected => return Err(LifecycleError::Stale),
+                Phase::Failed(error) => return Err(error),
                 _ => changed
                     .changed()
                     .await
@@ -197,7 +201,7 @@ impl FirstUseDecision for DecisionOwner {
 
     fn confirm(&mut self, decision: SelectionDecision) -> Result<(), LifecycleError> {
         let target = match decision {
-            SelectionDecision::Rejected => Phase::Rejected(LifecycleError::Verification),
+            SelectionDecision::Rejected => Phase::Rejected,
             selected => Phase::Ready(selected),
         };
         if self.0.replace(Phase::Committing, target) || *self.0.phase.borrow() == target {
@@ -216,7 +220,7 @@ impl FirstUseDecision for DecisionOwner {
 impl Drop for RestorePermit {
     fn drop(&mut self) {
         let next = if std::thread::panicking() {
-            Phase::Rejected(LifecycleError::Verification)
+            Phase::Failed(LifecycleError::Verification)
         } else {
             Phase::Pending
         };
