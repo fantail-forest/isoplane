@@ -1,5 +1,5 @@
 //! In-memory registrations only for the execution test harness.
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::Arc;
 
 use isoplane_contracts::{
     config::AppManifest,
@@ -150,7 +150,7 @@ impl ExecutionEngine {
             .lifecycle
             .current(revision)
             .ok_or(isoplane_contracts::dispatch::Refusal::StaleTarget)?;
-        if self.shutdown.load(Ordering::Acquire) {
+        if self.lifecycle.ensure_running().is_err() {
             return Err(isoplane_contracts::dispatch::Refusal::Unavailable);
         }
         Ok(entry.target(tier))

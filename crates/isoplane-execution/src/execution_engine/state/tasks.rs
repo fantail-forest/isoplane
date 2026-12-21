@@ -1,9 +1,6 @@
 //! Shared termination and task ownership, with no access to guest state.
 use isoplane_contracts::dispatch::Cancellation;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
+use std::future::Future;
 use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
@@ -33,17 +30,18 @@ impl Reactor {
         &self.handle
     }
 
-    pub(in crate::execution_engine) fn scope(
-        &self,
-        stopping: Cancellation,
-        stopped: Arc<AtomicBool>,
-    ) -> TaskScope {
-        TaskScope::new(stopping, stopped, self.cleanup.clone(), self.handle.clone())
+    pub(in crate::execution_engine) fn scope(&self, stopping: Cancellation) -> TaskScope {
+        TaskScope {
+            stopping,
+            cleanup: self.cleanup.clone(),
+            reactor: self.handle.clone(),
+        }
     }
 
-    pub(in crate::execution_engine) async fn join(&self) {
-        self.cleanup.close();
-        self.wait().await;
+    /// Elect a single cleanup owner and stop accepting new handoffs.
+    /// Existing workers can still register cleanup until they have joined.
+    pub(in crate::execution_engine) fn close(&self) -> bool {
+        self.cleanup.close()
     }
 
     pub(in crate::execution_engine) async fn wait(&self) {
@@ -63,41 +61,56 @@ impl Drop for Reactor {
 #[derive(Clone)]
 pub(in crate::execution_engine) struct TaskScope {
     stopping: Cancellation,
-    stopped: Arc<AtomicBool>,
     cleanup: TaskTracker,
     reactor: Handle,
 }
 
 impl TaskScope {
-    pub(in crate::execution_engine) fn new(
-        stopping: Cancellation,
-        stopped: Arc<AtomicBool>,
-        cleanup: TaskTracker,
-        reactor: Handle,
-    ) -> Self {
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn fixture(stopped: bool) -> Self {
+        let cleanup = TaskTracker::new();
+        if stopped {
+            cleanup.close();
+        }
         Self {
-            stopping,
-            stopped,
+            stopping: Cancellation::new(),
             cleanup,
-            reactor,
+            reactor: Handle::current(),
         }
     }
 
     pub(in crate::execution_engine) fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::Acquire)
+        self.cleanup.is_closed()
     }
-    pub(in crate::execution_engine) fn token(&self) -> impl Send + 'static {
-        self.cleanup.token()
+
+    pub(in crate::execution_engine) fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.reactor.enter()
     }
-    pub(in crate::execution_engine) fn reactor(&self) -> &Handle {
-        &self.reactor
+
+    /// Reserve before checking intake so shutdown cannot miss a handoff
+    /// between acceptance and launch. Refusal drops the reservation. A
+    /// committed reply follows the terminal owner even during shutdown.
+    pub(in crate::execution_engine) fn reserve_handoff<F>(&self) -> Option<impl FnOnce(F) + '_>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let reservation = self.cleanup.token();
+        if self.stopped() {
+            return None;
+        }
+        Some(move |handoff: F| {
+            self.reactor.spawn(async move {
+                let _reservation = reservation;
+                handoff.await;
+            });
+        })
     }
 
     /// The parent owns the cancellation signal. Dropping one worker or
     /// callback cannot stop its peers.
     pub(in crate::execution_engine) fn spawn(
         &self,
-        task: impl std::future::Future<Output = ()> + Send + 'static,
+        task: impl Future<Output = ()> + Send + 'static,
     ) -> tokio::task::AbortHandle {
         let stopping = self.stopping.clone();
         self.cleanup
@@ -114,7 +127,7 @@ impl TaskScope {
             .abort_handle()
     }
     pub(in crate::execution_engine) fn blocking(&self, task: impl FnOnce() + Send + 'static) {
-        let token = self.token();
+        let token = self.cleanup.token();
         self.reactor.spawn_blocking(move || {
             let _cleanup = token;
             task();

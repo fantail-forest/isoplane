@@ -1,7 +1,7 @@
 //! One termination per engine. The first caller closes intake and hands
 //! ownership to the engine before it can suspend. Every caller observes the
 //! same result, even when the first caller is itself cancelled.
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::Arc;
 
 use futures::FutureExt;
 
@@ -53,7 +53,7 @@ impl ExecutionEngine {
     }
 
     fn close_admission(&self) -> bool {
-        if self.shutdown.swap(true, Ordering::AcqRel) {
+        if !self.reactor.close() {
             return false;
         }
         self.scheduler.close();
@@ -72,7 +72,7 @@ impl ExecutionEngine {
         let Ok(result) = tokio::task::spawn_blocking(move || engine.stop_workers()).await else {
             return ShutdownStatus::Failed;
         };
-        self.reactor.join().await;
+        self.reactor.wait().await;
         // A final reactor poll can outlive its worker. Wait until the
         // terminal receipt and usage observation have both been published.
         self.lifecycle.settled().await;

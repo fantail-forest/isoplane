@@ -4,7 +4,7 @@
 //! delivery use separate ownership from terminal execution. Registration
 //! identity stays pinned through placement, completion and reclamation.
 use std::{
-    sync::{atomic::AtomicBool, Arc},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -276,7 +276,6 @@ pub struct ExecutionEngine {
     lifecycle: Arc<DeploymentLifecycle>,
     admission: admission::InvocationAdmission,
     metrics: Arc<ExecutionMetrics>,
-    shutdown: Arc<AtomicBool>,
     termination: tokio::sync::watch::Sender<Option<ShutdownStatus>>,
 }
 
@@ -413,7 +412,6 @@ impl ExecutionEngine {
             .map_err(EngineStartError::Reactor)?;
 
         let metrics = Arc::new(ExecutionMetrics::new());
-        let shutdown = Arc::new(AtomicBool::new(false));
         let operations = Arc::new(PendingOperations::new(cfg.buffered_future_bytes));
         let placement =
             InstanceManager::configure(cfg.placement(), capacity.clone(), metrics.clone());
@@ -424,7 +422,7 @@ impl ExecutionEngine {
             placement.lookup(),
             metrics.clone(),
         );
-        let tasks = reactor.scope(scheduling.cancellation(), shutdown.clone());
+        let tasks = reactor.scope(scheduling.cancellation());
         let runtime = Arc::new(ServingOperations::new(
             services,
             operations.clone(),
@@ -463,7 +461,6 @@ impl ExecutionEngine {
             scheduler,
             lifecycle,
             metrics,
-            shutdown,
             termination: tokio::sync::watch::channel(None).0,
         }))
     }

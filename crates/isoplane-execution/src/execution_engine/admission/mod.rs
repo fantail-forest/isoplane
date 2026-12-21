@@ -122,12 +122,7 @@ impl InvocationAdmission {
         deadline: MatchDeadline,
         cancel: Cancellation,
     ) -> Result<Accepted, Refusal> {
-        // Reserve before checking intake, so cleanup cannot miss a reply
-        // handoff between queue admission and registering the response task.
-        let delivery = self.tasks.token();
-        if self.tasks.stopped() {
-            return Err(Refusal::Unavailable);
-        }
+        let deliver = self.tasks.reserve_handoff().ok_or(Refusal::Unavailable)?;
         let generation = match self.targets.resolve(&target) {
             TargetMatch::WrongOwner => return Err(Refusal::Forbidden),
             TargetMatch::Pinned(entry) => Some(entry),
@@ -164,13 +159,10 @@ impl InvocationAdmission {
         ));
         self.enqueue(route, job)?;
         let guard = cancel.drop_guard();
-        self.tasks.reactor().spawn(
-            async move {
-                let _delivery = delivery;
-                reply.await;
-            }
-            .instrument(tracing::Span::current())
-            .with_current_subscriber(),
+        deliver(
+            reply
+                .instrument(tracing::Span::current())
+                .with_current_subscriber(),
         );
         Ok(Accepted::new(
             id,

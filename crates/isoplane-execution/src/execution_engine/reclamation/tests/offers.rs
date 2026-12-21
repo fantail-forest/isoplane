@@ -21,12 +21,7 @@ impl ExecutionCapacity for Gate {
 }
 
 fn scope(stopping: bool) -> TaskScope {
-    TaskScope::new(
-        Default::default(),
-        Arc::new(AtomicBool::new(stopping)),
-        Default::default(),
-        tokio::runtime::Handle::current(),
-    )
+    TaskScope::fixture(stopping)
 }
 
 fn pressure() -> MemoryReclamation<u32> {

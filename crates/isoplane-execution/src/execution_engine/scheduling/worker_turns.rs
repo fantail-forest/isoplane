@@ -264,7 +264,7 @@ impl SliceScheduler {
     fn reserve_turn(&self, work: Waiting) -> Option<(Waiting, Grant)> {
         let mut pending = Box::pin(self.grant(work.request()));
         let first = {
-            let _reactor = self.tasks.reactor().enter();
+            let _reactor = self.tasks.enter();
             pending.as_mut().now_or_never()
         };
         if let Some(result) = first {
