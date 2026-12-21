@@ -93,6 +93,8 @@ pub(super) struct Project {
     incarnation: u64,
     generation: u64,
     baselines: ProjectBaselines,
+    // The file owns the exclusive lock through worker and callback shutdown.
+    _ownership: std::fs::File,
 }
 
 pub(super) struct Build {
@@ -126,7 +128,7 @@ pub(super) enum RevisionSource {
 }
 
 impl Project {
-    pub(super) fn new(options: &Options) -> Result<Self, Failure> {
+    pub(super) fn open(options: &Options) -> Result<Self, Failure> {
         use rand::TryRngCore;
         if options.manifest.name.trim().is_empty() {
             return Err(Failure::Project("local application name is empty"));
@@ -135,14 +137,24 @@ impl Project {
             return Err(Failure::Project("local state directory must be absolute"));
         }
         let identity = blake3::hash(options.state_directory.as_os_str().as_encoded_bytes());
+        let incarnation = rand::rngs::OsRng.try_next_u64()?;
+        std::fs::create_dir_all(&options.state_directory)?;
+        let ownership = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(options.state_directory.join("dev.lock"))?;
+        fs4::FileExt::try_lock(&ownership).map_err(|error| Failure::Busy(error.into()))?;
         Ok(Self {
             state: options.state_directory.clone(),
             workers: ProjectWorkers::available(),
             name: options.manifest.name.clone(),
             owner: format!("local:{identity}"),
-            incarnation: rand::rngs::OsRng.try_next_u64()?,
+            incarnation,
             generation: 0,
             baselines: ProjectBaselines::default(),
+            _ownership: ownership,
         })
     }
 
@@ -152,17 +164,6 @@ impl Project {
 
     pub(super) fn name(&self) -> &str {
         &self.name
-    }
-
-    pub(super) fn lock(&self) -> std::io::Result<fd_lock::RwLock<std::fs::File>> {
-        std::fs::create_dir_all(&self.state)?;
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.state.join("dev.lock"))?;
-        Ok(fd_lock::RwLock::new(file))
     }
 
     pub(super) async fn prepare(

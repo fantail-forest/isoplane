@@ -127,9 +127,7 @@ impl DevelopmentSession {
             if let Some(endpoint) = options.debug_endpoint {
                 crate::debug::DebugSession::validate(endpoint)?;
             }
-            let project = Project::new(&options)?;
-            let mut lock = project.lock()?;
-            let _owner = lock.try_write().map_err(Failure::Busy)?;
+            let mut project = Project::open(&options)?;
             // Runtime destruction joins any uninterruptible compiler work.
             // Revoke the callback and join concurrent emitters before unlock.
             let output = EventOutput::new(report);
@@ -142,7 +140,7 @@ impl DevelopmentSession {
             events.run(
                 project.listener_threads(),
                 &filter,
-                self.serve(project, initial, events),
+                self.serve(&mut project, initial, events),
             )
         };
         let result = run();
@@ -152,7 +150,7 @@ impl DevelopmentSession {
 
     async fn serve(
         &self,
-        mut project: Project,
+        project: &mut Project,
         initial: Build,
         events: &Events,
     ) -> Result<(), Failure> {
@@ -200,7 +198,7 @@ impl DevelopmentSession {
 /// One listener and one observer span every generation. Replacement owns
 /// no route while starting and cannot publish before the previous engine exits.
 struct ProjectHost<'a> {
-    project: Project,
+    project: &'a mut Project,
     events: &'a Events,
     url: String,
     routes: RoutePublisher,
@@ -257,10 +255,7 @@ impl ProjectHost<'_> {
         });
         loop {
             let attached = self.changes.attached();
-            let replacement = self
-                .changes
-                .replacement(&mut self.project, self.events)
-                .await;
+            let replacement = self.changes.replacement(self.project, self.events).await;
             self.routes.withdraw();
             active.shutdown().await?;
             let Some(next) = replacement else {

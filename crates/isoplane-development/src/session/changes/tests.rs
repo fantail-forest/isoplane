@@ -58,12 +58,18 @@ async fn stop_wins_over_a_pending_build_and_unpublished_replacement() {
 
 #[tokio::test]
 async fn reload_checks_the_project_and_debugger_identity_before_opening_any_files() {
-    let mut project = Project::new(&build(1, false).options).unwrap();
-    let mut app = build(2, false);
+    let directory = tempfile::tempdir().unwrap();
+    let change = |sequence, debug| {
+        let mut input = build(sequence, debug);
+        input.options.state_directory = directory.path().to_owned();
+        input
+    };
+    let mut project = Project::open(&change(1, false).options).unwrap();
+    let mut app = change(2, false);
     app.options.manifest.name = "other".into();
-    let mut root = build(3, false);
+    let mut root = change(3, false);
     root.options.state_directory.push("elsewhere");
-    for update in [app, root, build(4, true)] {
+    for update in [app, root, change(4, true)] {
         let result = project
             .prepare(update, None, CancellationToken::new())
             .await;

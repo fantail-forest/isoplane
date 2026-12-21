@@ -36,7 +36,7 @@ isoplane-sandbox.workspace = true
 
 async-trait.workspace = true
 blake3.workspace = true
-fd-lock.workspace = true
+fs4.workspace = true
 libc.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
