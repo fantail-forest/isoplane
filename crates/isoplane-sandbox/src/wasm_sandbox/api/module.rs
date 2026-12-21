@@ -16,14 +16,20 @@ pub struct ModuleInput {
     compressed: Arc<std::sync::OnceLock<u64>>,
 }
 
-impl ModuleInput {
-    pub fn new(wasm: &[u8]) -> Self {
+impl From<Arc<[u8]>> for ModuleInput {
+    fn from(wasm: Arc<[u8]>) -> Self {
         Self {
-            wasm: wasm.into(),
-            digest: ModuleHash::of(wasm),
+            digest: ModuleHash::of(&wasm),
+            wasm,
             #[cfg(feature = "rust-guests")]
             compressed: Arc::default(),
         }
+    }
+}
+
+impl ModuleInput {
+    pub fn new(wasm: &[u8]) -> Self {
+        Self::from(Arc::<[u8]>::from(wasm))
     }
     pub fn wasm(&self) -> &[u8] {
         &self.wasm

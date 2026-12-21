@@ -24,8 +24,8 @@ impl NativeText {
 
     /// Text that owns `text` until `release` is called.
     pub(super) fn owned(text: String) -> Self {
-        let text = Box::leak(text.into_boxed_str());
-        Self::borrowed(text)
+        let (data, length) = owned(text.into_bytes());
+        Self { data, length }
     }
 
     /// Releases text made by `owned`.
@@ -33,13 +33,9 @@ impl NativeText {
     /// # Safety
     /// `self` came from `owned` and is released once.
     pub(super) unsafe fn release(self) {
-        // SAFETY: `owned` leaked a boxed string of exactly this pointer and length.
-        drop(unsafe {
-            Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                self.data.cast_mut(),
-                self.length,
-            ))
-        });
+        // SAFETY: only NativeText::owned transfers an allocation to the
+        // managed caller, which returns it once with the original length.
+        unsafe { drop(release(self.data.cast_mut(), self.length)) };
     }
 
     /// The text the caller lends.

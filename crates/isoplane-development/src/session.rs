@@ -103,7 +103,7 @@ impl DevelopmentSession {
     pub fn reload(&self, wasm: &[u8], options: Options) -> Result<(), SessionError> {
         self.changes
             .offer(Build {
-                wasm: wasm.to_vec(),
+                wasm: wasm.into(),
                 options,
             })
             .map_err(SessionError::from)
@@ -134,7 +134,7 @@ impl DevelopmentSession {
             let events = output.emitter();
             let filter = options.log_filter.clone();
             let initial = Build {
-                wasm: wasm.to_vec(),
+                wasm: wasm.into(),
                 options,
             };
             events.run(

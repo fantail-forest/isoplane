@@ -3,7 +3,7 @@ use crate::session::Options;
 
 fn build(sequence: u8, debug: bool) -> Build {
     Build {
-        wasm: vec![sequence],
+        wasm: Arc::from([sequence]),
         options: Options {
             manifest: serde_json::from_str(r#"{"name":"project"}"#).unwrap(),
             state_directory: std::env::temp_dir(),
@@ -35,8 +35,8 @@ async fn a_later_detach_keeps_only_the_latest_debug_fallback() {
     let Action::Prepare(change) = changes.next(false).await else {
         panic!("no pending build")
     };
-    assert_eq!(change.build.wasm, [4]);
-    assert_eq!(change.fallback.unwrap().wasm, [2]);
+    assert_eq!(change.build.wasm.as_ref(), [4]);
+    assert_eq!(change.fallback.unwrap().wasm.as_ref(), [2]);
     assert!(changes.ready(false).is_none());
 }
 

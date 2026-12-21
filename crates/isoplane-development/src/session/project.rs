@@ -98,7 +98,9 @@ pub(super) struct Project {
 }
 
 pub(super) struct Build {
-    pub(super) wasm: Vec<u8>,
+    // Retain one copy of the native input. Hash it on the preparation
+    // worker only after the change queue has selected this build.
+    pub(super) wasm: Arc<[u8]>,
     pub(super) options: Options,
 }
 
@@ -269,7 +271,7 @@ impl Package {
             runtime,
             platform,
             files: package.files,
-            module: ModuleInput::new(&build.wasm),
+            module: ModuleInput::from(build.wasm),
             cache,
             storage: options.compilation_directory,
         })

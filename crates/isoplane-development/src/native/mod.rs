@@ -52,14 +52,12 @@ pub struct NativeResult {
 
 impl NativeResult {
     fn new(status: NativeStatus, payload: Vec<u8>) -> Self {
-        let mut payload = payload.into_boxed_slice();
-        let result = Self {
+        let (data, length) = values::owned(payload);
+        Self {
             status,
-            data: payload.as_mut_ptr(),
-            length: payload.len(),
-        };
-        std::mem::forget(payload);
-        result
+            data,
+            length,
+        }
     }
 }
 
@@ -123,14 +121,9 @@ unsafe fn output<'a, T>(pointer: *mut T) -> Result<&'a mut MaybeUninit<T>, error
 /// The managed wrapper calls this in a finally block after copying the message.
 #[no_mangle]
 pub unsafe extern "C" fn isoplane_result_free(result: NativeResult) {
-    // SAFETY: this allocation was created from a boxed slice in NativeResult::new;
-    // the caller transfers sole ownership back with its original pointer and length.
-    unsafe {
-        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-            result.data,
-            result.length,
-        )));
-    }
+    // SAFETY: NativeResult::new issued these bytes. The caller transfers
+    // the unchanged allocation back exactly once.
+    unsafe { drop(values::release(result.data, result.length)) };
 }
 
 #[cfg(test)]

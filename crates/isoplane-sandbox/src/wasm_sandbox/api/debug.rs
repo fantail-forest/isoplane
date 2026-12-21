@@ -50,15 +50,22 @@ pub struct DebugCapability {
 }
 
 impl DebugCapability {
+    /// Also used before opening a project. The capability enforces the same
+    /// rule when binding the endpoint to a particular revision.
+    pub fn validate_endpoint(endpoint: SocketAddr) -> Result<(), DebugFault> {
+        if endpoint.ip() != Ipv4Addr::LOCALHOST || endpoint.port() == 0 {
+            return Err(DebugFault::Endpoint);
+        }
+        Ok(())
+    }
+
     pub fn for_session(
         endpoint: SocketAddr,
         owner: String,
         policy: AppManifest,
         settings: SettingsSnapshot,
     ) -> Result<Self, DebugFault> {
-        if endpoint.ip() != Ipv4Addr::LOCALHOST || endpoint.port() == 0 {
-            return Err(DebugFault::Endpoint);
-        }
+        Self::validate_endpoint(endpoint)?;
         let revision = settings.revision().clone();
         if revision.app != policy.name || !settings.destinations().is_empty() {
             return Err(DebugFault::Denied);

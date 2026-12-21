@@ -14,7 +14,7 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 use parking_lot::Mutex;
 use std::{
-    net::{Ipv4Addr, SocketAddr},
+    net::SocketAddr,
     sync::{Arc, Weak},
 };
 use tokio_util::sync::CancellationToken;
@@ -72,14 +72,10 @@ pub(crate) struct DebugSession {
 
 impl DebugSession {
     pub(crate) fn validate(endpoint: SocketAddr) -> Result<(), DebugError> {
-        if endpoint.ip() != Ipv4Addr::LOCALHOST || endpoint.port() == 0 {
-            return Err(DebugError::InvalidEndpoint);
-        }
-        Ok(())
+        DebugCapability::validate_endpoint(endpoint).map_err(|_| DebugError::InvalidEndpoint)
     }
 
     pub(crate) async fn attach(request: DebugRequest) -> Result<Self, DebugError> {
-        Self::validate(request.endpoint)?;
         if request.stop.is_cancelled() {
             return Err(DebugError::Stopped);
         }
