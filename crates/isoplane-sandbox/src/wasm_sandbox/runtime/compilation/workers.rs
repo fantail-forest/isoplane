@@ -6,30 +6,30 @@ use parking_lot::Mutex;
 static POOLS: Mutex<BTreeMap<usize, Arc<rayon::ThreadPool>>> = Mutex::new(BTreeMap::new());
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum CompileError {
+pub(super) enum CompileError {
     #[error("creating native compiler workers: {0}")]
     Workers(#[source] rayon::ThreadPoolBuildError),
     #[error("compiling WebAssembly: {0}")]
     Module(#[source] wasmtime::Error),
 }
 
-pub(crate) fn compile(
-    engine: &wasmtime::Engine,
-    wasm: &[u8],
-    stack_bytes: usize,
-) -> Result<wasmtime::Module, CompileError> {
-    // Compiling the .NET TLS acceptance module in parallel exhausted default
-    // 2 MiB compiler stacks in debug builds; 8 MiB stacks completed that workload.
-    // install also scopes Wasmtime's internal parallel iterator to this pool.
-    let pool = workers(&POOLS, stack_bytes, || {
-        rayon::ThreadPoolBuilder::new()
-            .stack_size(stack_bytes)
-            .thread_name(|index| format!("isoplane-compiler-{index}"))
-            .build()
-    })
-    .map_err(CompileError::Workers)?;
-    pool.install(|| wasmtime::Module::new(engine, wasm))
-        .map_err(CompileError::Module)
+impl super::CompilerInput<'_> {
+    /// Compile only the bytes this sandbox admitted, on workers with its stack budget.
+    pub(super) fn compile_module(&self) -> Result<wasmtime::Module, CompileError> {
+        let stack_bytes = self.runtime.profile.compiler_stack_bytes;
+        // Compiling the .NET TLS acceptance module in parallel exhausted default
+        // 2 MiB compiler stacks in debug builds; 8 MiB stacks completed that workload.
+        // install also scopes Wasmtime's internal parallel iterator to this pool.
+        let pool = workers(&POOLS, stack_bytes, || {
+            rayon::ThreadPoolBuilder::new()
+                .stack_size(stack_bytes)
+                .thread_name(|index| format!("isoplane-compiler-{index}"))
+                .build()
+        })
+        .map_err(CompileError::Workers)?;
+        pool.install(|| wasmtime::Module::new(&self.runtime.engine, self.wasm))
+            .map_err(CompileError::Module)
+    }
 }
 
 fn workers(

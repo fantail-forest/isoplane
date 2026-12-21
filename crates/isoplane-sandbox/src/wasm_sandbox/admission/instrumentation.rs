@@ -12,10 +12,39 @@ pub(super) fn reserved(name: &str) -> bool {
 /// Expose every mutable global and table in a checked initializer. Reject
 /// state a template cannot carry before offering the module to a compiler.
 pub(super) fn instrument(wasm: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let mut output = Module::new();
     let mut globals = Vec::new();
     let mut tables = 0;
+    // In an admitted core module the global and table sections precede
+    // exports. Only that section changes. Code and data stay byte-identical.
     for payload in Parser::new(0).parse_all(wasm) {
-        match payload? {
+        let payload = payload?;
+        if let Payload::ExportSection(reader) = payload {
+            let mut exports = wasm_encoder::ExportSection::new();
+            for export in reader {
+                let export = export?;
+                exports.export(export.name, export_kind(export.kind)?, export.index);
+            }
+            for &index in &globals {
+                exports.export(
+                    &format!("{GLOBAL_PREFIX}{index}"),
+                    ExportKind::Global,
+                    index,
+                );
+            }
+            for index in 0..tables {
+                exports.export(&format!("{TABLE_PREFIX}{index}"), ExportKind::Table, index);
+            }
+            output.section(&exports);
+            continue;
+        }
+        if let Some((id, range)) = payload.as_section() {
+            output.section(&RawSection {
+                id,
+                data: &wasm[range],
+            });
+        }
+        match payload {
             Payload::GlobalSection(reader) => {
                 for (index, global) in reader.into_iter().enumerate() {
                     let global = global?;
@@ -27,19 +56,11 @@ pub(super) fn instrument(wasm: &[u8]) -> anyhow::Result<Vec<u8>> {
                             ),
                             "mutable global {index} has an unsupported capture type"
                         );
-                        globals.push((u32::try_from(index)?, format!("{GLOBAL_PREFIX}{index}")));
+                        globals.push(u32::try_from(index)?);
                     }
                 }
             }
             Payload::TableSection(reader) => tables = reader.count(),
-            Payload::ImportSection(reader) => {
-                for import in reader.into_imports() {
-                    ensure!(
-                        matches!(import?.ty, wasmparser::TypeRef::Func(_)),
-                        "preparation admits function imports only"
-                    );
-                }
-            }
             Payload::CodeSectionEntry(body) => {
                 let mut reader = body.get_operators_reader()?;
                 while !reader.eof() {
@@ -59,33 +80,6 @@ pub(super) fn instrument(wasm: &[u8]) -> anyhow::Result<Vec<u8>> {
                 }
             }
             _ => {}
-        }
-    }
-    let mut output = Module::new();
-    for payload in Parser::new(0).parse_all(wasm) {
-        let payload = payload?;
-        if let Payload::ExportSection(reader) = payload {
-            let mut exports = wasm_encoder::ExportSection::new();
-            for export in reader {
-                let export = export?;
-                ensure!(
-                    !reserved(export.name),
-                    "module collides with reserved preparation exports"
-                );
-                exports.export(export.name, export_kind(export.kind)?, export.index);
-            }
-            for (index, name) in &globals {
-                exports.export(name, ExportKind::Global, *index);
-            }
-            for index in 0..tables {
-                exports.export(&format!("{TABLE_PREFIX}{index}"), ExportKind::Table, index);
-            }
-            output.section(&exports);
-        } else if let Some((id, range)) = payload.as_section() {
-            output.section(&RawSection {
-                id,
-                data: &wasm[range],
-            });
         }
     }
     Ok(output.finish())

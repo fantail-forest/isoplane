@@ -270,7 +270,7 @@ mod resource_limit_tests {
                     max_memory_bytes: 65536,
                     ..Default::default()
                 };
-                let engine = crate::wasm_sandbox::admission::profile::build_engine(&config)
+                let engine = crate::wasm_sandbox::runtime::build_engine(&config)
                     .expect("table policy must configure");
                 let module =
                     wasmtime::Module::new(&engine, &wasm).expect("table fixture must compile");

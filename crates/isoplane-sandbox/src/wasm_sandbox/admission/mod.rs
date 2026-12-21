@@ -1,8 +1,6 @@
 //! Admission and instrumentation of portable inputs before compilation.
 mod admitted;
-pub(super) mod compiler;
 mod instrumentation;
-pub(super) mod profile;
 use super::api::{AdmissionFault, ModuleInput, ModuleProfile, ModulePurpose};
 pub use admitted::AdmittedModule;
 use isoplane_contracts::config::{AppManifest, GuestMemoryBytes};

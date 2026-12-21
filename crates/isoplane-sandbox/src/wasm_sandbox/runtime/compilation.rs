@@ -1,10 +1,11 @@
 //! Compile or reopen native code against the sandbox that admitted it.
 //! Cache selection, metadata and the compiler all use this exact input.
-use super::WasmSandbox;
+mod workers;
+use super::{StoreRuntime, WasmSandbox};
+use crate::wasm_sandbox::image::format::native::NativeIndex;
 use crate::wasm_sandbox::{
-    admission::{compiler, CaptureExports},
-    AdmittedModule, CompiledModule, ModuleHash, ModulePurpose, PreparedError, Result,
-    TemplateImage,
+    admission::CaptureExports, AdmittedModule, CompiledModule, ModuleHash, ModulePurpose,
+    PreparedError, Result, TemplateImage,
 };
 use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize};
@@ -40,7 +41,9 @@ pub struct PrecompiledTemplate {
 /// A short-lived view of the final portable module and its checked exports.
 /// The cache can inspect the content key without accessing the byte buffer.
 pub struct CompilerInput<'a> {
-    sandbox: &'a WasmSandbox,
+    runtime: &'a StoreRuntime,
+    natives: &'a NativeIndex,
+    fingerprint: &'a str,
     wasm: &'a [u8],
     digest: ModuleHash,
     exports: Cow<'a, CaptureExports>,
@@ -56,7 +59,9 @@ impl WasmSandbox {
         let exports = admitted.exports_for(self.admission(), purpose)?;
         let (wasm, digest) = admitted.compiler_code();
         Some(CompilerInput {
-            sandbox: self,
+            runtime: self.stores(),
+            natives: self.native_images(),
+            fingerprint: self.compiler_fingerprint(),
             wasm,
             digest,
             exports: Cow::Borrowed(exports),
@@ -70,7 +75,9 @@ impl WasmSandbox {
     pub fn fixture_compilation<'a>(&'a self, wasm: &'a [u8]) -> Result<CompilerInput<'a>> {
         let exports = CaptureExports::fixture(wasm)?;
         Ok(CompilerInput {
-            sandbox: self,
+            runtime: self.stores(),
+            natives: self.native_images(),
+            fingerprint: self.compiler_fingerprint(),
             wasm,
             digest: ModuleHash::of(wasm),
             exports: Cow::Owned(exports),
@@ -98,17 +105,14 @@ impl CompilerInput<'_> {
 
     /// Engine compatibility key for the native representation.
     pub fn fingerprint(&self) -> &str {
-        self.sandbox.compiler_fingerprint()
+        self.fingerprint
     }
 
     fn compile_native(&self) -> Result<TemplateImage> {
-        let module = compiler::compile(
-            &self.sandbox.stores.engine,
-            self.wasm,
-            self.sandbox.stores.profile.compiler_stack_bytes,
-        )
-        .map_err(anyhow::Error::from)
-        .context("compiling template module")?;
+        let module = self
+            .compile_module()
+            .map_err(anyhow::Error::from)
+            .context("compiling template module")?;
         self.inspect(module)
     }
 
@@ -116,8 +120,8 @@ impl CompilerInput<'_> {
         &self,
         module: wasmtime::Module,
     ) -> Result<TemplateImage> {
-        let native = self.sandbox.native_images().link(&module)?;
-        TemplateImage::inspect(self.sandbox.stores(), native, self.digest, &self.exports)
+        let native = self.natives.link(&module)?;
+        TemplateImage::inspect(self.runtime, native, self.digest, &self.exports)
     }
 
     /// Keep metadata separate so the native module starts at file offset zero.
@@ -165,12 +169,12 @@ impl CompilerInput<'_> {
                 ARTIFACT_FORMAT
             );
         }
-        if meta.engine_fingerprint != self.sandbox.fingerprint {
+        if meta.engine_fingerprint != self.fingerprint {
             bail!(
                 "template artifact was built by engine {} but this engine is {}. Artifacts are \
                  keyed by module hash and engine fingerprint",
                 meta.engine_fingerprint,
-                self.sandbox.fingerprint
+                self.fingerprint
             );
         }
         if meta.abi_rev != isoplane_contracts::guest::ABI_REV {
@@ -228,12 +232,11 @@ impl NativeArtifact<'_> {
         }
         // SAFETY: the caller vouches for the metadata and immutability.
         // Map the very file we checked, using the full file from offset zero.
-        let module = unsafe {
-            wasmtime::Module::deserialize_open_file(&self.input.sandbox.stores.engine, file)
-        }
-        .map_err(anyhow::Error::from)
-        .with_context(|| format!("mapping precompiled template {}", cwasm_path.display()))
-        .map_err(NativeInputError::engine)?;
+        let module =
+            unsafe { wasmtime::Module::deserialize_open_file(&self.input.runtime.engine, file) }
+                .map_err(anyhow::Error::from)
+                .with_context(|| format!("mapping precompiled template {}", cwasm_path.display()))
+                .map_err(NativeInputError::engine)?;
         self.input
             .inspect(module)
             .map(CompiledModule::new)

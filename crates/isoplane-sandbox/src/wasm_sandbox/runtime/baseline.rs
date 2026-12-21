@@ -182,3 +182,22 @@ impl WasmSandbox {
         }
     }
 }
+
+impl WasmSandbox {
+    /// Derive the full local release target from a prepared identity before
+    /// decoding any native bytes.
+    pub fn baseline_profile(
+        &self,
+        identity: PreparedIdentity,
+    ) -> isoplane_providers::artifact_manager::BaselineProfile {
+        isoplane_providers::artifact_manager::BaselineProfile {
+            input_hash: identity.input_hash,
+            runtime_profile: identity.runtime_profile,
+            initialization_hash: identity.initialization_hash,
+            target: env!("ISOPLANE_NATIVE_TARGET").to_owned(),
+            engine: self.compiler_fingerprint().to_owned(),
+            abi: isoplane_contracts::guest::ABI_REV,
+            features: crate::wasm_sandbox::admission::ENGINE_FEATURES.bits(),
+        }
+    }
+}

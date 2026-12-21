@@ -8,14 +8,22 @@ use wasmtime::{
 use crate::wasm_sandbox::SandboxProfile;
 
 /// Minimum threshold used when requesting copy-on-write images for sparse data.
-pub(crate) const DENSE_IMAGE_FLOOR: u64 = 128 << 20;
+const DENSE_IMAGE_FLOOR: u64 = 128 << 20;
 
 /// Copy-on-write image threshold covering the configured memory allowance.
-pub(crate) fn dense_image_bytes(cfg: &SandboxProfile) -> u64 {
+fn dense_image_bytes(cfg: &SandboxProfile) -> u64 {
     DENSE_IMAGE_FLOOR.max(cfg.max_memory_bytes)
 }
 
-pub(crate) fn build_engine(cfg: &SandboxProfile) -> Result<Engine> {
+/// Derive native compatibility from the exact configuration that passed
+/// the runtime checks. A caller cannot choose a second profile for the key.
+pub(super) fn configure(cfg: &SandboxProfile) -> Result<(Engine, String)> {
+    let engine = build_engine(cfg)?;
+    let fingerprint = engine_fingerprint(&engine, cfg);
+    Ok((engine, fingerprint))
+}
+
+pub(in crate::wasm_sandbox) fn build_engine(cfg: &SandboxProfile) -> Result<Engine> {
     if cfg.total_tables == Some(0)
         || cfg.max_wasm_stack_bytes == 0
         || cfg.compiler_stack_bytes == 0
@@ -183,7 +191,7 @@ impl std::hash::Hasher for FingerprintHasher {
 }
 
 /// Artifact-cache key derived from Wasmtime compatibility inputs and selected engine settings.
-pub(crate) fn engine_fingerprint(engine: &Engine, cfg: &SandboxProfile) -> String {
+fn engine_fingerprint(engine: &Engine, cfg: &SandboxProfile) -> String {
     let mut h = FingerprintHasher::new();
     engine.precompile_compatibility_hash().hash(&mut h);
     cfg.guard_size_bytes.hash(&mut h);

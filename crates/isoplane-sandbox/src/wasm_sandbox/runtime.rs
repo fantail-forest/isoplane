@@ -15,9 +15,12 @@ use wasmtime::{Engine, Instance, Module, Store};
 mod baseline;
 pub use baseline::{RuntimeCode, RuntimeInitialization};
 mod compilation;
+mod profile;
 pub use compilation::{
     CompilerInput, NativeArtifact, NativeInputError, PrecompiledTemplate, ARTIFACT_FORMAT,
 };
+#[cfg(test)]
+pub(super) use profile::build_engine;
 
 /// Sandbox construction stops at the first failed phase, before admitting work.
 #[derive(Debug, thiserror::Error)]
@@ -110,8 +113,8 @@ impl WasmSandbox {
             operation: "installing the image fault handler",
             source,
         })?;
-        let wasmtime =
-            admission::profile::build_engine(&cfg).map_err(SandboxStartError::Profile)?;
+        let (wasmtime, fingerprint) =
+            profile::configure(&cfg).map_err(SandboxStartError::Profile)?;
         let linker = guest::GuestInterface::link(&wasmtime)
             .map_err(|error| SandboxStartError::Interface(error.into()))?;
         let watchdog =
@@ -119,7 +122,6 @@ impl WasmSandbox {
                 operation: "spawning the epoch watchdog thread",
                 source,
             })?;
-        let fingerprint = admission::profile::engine_fingerprint(&wasmtime, &cfg);
         Ok(Self {
             admission: admission::ModuleAdmission::new(cfg.max_memory_bytes),
             stores: Arc::new(StoreRuntime {
