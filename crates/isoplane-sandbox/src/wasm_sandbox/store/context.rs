@@ -3,11 +3,8 @@ use std::time::Instant;
 use crate::wasm_sandbox::abi::MemoryExports;
 use wasmtime::ResourceLimiter;
 
+use crate::wasm_sandbox::platform::PlatformAbstractionLayer;
 use crate::wasm_sandbox::SandboxProfile;
-use {
-    crate::wasm_sandbox::api::PlatformServices,
-    crate::wasm_sandbox::platform::PlatformAbstractionLayer,
-};
 
 /// Why the engine terminated a dispatch. Recorded in the store rather than
 /// inferred from the error chain, so classification is exact.
@@ -166,16 +163,6 @@ pub(crate) struct StoreState {
 }
 
 impl StoreState {
-    pub(crate) fn new(bindings: Box<dyn PlatformServices>, cfg: &SandboxProfile) -> Self {
-        Self::with_platform(
-            PlatformAbstractionLayer::runtime(
-                bindings,
-                crate::wasm_sandbox::filesystem::GuestFileSystem::platform(&cfg.platform_files),
-            ),
-            cfg,
-        )
-    }
-
     pub(in crate::wasm_sandbox) fn with_platform(
         bindings: PlatformAbstractionLayer,
         cfg: &SandboxProfile,
@@ -353,7 +340,7 @@ mod resource_limit_tests {
 #[cfg(test)]
 mod occupancy_tests {
     use super::*;
-    use crate::wasm_sandbox::GuestImport;
+    use crate::wasm_sandbox::{filesystem::GuestFileSystem, GuestImport, PlatformServices};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -383,10 +370,12 @@ mod occupancy_tests {
 
     fn state() -> (StoreState, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
-        let mut state = StoreState::new(
+        let cfg = SandboxProfile::default();
+        let platform = PlatformAbstractionLayer::runtime(
             Box::new(GraceCalls(calls.clone())),
-            &SandboxProfile::default(),
+            GuestFileSystem::platform(&cfg.platform_files),
         );
+        let mut state = StoreState::with_platform(platform, &cfg);
         state.meter = Meter {
             occupancy0_ns: 1_000,
             occupancy_budget_ns: 100,

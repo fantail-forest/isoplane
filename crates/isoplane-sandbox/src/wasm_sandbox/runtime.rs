@@ -4,12 +4,13 @@ use super::{
     admission,
     entry::watchdog::{Shared, Watchdog},
     guest,
-    image::format::native::NativeIndex,
+    image::format::native::{LinkedModule, NativeIndex},
     platform::PlatformAbstractionLayer,
     GuestFiles, SandboxProfile, StoreState,
 };
+use anyhow::Context;
 use std::sync::Arc;
-use wasmtime::{Engine, Module};
+use wasmtime::{Engine, Instance, Module, Store};
 
 mod baseline;
 pub use baseline::{RuntimeCode, RuntimeInitialization};
@@ -17,7 +18,6 @@ mod compilation;
 pub use compilation::{
     CompilerInput, NativeArtifact, NativeInputError, PrecompiledTemplate, ARTIFACT_FORMAT,
 };
-mod probe;
 
 /// Sandbox construction stops at the first failed phase, before admitting work.
 #[derive(Debug, thiserror::Error)]
@@ -73,6 +73,23 @@ impl StoreRuntime {
 
     pub(super) fn bind(&self, platform: PlatformAbstractionLayer) -> StoreState {
         StoreState::with_platform(platform, &self.profile)
+    }
+
+    /// Inspect data segments without binding services. A start function that
+    /// reaches the host must fail before its result can enter the shared image.
+    pub(super) fn probe(
+        &self,
+        native: &LinkedModule,
+    ) -> anyhow::Result<(Store<StoreState>, Instance)> {
+        let state = self.reserved(self.profile.max_memory_bytes);
+        let mut store = Store::new(&self.engine, state);
+        store.limiter(|data| &mut data.limits);
+        store.set_epoch_deadline(u64::MAX / 2);
+        let instance = native
+            .instantiate(&mut store)
+            .map_err(anyhow::Error::from)
+            .context("instantiating the template to read its pre-initialized image")?;
+        Ok((store, instance))
     }
 
     pub(super) fn watchdog(&self) -> Arc<Shared> {

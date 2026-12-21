@@ -69,10 +69,13 @@ impl<'a> ImportContext<'a> {
     pub(in crate::wasm_sandbox) fn platform(
         &mut self,
     ) -> Result<&mut PlatformAbstractionLayer, AbiFault> {
-        self.caller
-            .data_mut()
-            .platform_mut()
-            .ok_or(AbiFault::InvalidStatus("unbound store"))
+        Self::bound(self.caller.data_mut())
+    }
+
+    fn bound(state: &mut StoreState) -> Result<&mut PlatformAbstractionLayer, AbiFault> {
+        state.platform_mut().ok_or(AbiFault::InvalidStatus(
+            "unbound store called a host import",
+        ))
     }
 
     pub(in crate::wasm_sandbox) fn clock_ms(&self) -> u64 {
@@ -110,10 +113,7 @@ impl<'a> ImportContext<'a> {
     ) -> Result<(&mut PlatformAbstractionLayer, &mut [u8]), AbiFault> {
         let (data, state) = self.memory()?.data_and_store_mut(&mut self.caller);
         let span = region(ptr, len, data.len())?;
-        let platform = state
-            .platform_mut()
-            .ok_or(AbiFault::InvalidStatus("unbound store"))?;
-        Ok((platform, &mut data[span]))
+        Ok((Self::bound(state)?, &mut data[span]))
     }
 }
 
