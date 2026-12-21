@@ -1,4 +1,5 @@
 use super::*;
+use crate::wasm_sandbox::platform::NativeRequest;
 use crate::wasm_sandbox::{
     filesystem::GuestFileSystem, platform::PlatformAbstractionLayer, GuestImport,
 };
@@ -36,9 +37,9 @@ impl PlatformServices for Readiness {
 
     fn begin_slice(&mut self) {}
     fn end_slice(&mut self) {}
-    fn native_io(&mut self, request: Request) -> Result<Response, Error> {
+    fn native_io(&mut self, request: NativeRequest) -> Result<Response, Error> {
         assert!(
-            matches!(request, Request::Ready(_)),
+            matches!(request, Handle(HandleRequest::Ready(_))),
             "debug waiting must use existing readiness capabilities"
         );
         self.calls += 1;
@@ -72,9 +73,9 @@ fn local_poll_waits_until_the_host_reports_readiness() {
         }),
         DebugWait::default(),
     );
-    let result = bindings.native_io(Request::Poll(vec![
+    let result = bindings.native_io(Handle(HandleRequest::Poll(vec![
         isoplane_contracts::guest::native_io::ResourceHandle(1),
-    ]));
+    ])));
     assert!(
         matches!(result, Ok(Response::ReadyIndexes(indexes)) if indexes == vec![0]),
         "local waiting must return the index of a host-ready resource"
@@ -94,9 +95,9 @@ fn stopping_a_debug_session_ends_its_readiness_wait() {
             wait
         },
     );
-    let result = bindings.native_io(Request::Poll(vec![
+    let result = bindings.native_io(Handle(HandleRequest::Poll(vec![
         isoplane_contracts::guest::native_io::ResourceHandle(1),
-    ]));
+    ])));
     assert!(
         matches!(
             result,
@@ -117,7 +118,7 @@ fn an_empty_debug_poll_refuses_instead_of_waiting_forever() {
     );
     assert!(
         matches!(
-            bindings.native_io(Request::Poll(vec![])),
+            bindings.native_io(Handle(HandleRequest::Poll(vec![]))),
             Err(Error::Unsupported(_))
         ),
         "a local debugger needs at least one wake source"
@@ -135,9 +136,9 @@ fn malformed_host_readiness_is_refused_instead_of_treated_as_ready() {
     );
     assert!(
         matches!(
-            bindings.native_io(Request::Poll(vec![
+            bindings.native_io(Handle(HandleRequest::Poll(vec![
                 isoplane_contracts::guest::native_io::ResourceHandle(1)
-            ])),
+            ]))),
             Err(Error::Unsupported(_))
         ),
         "a malformed readiness reply must fail the local debugger wait"

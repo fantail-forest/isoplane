@@ -54,7 +54,11 @@ mod native_readiness {
     use super::common::{guest, test_engine, DONE};
     use super::DispatchId;
     use isoplane_contracts::guest::invocation::{DispatchKind, GuestDispatch, HttpRequest};
-    use isoplane_contracts::guest::native_io::{Request, ResourceHandle, Response};
+    use isoplane_sandbox::wasm_sandbox::testing::{
+        NativeRequest, NativeRequest::Socket, SocketOperation,
+    };
+
+    use isoplane_contracts::guest::native_io::{ResourceHandle, Response};
     use isoplane_sandbox::wasm_sandbox::{
         testing::{GuestImport, PlatformServices, StoreBackend},
         Completion, RemainingBudget,
@@ -81,11 +85,11 @@ mod native_readiness {
         }
         fn native_io(
             &mut self,
-            request: Request,
+            request: NativeRequest,
         ) -> Result<Response, isoplane_contracts::guest::native_io::Error> {
             if let Some(result) = &self.send {
                 assert!(
-                    matches!(request, Request::TrySend { ref pollables, ref bytes }
+                    matches!(request, Socket(SocketOperation::TrySend { ref pollables, ref bytes })
                     if pollables == &[ResourceHandle(7)] && bytes == b"abc"),
                     "the send bridge must preserve pollables and payload"
                 );

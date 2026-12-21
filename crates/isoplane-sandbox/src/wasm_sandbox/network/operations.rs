@@ -13,46 +13,84 @@ use isoplane_contracts::guest::native_io::{
 };
 use std::net::{Shutdown, SocketAddr};
 
-pub(in crate::wasm_sandbox) enum SocketOperation {
-    Resolve {
-        network: ResourceHandle,
-        name: String,
-    },
-    NextAddress(ResourceHandle),
-    CreateTcp(AddressFamily),
-    Connect {
-        socket: ResourceHandle,
-        network: ResourceHandle,
-        destination: SocketAddr,
-    },
-    FinishConnect(ResourceHandle),
-    Read {
-        stream: ResourceHandle,
-        length: ByteCount,
-    },
-    TrySend {
-        pollables: Vec<ResourceHandle>,
-        bytes: Vec<u8>,
-    },
-    SocketAddress {
-        socket: ResourceHandle,
-        peer: bool,
-    },
+/// A typed operation on an instance's network resources.
+#[derive(Debug)]
+pub enum SocketOperation {
+    /// Read or set TCP_NODELAY; a pre-connect setting applies before application I/O.
     NoDelay {
+        /// Instance-owned TCP socket.
         socket: ResourceHandle,
+        /// New setting, or None to read the current setting.
         enabled: Option<bool>,
     },
+    /// Read TCP keep-alive, after making one change if given. The host may
+    /// clamp a requested timing; a pre-connect setting applies when the
+    /// socket connects.
     KeepAlive {
+        /// Instance-owned TCP socket.
         socket: ResourceHandle,
+        /// Setting to change, or None to read the current settings.
         change: Option<KeepAliveChange>,
     },
+    /// Read the size of one of a socket's kernel buffers, after setting it
+    /// if a size is given. The host may clamp a requested size; a
+    /// pre-connect size applies when the socket connects.
     BufferSize {
+        /// Instance-owned TCP socket.
         socket: ResourceHandle,
+        /// The buffer to size.
         buffer: SocketBuffer,
+        /// Size to set, or None to read the current size.
         requested: Option<ByteCount>,
     },
-    Shutdown {
+    /// Resolve a name using the host's configured DNS service.
+    Resolve {
+        /// Instance network capability.
+        network: ResourceHandle,
+        /// DNS name to authorize and resolve.
+        name: String,
+    },
+    /// Take the next address from a completed lookup.
+    NextAddress(ResourceHandle),
+    /// Create an unconnected TCP resource.
+    CreateTcp(AddressFamily),
+    /// Start an authorized connection on the host reactor.
+    Connect {
+        /// Socket receiving the connection.
         socket: ResourceHandle,
+        /// Network capability established by the host.
+        network: ResourceHandle,
+        /// Exact address to authorize and connect.
+        destination: SocketAddr,
+    },
+    /// Obtain stream handles after a connection finishes.
+    FinishConnect(ResourceHandle),
+    /// Read currently available input, returning an empty chunk while pending.
+    Read {
+        /// Owned input stream.
+        stream: ResourceHandle,
+        /// Maximum bytes to return.
+        length: ByteCount,
+    },
+    /// Send currently writable bytes, preserving POSIX partial-write semantics.
+    TrySend {
+        /// Pollables collected from the libc descriptor through its public poll interface.
+        pollables: Vec<ResourceHandle>,
+        /// Bytes offered to the host socket.
+        bytes: Vec<u8>,
+    },
+    /// Read the actual local or remote endpoint of a connected socket.
+    SocketAddress {
+        /// Owned socket.
+        socket: ResourceHandle,
+        /// Select the remote endpoint when true.
+        peer: bool,
+    },
+    /// Shut down one or both directions of a connected socket.
+    Shutdown {
+        /// Owned socket.
+        socket: ResourceHandle,
+        /// Directions closed by the caller.
         how: Shutdown,
     },
 }

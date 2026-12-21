@@ -1,4 +1,9 @@
 use isoplane_harness::logging::GuestLogs;
+use isoplane_sandbox::wasm_sandbox::testing::{
+    HandleRequest,
+    NativeRequest::{Handle, Socket},
+    SocketOperation,
+};
 use isoplane_sandbox::wasm_sandbox::Completion;
 use std::sync::Arc;
 use std::time::Duration;
@@ -304,7 +309,7 @@ async fn socket_transfer(
 
 #[tokio::test(start_paused = true)]
 async fn dropping_a_native_timer_removes_its_host_work_without_entering_managed_code() {
-    use isoplane_contracts::guest::native_io::{DurationNanos, Request, Response};
+    use isoplane_contracts::guest::native_io::{DurationNanos, Response};
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(
@@ -316,7 +321,7 @@ async fn dropping_a_native_timer_removes_its_host_work_without_entering_managed_
     context.begin_slice(1, 1);
     let mut bindings = context.bindings();
     let Response::Handle(timer) = bindings
-        .native_io(Request::Timer(DurationNanos(100_000_000)))
+        .native_io(Handle(HandleRequest::Timer(DurationNanos(100_000_000))))
         .expect("the host must create a bounded timer")
     else {
         panic!("timer creation must return a handle")
@@ -328,10 +333,10 @@ async fn dropping_a_native_timer_removes_its_host_work_without_entering_managed_
     );
     tokio::task::yield_now().await;
     bindings
-        .native_io(Request::Drop {
+        .native_io(Handle(HandleRequest::Drop {
             handle: timer,
             kind: isoplane_contracts::guest::native_io::ResourceKind::Pollable,
-        })
+        }))
         .expect("the owner must dispose its timer without a slice");
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(
@@ -894,7 +899,7 @@ impl Resolver for MixedDns {
 
 #[tokio::test]
 async fn a_native_tcp_policy_refusal_counts_once_without_starting_owned_work() {
-    use isoplane_contracts::guest::native_io::{AddressFamily, Error, Request, Response};
+    use isoplane_contracts::guest::native_io::{AddressFamily, Error, Response};
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(
@@ -904,22 +909,22 @@ async fn a_native_tcp_policy_refusal_counts_once_without_starting_owned_work() {
     reactor.context.begin_dispatch(0, 1);
     let mut bindings = reactor.context.bindings();
     let Response::Handle(network) = bindings
-        .native_io(Request::Network)
+        .native_io(Handle(HandleRequest::Network))
         .expect("the instance network must exist")
     else {
         panic!("network acquisition must return its handle")
     };
     let Response::Handle(socket) = bindings
-        .native_io(Request::CreateTcp(AddressFamily::V4))
+        .native_io(Socket(SocketOperation::CreateTcp(AddressFamily::V4)))
         .expect("socket allocation must succeed")
     else {
         panic!("socket creation must return its handle")
     };
-    let result = bindings.native_io(Request::Connect {
+    let result = bindings.native_io(Socket(SocketOperation::Connect {
         socket,
         network,
         destination: std::net::SocketAddr::from(([127, 0, 0, 1], 1)),
-    });
+    }));
     assert!(
         matches!(result, Err(Error::Denied(_))),
         "native TCP must reject private destinations before dialing"
@@ -969,7 +974,7 @@ impl isoplane_sandbox::wasm_sandbox::Connector for PendingConnections {
 
 #[tokio::test]
 async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_quota() {
-    use isoplane_contracts::guest::native_io::{AddressFamily, Request, ResourceKind, Response};
+    use isoplane_contracts::guest::native_io::{AddressFamily, ResourceKind, Response};
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     let started = Arc::new(tokio::sync::Notify::new());
     let cancelled = Arc::new(tokio::sync::Notify::new());
@@ -992,16 +997,16 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
             other => panic!("native allocation must return a handle: {other:?}"),
         };
         (
-            handle(Request::Network),
-            handle(Request::CreateTcp(AddressFamily::V4)),
+            handle(Handle(HandleRequest::Network)),
+            handle(Socket(SocketOperation::CreateTcp(AddressFamily::V4))),
         )
     };
     bindings
-        .native_io(Request::Connect {
+        .native_io(Socket(SocketOperation::Connect {
             socket,
             network,
             destination: std::net::SocketAddr::from(([93, 184, 216, 34], 443)),
-        })
+        }))
         .expect("the allowed connection must start its provider");
     tokio::time::timeout(WAKE_DEADLINE, started.notified())
         .await
@@ -1012,10 +1017,10 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
         "the pending connection must own exactly one reactor future"
     );
     bindings
-        .native_io(Request::Drop {
+        .native_io(Handle(HandleRequest::Drop {
             handle: socket,
             kind: ResourceKind::Tcp,
-        })
+        }))
         .expect("dropping the pending socket must succeed");
     assert_eq!(
         reactor.futures.pending_total(owner),
@@ -1052,7 +1057,7 @@ impl isoplane_sandbox::wasm_sandbox::Connector for HeldConnections {
 
 #[tokio::test]
 async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
-    use isoplane_contracts::guest::native_io::{AddressFamily, Request, ResourceKind, Response};
+    use isoplane_contracts::guest::native_io::{AddressFamily, ResourceKind, Response};
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     let pending_limit = isoplane_harness::production_connection_limits()
         .ceilings()
@@ -1071,18 +1076,23 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
         Response::Handle(handle) => handle,
         other => panic!("native allocation must return a handle: {other:?}"),
     };
-    let network = handle(&mut bindings, Request::Network);
+    let network = handle(&mut bindings, Handle(HandleRequest::Network));
     let attempts = pending_limit + 2;
     let sockets: Vec<_> = (0..attempts)
-        .map(|_| handle(&mut bindings, Request::CreateTcp(AddressFamily::V4)))
+        .map(|_| {
+            handle(
+                &mut bindings,
+                Socket(SocketOperation::CreateTcp(AddressFamily::V4)),
+            )
+        })
         .collect();
     for &socket in &sockets {
         bindings
-            .native_io(Request::Connect {
+            .native_io(Socket(SocketOperation::Connect {
                 socket,
                 network,
                 destination: std::net::SocketAddr::from(([93, 184, 216, 34], 443)),
-            })
+            }))
             .expect("a connect beyond the pending limit must start, not fail");
     }
     for _ in 0..pending_limit {
@@ -1103,10 +1113,10 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
     );
     let drop_socket = |bindings: &mut LivePlatform, handle| {
         bindings
-            .native_io(Request::Drop {
+            .native_io(Handle(HandleRequest::Drop {
                 handle,
                 kind: ResourceKind::Tcp,
-            })
+            }))
             .expect("dropping a connecting socket must succeed");
     };
     drop_socket(&mut bindings, sockets[0]);
@@ -1148,11 +1158,12 @@ struct NativeSockets {
 
 impl NativeSockets {
     fn new(reactor: &Reactor) -> Self {
-        use isoplane_contracts::guest::native_io::{Request, Response};
+        use isoplane_contracts::guest::native_io::Response;
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         reactor.context.begin_slice(1, 1);
         let mut bindings = reactor.context.bindings();
-        let Ok(Response::Handle(network)) = bindings.native_io(Request::Network) else {
+        let Ok(Response::Handle(network)) = bindings.native_io(Handle(HandleRequest::Network))
+        else {
             panic!("the instance network must exist")
         };
         Self { bindings, network }
@@ -1169,24 +1180,27 @@ impl NativeSockets {
             isoplane_contracts::guest::native_io::Error,
         >,
     ) {
-        use isoplane_contracts::guest::native_io::{AddressFamily, Error, Request, Response};
+        use isoplane_contracts::guest::native_io::{AddressFamily, Error, Response};
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let Ok(Response::Handle(socket)) = self
             .bindings
-            .native_io(Request::CreateTcp(AddressFamily::V4))
+            .native_io(Socket(SocketOperation::CreateTcp(AddressFamily::V4)))
         else {
             panic!("socket creation must return its handle")
         };
         self.bindings
-            .native_io(Request::Connect {
+            .native_io(Socket(SocketOperation::Connect {
                 socket,
                 network: self.network,
                 destination,
-            })
+            }))
             .expect("an allowed destination must start its connect");
         let settled = tokio::time::timeout(WAKE_DEADLINE, async {
             loop {
-                match self.bindings.native_io(Request::FinishConnect(socket)) {
+                match self
+                    .bindings
+                    .native_io(Socket(SocketOperation::FinishConnect(socket)))
+                {
                     Err(Error::WouldBlock) => tokio::task::yield_now().await,
                     settled => break settled,
                 }
@@ -1204,7 +1218,7 @@ impl NativeSockets {
     ) {
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         self.bindings
-            .native_io(isoplane_contracts::guest::native_io::Request::Drop { handle, kind })
+            .native_io(Handle(HandleRequest::Drop { handle, kind }))
             .expect("an owned handle must be disposable");
     }
 }
@@ -1304,9 +1318,7 @@ impl isoplane_sandbox::wasm_sandbox::Connector for RefusedConnections {
 
 #[tokio::test]
 async fn a_failed_connection_retains_readable_and_configurable_socket_options() {
-    use isoplane_contracts::guest::native_io::{
-        AddressFamily, Error, Request, ResourceKind, Response,
-    };
+    use isoplane_contracts::guest::native_io::{AddressFamily, Error, ResourceKind, Response};
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(
@@ -1325,30 +1337,30 @@ async fn a_failed_connection_retains_readable_and_configurable_socket_options() 
             other => panic!("native allocation must return a handle: {other:?}"),
         };
         (
-            handle(Request::Network),
-            handle(Request::CreateTcp(AddressFamily::V4)),
+            handle(Handle(HandleRequest::Network)),
+            handle(Socket(SocketOperation::CreateTcp(AddressFamily::V4))),
         )
     };
     assert!(
         matches!(
-            bindings.native_io(Request::NoDelay {
+            bindings.native_io(Socket(SocketOperation::NoDelay {
                 socket,
                 enabled: Some(true)
-            }),
+            })),
             Ok(Response::NoDelay(true))
         ),
         "pre-connect configuration must be accepted"
     );
     bindings
-        .native_io(Request::Connect {
+        .native_io(Socket(SocketOperation::Connect {
             socket,
             network,
             destination: std::net::SocketAddr::from(([93, 184, 216, 34], 443)),
-        })
+        }))
         .expect("the controlled connection attempt must start");
     let result = tokio::time::timeout(WAKE_DEADLINE, async {
         loop {
-            let result = bindings.native_io(Request::FinishConnect(socket));
+            let result = bindings.native_io(Socket(SocketOperation::FinishConnect(socket)));
             if !matches!(result, Err(Error::WouldBlock)) {
                 break result;
             }
@@ -1375,13 +1387,13 @@ async fn a_failed_connection_retains_readable_and_configurable_socket_options() 
         (None, true),
     ] {
         assert!(
-            matches!(bindings.native_io(Request::NoDelay { socket, enabled }), Ok(Response::NoDelay(actual)) if actual == expected),
+            matches!(bindings.native_io(Socket(SocketOperation::NoDelay { socket, enabled })), Ok(Response::NoDelay(actual)) if actual == expected),
             "failed-connect sockets must retain their configurable NoDelay value"
         );
     }
     assert!(
         matches!(
-            bindings.native_io(Request::FinishConnect(socket)),
+            bindings.native_io(Socket(SocketOperation::FinishConnect(socket))),
             Err(Error::Connection {
                 kind: std::io::ErrorKind::ConnectionRefused,
                 ..
@@ -1390,13 +1402,13 @@ async fn a_failed_connection_retains_readable_and_configurable_socket_options() 
         "option changes must not erase the original connection failure"
     );
     bindings
-        .native_io(Request::Drop {
+        .native_io(Handle(HandleRequest::Drop {
             handle: socket,
             kind: ResourceKind::Tcp,
-        })
+        }))
         .expect("a failed socket must remain disposable");
     assert!(
-        matches!(bindings.native_io(Request::NoDelay { socket, enabled: None }), Err(Error::InvalidHandle(handle)) if handle == socket),
+        matches!(bindings.native_io(Socket(SocketOperation::NoDelay { socket, enabled: None })), Err(Error::InvalidHandle(handle)) if handle == socket),
         "a disposed socket must not retain configuration authority"
     );
 }

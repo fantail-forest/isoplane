@@ -1,4 +1,7 @@
+use super::NativeRequest;
+use super::NativeRequest::{Handle, Socket};
 use super::{DispatchScope, InstancePlatform};
+use crate::wasm_sandbox::{network::SocketOperation, resources::HandleRequest};
 use std::sync::Arc;
 
 #[cfg(feature = "rust-guests")]
@@ -119,32 +122,37 @@ impl PlatformServices for ServingPlatform {
 
     fn native_io(
         &mut self,
-        request: isoplane_contracts::guest::native_io::Request,
+        request: NativeRequest,
     ) -> Result<
         isoplane_contracts::guest::native_io::Response,
         isoplane_contracts::guest::native_io::Error,
     > {
         let starts_work = match &request {
-            isoplane_contracts::guest::native_io::Request::Timer(duration) => duration.0 != 0,
-            isoplane_contracts::guest::native_io::Request::Ready(_)
-            | isoplane_contracts::guest::native_io::Request::ErrorMessage(_)
-            | isoplane_contracts::guest::native_io::Request::ErrorCode(_)
-            | isoplane_contracts::guest::native_io::Request::SocketAddress { .. }
-            | isoplane_contracts::guest::native_io::Request::NoDelay { .. }
-            | isoplane_contracts::guest::native_io::Request::KeepAlive { .. }
-            | isoplane_contracts::guest::native_io::Request::BufferSize { .. }
-            | isoplane_contracts::guest::native_io::Request::Shutdown { .. }
-            | isoplane_contracts::guest::native_io::Request::Poll(_)
-            | isoplane_contracts::guest::native_io::Request::Drop { .. } => false,
-            isoplane_contracts::guest::native_io::Request::Network
-            | isoplane_contracts::guest::native_io::Request::Resolve { .. }
-            | isoplane_contracts::guest::native_io::Request::NextAddress(_)
-            | isoplane_contracts::guest::native_io::Request::CreateTcp(_)
-            | isoplane_contracts::guest::native_io::Request::Connect { .. }
-            | isoplane_contracts::guest::native_io::Request::FinishConnect(_)
-            | isoplane_contracts::guest::native_io::Request::Read { .. }
-            | isoplane_contracts::guest::native_io::Request::TrySend { .. }
-            | isoplane_contracts::guest::native_io::Request::Subscribe(_) => true,
+            Handle(HandleRequest::Timer(duration)) => duration.0 != 0,
+            Handle(HandleRequest::Network | HandleRequest::Subscribe(_)) => true,
+            Handle(
+                HandleRequest::Ready(_)
+                | HandleRequest::ErrorMessage(_)
+                | HandleRequest::ErrorCode(_)
+                | HandleRequest::Poll(_)
+                | HandleRequest::Drop { .. },
+            ) => false,
+            Socket(
+                SocketOperation::SocketAddress { .. }
+                | SocketOperation::NoDelay { .. }
+                | SocketOperation::KeepAlive { .. }
+                | SocketOperation::BufferSize { .. }
+                | SocketOperation::Shutdown { .. },
+            ) => false,
+            Socket(
+                SocketOperation::Resolve { .. }
+                | SocketOperation::NextAddress(_)
+                | SocketOperation::CreateTcp(_)
+                | SocketOperation::Connect { .. }
+                | SocketOperation::FinishConnect(_)
+                | SocketOperation::Read { .. }
+                | SocketOperation::TrySend { .. },
+            ) => true,
         };
         let owner = self.native_dispatch().ok_or_else(|| {
             isoplane_contracts::guest::native_io::Error::Denied(

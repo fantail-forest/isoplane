@@ -1,7 +1,9 @@
 //! A debugger can keep a synchronous poll open across readiness changes.
 //! The session can interrupt a wait independently of the store permit.
+use super::NativeRequest::Handle;
 use super::PlatformServices;
-use isoplane_contracts::guest::native_io::{Error, Request, ResourceHandle, Response};
+use crate::wasm_sandbox::resources::HandleRequest;
+use isoplane_contracts::guest::native_io::{Error, ResourceHandle, Response};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -64,7 +66,7 @@ impl DebugWait {
             }
             let mut ready = Vec::new();
             for (index, handle) in handles.iter().enumerate() {
-                match services.native_io(Request::Ready(*handle))? {
+                match services.native_io(Handle(HandleRequest::Ready(*handle)))? {
                     Response::Ready(true) => {
                         ready.push(u32::try_from(index).map_err(|_| Error::ResourceLimit)?)
                     }

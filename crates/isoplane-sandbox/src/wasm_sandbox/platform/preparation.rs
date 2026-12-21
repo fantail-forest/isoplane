@@ -1,6 +1,7 @@
 //! The preparation PAL owns the guest's native handles, platform clock
 //! and network bindings. The execution host supplies a callback scoped to
 //! this attempt and collects its reactor usage.
+use super::NativeRequest;
 use crate::wasm_sandbox::{
     api::{
         task::OperationScope, CaptureError, OperationContext, PreparationCompletion,
@@ -9,7 +10,7 @@ use crate::wasm_sandbox::{
     network::{ConnectionOwner, ConnectionSettings, NetworkLifetime},
     resources::{GuestResourceTable, ResourceCount, ResourceLimits},
 };
-use isoplane_contracts::guest::native_io::{Error, PreparedResources, Request, Response};
+use isoplane_contracts::guest::native_io::{Error, PreparedResources, Response};
 use std::sync::Arc;
 
 pub struct PreparationOperations {
@@ -59,7 +60,7 @@ impl PreparationOperations {
         self.resources.begin_slice(self.runtime.reactor_now());
     }
 
-    pub(super) fn call(&self, request: Request) -> Result<Response, Error> {
+    pub(super) fn call(&self, request: NativeRequest) -> Result<Response, Error> {
         super::native::apply(&self.resources, request, self)
     }
 
@@ -80,7 +81,7 @@ impl PreparationOperations {
     }
 
     #[cfg(feature = "test-util")]
-    pub fn native_io(&self, request: Request) -> Result<Response, Error> {
+    pub fn native_io(&self, request: NativeRequest) -> Result<Response, Error> {
         self.call(request)
     }
 

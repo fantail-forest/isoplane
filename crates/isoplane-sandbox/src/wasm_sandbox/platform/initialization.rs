@@ -1,5 +1,6 @@
 //! Initializer-specific PAL. A baseline has no private settings, application
 //! filesystem, entropy source or operation scope.
+use super::NativeRequest;
 use crate::wasm_sandbox::api::{BindingError, GuestImport, InitializationBindings};
 use crate::wasm_sandbox::{
     api::{CaptureError, PreparationId, PreparationOperations},
@@ -57,7 +58,7 @@ impl InitializationBindings for InitializationPlatform {
     }
     fn native_io(
         &mut self,
-        request: isoplane_contracts::guest::native_io::Request,
+        request: NativeRequest,
     ) -> Result<
         isoplane_contracts::guest::native_io::Response,
         isoplane_contracts::guest::native_io::Error,

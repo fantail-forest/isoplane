@@ -304,13 +304,19 @@ mod tests {
     use isoplane_contracts::guest::native_io::{
         AddressFamily, DurationNanos, ResourceHandle, ResourceKind,
     };
+    use isoplane_sandbox::wasm_sandbox::testing::NativeRequest;
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
+    use isoplane_sandbox::wasm_sandbox::testing::{
+        HandleRequest,
+        NativeRequest::{Handle, Socket},
+        SocketOperation,
+    };
     use tokio::io::AsyncReadExt;
 
     use crate::execution_engine::state::scope::LivePlatform;
 
     use isoplane_contracts::{
-        guest::native_io::{Error, PreparedResources, Request, Response},
+        guest::native_io::{Error, PreparedResources, Response},
         identity::InstanceId,
     };
     use isoplane_sandbox::wasm_sandbox::{
@@ -366,7 +372,7 @@ mod tests {
         assert_ne!(a, b);
         let ops = first.receiver.clone().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        handle(&ops, Request::Timer(DurationNanos(1_000_000)));
+        handle(&ops, Handle(HandleRequest::Timer(DurationNanos(1_000_000))));
         assert!(matches!(
             other.next(deadline).await,
             PreparationEvent::NoWake(_)
@@ -399,7 +405,9 @@ mod tests {
         measure();
         assert_eq!(first.close().await.occupied_ns, 40);
         assert!(
-            ops.platform.native_io(Request::Network).is_err(),
+            ops.platform
+                .native_io(Handle(HandleRequest::Network))
+                .is_err(),
             "revoked IO reopened its owner"
         );
         assert_eq!(other.close().await.occupied_ns, 0);
@@ -407,7 +415,7 @@ mod tests {
         assert_eq!(table.live_futures(), 0);
     }
 
-    fn handle(io: &PreparationReceiver, request: Request) -> ResourceHandle {
+    fn handle(io: &PreparationReceiver, request: NativeRequest) -> ResourceHandle {
         match io.platform.native_io(request).unwrap() {
             Response::Handle(handle) => handle,
             other => panic!("native resource allocation returned {other:?}"),
@@ -416,7 +424,7 @@ mod tests {
 
     fn dispose(io: &PreparationReceiver, handle: ResourceHandle, kind: ResourceKind) {
         io.platform
-            .native_io(Request::Drop { handle, kind })
+            .native_io(Handle(HandleRequest::Drop { handle, kind }))
             .unwrap();
     }
 
@@ -455,7 +463,7 @@ mod tests {
         (context.bindings(), futures)
     }
 
-    fn instance_handle(bindings: &mut LivePlatform, request: Request) -> ResourceHandle {
+    fn instance_handle(bindings: &mut LivePlatform, request: NativeRequest) -> ResourceHandle {
         match bindings.native_io(request).unwrap() {
             Response::Handle(handle) => handle,
             other => panic!("native resource allocation returned {other:?}"),
@@ -485,7 +493,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_pending_initialization_timer_is_captured_and_counts_from_activation() {
         let io = preparation(network_policy());
-        let timer = handle(&io, Request::Timer(DurationNanos(1_000_000_000)));
+        let timer = handle(
+            &io,
+            Handle(HandleRequest::Timer(DurationNanos(1_000_000_000))),
+        );
         tokio::time::advance(std::time::Duration::from_millis(400)).await;
         let prepared = io
             .platform
@@ -506,7 +517,7 @@ mod tests {
         // Each check is a new slice, as a guest re-entered after time passed.
         let mut ready = || {
             restored.begin_slice();
-            match restored.native_io(Request::Ready(timer)) {
+            match restored.native_io(Handle(HandleRequest::Ready(timer))) {
                 Ok(Response::Ready(ready)) => ready,
                 other => panic!("a readiness check returned {other:?}"),
             }
@@ -524,7 +535,7 @@ mod tests {
     #[tokio::test]
     async fn immediately_ready_pollables_survive_capture_without_creating_host_work() {
         let io = preparation(network_policy());
-        let sentinel = handle(&io, Request::Timer(DurationNanos(0)));
+        let sentinel = handle(&io, Handle(HandleRequest::Timer(DurationNanos(0))));
         let prepared = io
             .platform
             .prepared()
@@ -538,7 +549,7 @@ mod tests {
         restored.restore_prepared_resources(&prepared).unwrap();
         assert!(
             matches!(
-                restored.native_io(Request::Ready(sentinel)),
+                restored.native_io(Handle(HandleRequest::Ready(sentinel))),
                 Ok(Response::Ready(true))
             ),
             "the captured sentinel must remain immediately ready after activation"
@@ -549,17 +560,21 @@ mod tests {
             "restoring an inert pollable must not create a timer or wake source"
         );
         assert!(
-            matches!(restored.native_io(Request::Poll(vec![sentinel])), Ok(Response::ReadyIndexes(indexes)) if indexes == vec![0]),
+            matches!(restored.native_io(Handle(HandleRequest::Poll(vec![sentinel]))), Ok(Response::ReadyIndexes(indexes)) if indexes == vec![0]),
             "the restored sentinel must satisfy the canonical poll operation"
         );
         restored
-            .native_io(Request::Drop {
+            .native_io(Handle(HandleRequest::Drop {
                 handle: sentinel,
                 kind: ResourceKind::Pollable,
-            })
+            }))
             .unwrap();
         assert_eq!(
-            instance_handle(&mut restored, Request::Timer(DurationNanos(0))).0,
+            instance_handle(
+                &mut restored,
+                Handle(HandleRequest::Timer(DurationNanos(0)))
+            )
+            .0,
             prepared.next_handle,
             "disposing a captured sentinel must not permit its handle to be reused"
         );
@@ -612,25 +627,28 @@ mod tests {
     #[tokio::test]
     async fn prepared_network_identity_and_retired_handles_survive_restoration() {
         let io = preparation(network_policy());
-        let retired = handle(&io, Request::Timer(DurationNanos(0)));
+        let retired = handle(&io, Handle(HandleRequest::Timer(DurationNanos(0))));
         dispose(&io, retired, ResourceKind::Pollable);
-        let network = handle(&io, Request::Network);
+        let network = handle(&io, Handle(HandleRequest::Network));
         let prepared = io.platform.prepared().unwrap();
         let (mut restored, _) = activated(16);
         restored.restore_prepared_resources(&prepared).unwrap();
         assert_eq!(
-            instance_handle(&mut restored, Request::Network),
+            instance_handle(&mut restored, Handle(HandleRequest::Network)),
             network,
             "restored guest network IDs must retain their identity"
         );
-        let timer = instance_handle(&mut restored, Request::Timer(DurationNanos(0)));
+        let timer = instance_handle(
+            &mut restored,
+            Handle(HandleRequest::Timer(DurationNanos(0))),
+        );
         assert_eq!(
             timer.0, prepared.next_handle,
             "activation must continue the captured handle sequence"
         );
         assert!(
             matches!(
-                restored.native_io(Request::Ready(retired)),
+                restored.native_io(Handle(HandleRequest::Ready(retired))),
                 Err(Error::InvalidHandle(_))
             ),
             "a retired preparation handle must never resolve after activation"
@@ -672,7 +690,7 @@ mod tests {
             assert!(
                 matches!(
                     io.platform
-                        .native_io(Request::Timer(DurationNanos(1_000_000))),
+                        .native_io(Handle(HandleRequest::Timer(DurationNanos(1_000_000)))),
                     Ok(Response::Handle(_))
                 ),
                 "preparation accepts the timer and defers its wake past the budget"
@@ -718,12 +736,15 @@ mod tests {
             assert_refusal_installed_nothing(&mut instance, &network_only());
         }
         let (mut instance, _) = activated(16);
-        let retired = instance_handle(&mut instance, Request::Timer(DurationNanos(0)));
+        let retired = instance_handle(
+            &mut instance,
+            Handle(HandleRequest::Timer(DurationNanos(0))),
+        );
         instance
-            .native_io(Request::Drop {
+            .native_io(Handle(HandleRequest::Drop {
                 handle: retired,
                 kind: ResourceKind::Pollable,
-            })
+            }))
             .unwrap();
         assert!(
             instance
@@ -800,14 +821,14 @@ mod tests {
             .unwrap();
         let destination = listener.local_addr().unwrap();
         let io = preparation(with_endpoint(destination));
-        let network = handle(&io, Request::Network);
-        let socket = handle(&io, Request::CreateTcp(AddressFamily::V4));
+        let network = handle(&io, Handle(HandleRequest::Network));
+        let socket = handle(&io, Socket(SocketOperation::CreateTcp(AddressFamily::V4)));
         io.platform
-            .native_io(Request::Connect {
+            .native_io(Socket(SocketOperation::Connect {
                 socket,
                 network,
                 destination,
-            })
+            }))
             .unwrap();
         let (peer, ready) = tokio::join!(listener.accept(), io.next_completion());
         let (mut peer, _) = peer.unwrap();
@@ -817,7 +838,7 @@ mod tests {
         );
         let Response::Streams { input, output } = io
             .platform
-            .native_io(Request::FinishConnect(socket))
+            .native_io(Socket(SocketOperation::FinishConnect(socket)))
             .unwrap()
         else {
             panic!("a connected socket must expose streams")
@@ -850,15 +871,15 @@ mod tests {
             allowlist: Some(vec!["example.com".into()].into()),
             ..with_endpoint(destination)
         });
-        let network = handle(&io, Request::Network);
-        let socket = handle(&io, Request::CreateTcp(AddressFamily::V4));
+        let network = handle(&io, Handle(HandleRequest::Network));
+        let socket = handle(&io, Socket(SocketOperation::CreateTcp(AddressFamily::V4)));
         assert!(
             matches!(
-                io.platform.native_io(Request::Connect {
+                io.platform.native_io(Socket(SocketOperation::Connect {
                     socket,
                     network,
                     destination
-                }),
+                })),
                 Err(Error::Denied(_))
             ),
             "preparation must intersect host policy with the application's allowlist"
@@ -873,7 +894,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_preparation_cancels_its_pending_reactor_work() {
         let io = preparation(network_policy());
-        handle(&io, Request::Timer(DurationNanos(u64::MAX)));
+        handle(&io, Handle(HandleRequest::Timer(DurationNanos(u64::MAX))));
         let futures = io.operations.clone();
         drop(io);
         assert_eq!(

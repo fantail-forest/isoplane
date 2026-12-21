@@ -1,10 +1,12 @@
+use super::NativeRequest::{Handle, Socket};
+use crate::wasm_sandbox::{network::SocketOperation, resources::HandleRequest};
 use anyhow::{bail, ensure, Context, Result};
 use isoplane_contracts::guest::native_io::canonical::{
     Action, Definition, KeepAliveSetting, DEFINITIONS, MAX_ARGUMENTS,
 };
 use isoplane_contracts::guest::native_io::{
     AddressFamily, ByteCount, DurationNanos, Error, KeepAlive, KeepAliveChange, ProbeCount,
-    Request, ResourceHandle, Response,
+    ResourceHandle, Response,
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
@@ -91,7 +93,7 @@ pub(super) fn call(
     };
     let handle = |index| scalar(index).and_then(|value| Ok(ResourceHandle(u32::try_from(value)?)));
     let request = match definition.action {
-        Action::NoDelay => Request::NoDelay {
+        Action::NoDelay => Socket(SocketOperation::NoDelay {
             socket: handle(0)?,
             enabled: match scalar(1)? {
                 0 => Some(false),
@@ -99,26 +101,26 @@ pub(super) fn call(
                 value if value == u64::from(u32::MAX) => None,
                 _ => bail!("invalid TCP_NODELAY setting"),
             },
-        },
-        Action::KeepAlive(_) => Request::KeepAlive {
+        }),
+        Action::KeepAlive(_) => Socket(SocketOperation::KeepAlive {
             socket: handle(0)?,
             change: None,
-        },
-        Action::SetKeepAlive(setting) => Request::KeepAlive {
+        }),
+        Action::SetKeepAlive(setting) => Socket(SocketOperation::KeepAlive {
             socket: handle(0)?,
             change: Some(keep_alive_change(setting, scalar(1)?)?),
-        },
-        Action::BufferSize(buffer) => Request::BufferSize {
+        }),
+        Action::BufferSize(buffer) => Socket(SocketOperation::BufferSize {
             socket: handle(0)?,
             buffer,
             requested: None,
-        },
-        Action::SetBufferSize(buffer) => Request::BufferSize {
+        }),
+        Action::SetBufferSize(buffer) => Socket(SocketOperation::BufferSize {
             socket: handle(0)?,
             buffer,
             requested: Some(ByteCount(scalar(1)?)),
-        },
-        Action::Network => Request::Network,
+        }),
+        Action::Network => Handle(HandleRequest::Network),
         Action::Resolve => {
             let length = usize::try_from(scalar(2)?)?;
             ensure!(
@@ -127,17 +129,17 @@ pub(super) fn call(
             );
             let mut bytes = vec![0; length];
             ctx.read(u32::try_from(scalar(1)?)?, &mut bytes)?;
-            Request::Resolve {
+            Socket(SocketOperation::Resolve {
                 network: handle(0)?,
                 name: String::from_utf8(bytes)?,
-            }
+            })
         }
-        Action::NextAddress => Request::NextAddress(handle(0)?),
-        Action::SocketAddress { peer } => Request::SocketAddress {
+        Action::NextAddress => Socket(SocketOperation::NextAddress(handle(0)?)),
+        Action::SocketAddress { peer } => Socket(SocketOperation::SocketAddress {
             socket: handle(0)?,
             peer,
-        },
-        Action::Shutdown => Request::Shutdown {
+        }),
+        Action::Shutdown => Socket(SocketOperation::Shutdown {
             socket: handle(0)?,
             how: match scalar(1)? {
                 0 => std::net::Shutdown::Read,
@@ -145,24 +147,24 @@ pub(super) fn call(
                 2 => std::net::Shutdown::Both,
                 _ => bail!("invalid canonical socket shutdown direction"),
             },
-        },
-        Action::CreateTcp => Request::CreateTcp(match scalar(0)? {
+        }),
+        Action::CreateTcp => Socket(SocketOperation::CreateTcp(match scalar(0)? {
             0 => AddressFamily::V4,
             1 => AddressFamily::V6,
             _ => bail!("invalid socket address family"),
-        }),
-        Action::Connect => Request::Connect {
+        })),
+        Action::Connect => Socket(SocketOperation::Connect {
             socket: handle(0)?,
             network: handle(1)?,
             destination: destination(arguments)?,
-        },
-        Action::FinishConnect => Request::FinishConnect(handle(0)?),
-        Action::Read => Request::Read {
+        }),
+        Action::FinishConnect => Socket(SocketOperation::FinishConnect(handle(0)?)),
+        Action::Read => Socket(SocketOperation::Read {
             stream: handle(0)?,
             length: ByteCount(scalar(1)?),
-        },
-        Action::ErrorMessage => Request::ErrorMessage(handle(0)?),
-        Action::ErrorCode => Request::ErrorCode(handle(0)?),
+        }),
+        Action::ErrorMessage => Handle(HandleRequest::ErrorMessage(handle(0)?)),
+        Action::ErrorCode => Handle(HandleRequest::ErrorCode(handle(0)?)),
         Action::TrySendWithErrorCode => {
             let count = usize::try_from(scalar(1)?)?;
             ensure!(
@@ -183,9 +185,9 @@ pub(super) fn call(
                 .min(isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES);
             let mut bytes = vec![0; length];
             ctx.read(u32::try_from(scalar(2)?)?, &mut bytes)?;
-            Request::TrySend { pollables, bytes }
+            Socket(SocketOperation::TrySend { pollables, bytes })
         }
-        Action::Subscribe => Request::Subscribe(handle(0)?),
+        Action::Subscribe => Handle(HandleRequest::Subscribe(handle(0)?)),
         Action::Timer { absolute } => {
             let nanos = scalar(0)?;
             let duration = if absolute {
@@ -193,13 +195,13 @@ pub(super) fn call(
             } else {
                 nanos
             };
-            Request::Timer(DurationNanos(duration))
+            Handle(HandleRequest::Timer(DurationNanos(duration)))
         }
-        Action::Ready => Request::Ready(handle(0)?),
-        Action::Drop(kind) => Request::Drop {
+        Action::Ready => Handle(HandleRequest::Ready(handle(0)?)),
+        Action::Drop(kind) => Handle(HandleRequest::Drop {
             handle: handle(0)?,
             kind,
-        },
+        }),
         Action::Poll => {
             let count = usize::try_from(scalar(1)?)?;
             ensure!(
@@ -216,7 +218,7 @@ pub(super) fn call(
                 ctx.read(address, &mut bytes)?;
                 handles.push(ResourceHandle(u32::from_le_bytes(bytes)));
             }
-            Request::Poll(handles)
+            Handle(HandleRequest::Poll(handles))
         }
         Action::Reject { error_offset, code } => {
             write_error(ctx, arguments, error_offset, code)?;

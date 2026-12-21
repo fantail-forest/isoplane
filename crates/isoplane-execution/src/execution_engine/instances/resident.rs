@@ -439,6 +439,8 @@ mod tests {
     use super::*;
     use crate::execution_engine::instances::idle::FixturePool;
     use crate::fakes::{FakeActivator, FakeBehaviour};
+    use isoplane_sandbox::wasm_sandbox::testing::{HandleRequest, NativeRequest::Handle};
+
     use isoplane_sandbox::wasm_sandbox::{EntryError, WasmSandbox};
 
     fn ctx_for(id: InstanceId) -> Arc<InstanceExecution> {
@@ -456,9 +458,9 @@ mod tests {
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let mut bindings = slot.test_context().bindings();
         match bindings
-            .native_io(isoplane_contracts::guest::native_io::Request::Timer(
+            .native_io(Handle(HandleRequest::Timer(
                 isoplane_contracts::guest::native_io::DurationNanos(0),
-            ))
+            )))
             .expect("the slot must allocate an instance-owned pollable")
         {
             isoplane_contracts::guest::native_io::Response::Handle(handle) => handle,
@@ -473,7 +475,7 @@ mod tests {
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let mut bindings = slot.test_context().bindings();
         assert!(
-            matches!(bindings.native_io(isoplane_contracts::guest::native_io::Request::Ready(handle)),
+            matches!(bindings.native_io(Handle(HandleRequest::Ready(handle))),
             Err(isoplane_contracts::guest::native_io::Error::InvalidHandle(received)) if received == handle),
             "a released slot must not retain a previous native pollable handle"
         );

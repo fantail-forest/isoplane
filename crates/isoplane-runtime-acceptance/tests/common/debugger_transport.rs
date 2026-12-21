@@ -1,12 +1,15 @@
 use isoplane_contracts::identity::DispatchId;
 use isoplane_harness::logging::GuestLogs;
+use isoplane_sandbox::wasm_sandbox::testing::{
+    NativeRequest, NativeRequest::Socket, SocketOperation,
+};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use isoplane_contracts::guest::invocation::{DispatchKind, GuestDispatch, HttpRequest};
-use isoplane_contracts::guest::native_io::{ByteCount, Error, Request, Response};
+use isoplane_contracts::guest::native_io::{ByteCount, Error, Response};
 use isoplane_execution::execution_engine::testing::LivePlatform;
 use isoplane_harness::{Network, Reactor};
 use isoplane_sandbox::wasm_sandbox::testing::DebugProgram;
@@ -38,8 +41,8 @@ struct FragmentedReads {
 impl PlatformServices for FragmentedReads {
     fn begin_slice(&mut self) {}
     fn end_slice(&mut self) {}
-    fn native_io(&mut self, request: Request) -> Result<Response, Error> {
-        let Request::Read { stream, length } = request else {
+    fn native_io(&mut self, request: NativeRequest) -> Result<Response, Error> {
+        let Socket(SocketOperation::Read { stream, length }) = request else {
             return self.inner.native_io(request);
         };
         // The handshake is 13 bytes. Pause after part of the first 11-byte
@@ -56,7 +59,9 @@ impl PlatformServices for FragmentedReads {
         } else {
             length
         };
-        let result = self.inner.native_io(Request::Read { stream, length })?;
+        let result = self
+            .inner
+            .native_io(Socket(SocketOperation::Read { stream, length }))?;
         if let Response::Bytes(bytes) = &result {
             self.received_bytes += bytes.len();
         }

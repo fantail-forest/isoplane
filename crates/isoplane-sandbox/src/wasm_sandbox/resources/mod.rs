@@ -34,18 +34,30 @@ pub(super) enum ResourceError {
     Closed,
 }
 
-pub(super) enum HandleRequest {
+/// Nonblocking operations on an instance's resource table.
+#[derive(Debug)]
+pub enum HandleRequest {
+    /// Acquire the instance's network capability handle.
     Network,
+    /// Inspect the message on an owned stream failure.
+    ErrorMessage(ResourceHandle),
+    /// Inspect the network error code of an owned stream failure.
+    ErrorCode(ResourceHandle),
+    /// Subscribe to readiness of a socket or stream.
     Subscribe(ResourceHandle),
+    /// Create a monotonic deadline pollable.
+    Timer(DurationNanos),
+    /// Inspect readiness without waiting on the guest stack.
     Ready(ResourceHandle),
+    /// Return indexes of ready pollables, arranging a host wake for pending ones.
     Poll(Vec<ResourceHandle>),
+    /// Release the resource and cancel work that it owns.
     Drop {
+        /// Resource being released.
         handle: ResourceHandle,
+        /// Type established by the canonical destructor.
         kind: ResourceKind,
     },
-    ErrorMessage(ResourceHandle),
-    ErrorCode(ResourceHandle),
-    Timer(DurationNanos),
 }
 
 enum Resource {

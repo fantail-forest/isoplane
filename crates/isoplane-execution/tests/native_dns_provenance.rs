@@ -1,9 +1,12 @@
-use isoplane_contracts::guest::native_io::{
-    AddressFamily, Error, Request, ResourceHandle, Response,
-};
+use isoplane_contracts::guest::native_io::{AddressFamily, Error, ResourceHandle, Response};
 use isoplane_execution::execution_engine::testing::LivePlatform;
 use isoplane_harness::Reactor;
 use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
+use isoplane_sandbox::wasm_sandbox::testing::{
+    HandleRequest,
+    NativeRequest::{Handle, Socket},
+    SocketOperation,
+};
 use isoplane_sandbox::wasm_sandbox::{ConnectionOwner, Connector, DnsError};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -64,7 +67,7 @@ impl Probe {
         let mut bindings = reactor.context.bindings();
         let network = handle(
             bindings
-                .native_io(Request::Network)
+                .native_io(Handle(HandleRequest::Network))
                 .expect("the instance must acquire its own network handle"),
         );
         Self {
@@ -78,10 +81,10 @@ impl Probe {
     async fn resolve(&mut self, name: &str) -> Result<Response, Error> {
         let addresses = handle(
             self.bindings
-                .native_io(Request::Resolve {
+                .native_io(Socket(SocketOperation::Resolve {
                     network: self.network,
                     name: name.into(),
-                })
+                }))
                 .expect("DNS must allocate its asynchronous result"),
         );
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -95,7 +98,8 @@ impl Probe {
         })
         .await
         .expect("the controlled resolver must complete");
-        self.bindings.native_io(Request::NextAddress(addresses))
+        self.bindings
+            .native_io(Socket(SocketOperation::NextAddress(addresses)))
     }
 
     fn connect(&mut self, address: IpAddr) -> Result<Response, Error> {
@@ -105,14 +109,14 @@ impl Probe {
         };
         let socket = handle(
             self.bindings
-                .native_io(Request::CreateTcp(family))
+                .native_io(Socket(SocketOperation::CreateTcp(family)))
                 .expect("the requested socket family must be available"),
         );
-        self.bindings.native_io(Request::Connect {
+        self.bindings.native_io(Socket(SocketOperation::Connect {
             socket,
             network: self.network,
             destination: SocketAddr::new(address, 443),
-        })
+        }))
     }
 
     async fn admitted(&mut self, address: IpAddr) {

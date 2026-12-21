@@ -35,7 +35,7 @@ pub trait PlatformServices: Send + 'static {
     /// Hosts without native readiness support refuse the operation explicitly.
     fn native_io(
         &mut self,
-        _request: isoplane_contracts::guest::native_io::Request,
+        _request: crate::wasm_sandbox::platform::NativeRequest,
     ) -> Result<
         isoplane_contracts::guest::native_io::Response,
         isoplane_contracts::guest::native_io::Error,
@@ -113,7 +113,7 @@ pub trait InitializationBindings: Send + 'static {
     /// Execute a nonblocking native operation under preparation's outbound policy.
     fn native_io(
         &mut self,
-        _request: isoplane_contracts::guest::native_io::Request,
+        _request: crate::wasm_sandbox::platform::NativeRequest,
     ) -> Result<
         isoplane_contracts::guest::native_io::Response,
         isoplane_contracts::guest::native_io::Error,

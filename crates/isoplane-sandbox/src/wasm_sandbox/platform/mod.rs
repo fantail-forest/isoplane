@@ -163,7 +163,7 @@ impl PlatformAbstractionLayer {
     }
     fn native_io(
         &mut self,
-        request: isoplane_contracts::guest::native_io::Request,
+        request: NativeRequest,
     ) -> Result<
         isoplane_contracts::guest::native_io::Response,
         isoplane_contracts::guest::native_io::Error,
@@ -171,8 +171,12 @@ impl PlatformAbstractionLayer {
         match &mut self.services {
             Services::Runtime(bindings) => {
                 #[cfg(feature = "local-debug")]
-                if let (Some(wait), isoplane_contracts::guest::native_io::Request::Poll(handles)) =
-                    (&self.debug_wait, &request)
+                if let (
+                    Some(wait),
+                    NativeRequest::Handle(crate::wasm_sandbox::resources::HandleRequest::Poll(
+                        handles,
+                    )),
+                ) = (&self.debug_wait, &request)
                 {
                     return wait.poll(bindings.as_mut(), handles);
                 }
@@ -222,3 +226,4 @@ mod guest_log;
 pub use guest_log::GUEST_LOG_TARGET;
 
 mod native;
+pub use native::NativeRequest;

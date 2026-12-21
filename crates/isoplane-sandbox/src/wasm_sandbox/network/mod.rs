@@ -889,7 +889,7 @@ mod lookup;
 mod operations;
 mod tcp;
 mod transfer;
-pub(super) use operations::SocketOperation;
+pub use operations::SocketOperation;
 
 #[cfg(feature = "test-util")]
 pub(super) mod fixture;

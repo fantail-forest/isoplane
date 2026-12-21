@@ -169,7 +169,7 @@ impl isoplane_sandbox::wasm_sandbox::testing::InitializationBindings for NativeI
     }
     fn native_io(
         &mut self,
-        _request: isoplane_contracts::guest::native_io::Request,
+        _request: isoplane_sandbox::wasm_sandbox::testing::NativeRequest,
     ) -> Result<
         isoplane_contracts::guest::native_io::Response,
         isoplane_contracts::guest::native_io::Error,

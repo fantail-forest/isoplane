@@ -15,9 +15,9 @@ pub use super::{
         state::{CapturedState, GlobalValue, SnapshotError},
         BackingFault, MemoryLayer, ReloadedTemplateDiffers, TemplateImage, IMAGE_PAGE_BYTES,
     },
-    network::{ConnectAttempt, TcpConnector},
-    platform::{ApplicationPolicy, ServingPlatform},
-    resources::{GuestResourceTable, ResourceCount, ResourceLimits},
+    network::{ConnectAttempt, SocketOperation, TcpConnector},
+    platform::{ApplicationPolicy, NativeRequest, ServingPlatform},
+    resources::{GuestResourceTable, HandleRequest, ResourceCount, ResourceLimits},
     store::{
         reservation::ReservedMapping, ActivationImage, InstanceSource, PrivateStore, StoreBackend,
     },
