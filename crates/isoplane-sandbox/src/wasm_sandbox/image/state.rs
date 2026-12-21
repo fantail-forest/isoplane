@@ -15,7 +15,7 @@ pub enum SnapshotError {
     },
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapturedState {
     /// Exported mutable globals, in module index order.
     pub globals: Vec<GlobalValue>,
@@ -24,7 +24,7 @@ pub struct CapturedState {
     pub memory_pages: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GlobalValue {
     I32(i32),
     I64(i64),

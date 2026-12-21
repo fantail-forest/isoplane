@@ -71,20 +71,22 @@ impl TemplateImage {
         let target = reader.target();
         let template = guest.template().clone();
         let layer = |kind| template.encode_layer(target, guest, state.identity, resources, kind);
-        let prepared = match &state.source {
+        let (prepared, captured) = match &state.source {
             CaptureBasis::Runtime => layer(LayerKind::RuntimeBaseline),
             CaptureBasis::Over(_) => layer(LayerKind::Over),
             #[cfg(feature = "rust-guests")]
-            CaptureBasis::Whole if !template.has_initialize() => {
-                template.encode_unchanged(target, state.identity)
-            }
+            CaptureBasis::Whole if !template.has_initialize() => template
+                .encode_unchanged(target, state.identity)
+                .and_then(|product| {
+                    let captured = guest
+                        .capture_mutable_state()
+                        .map_err(super::format::PreparedError::Engine)?;
+                    Ok((product, captured))
+                }),
             #[cfg(feature = "rust-guests")]
             CaptureBasis::Whole => layer(LayerKind::Application),
         }
         .map_err(|e| CaptureError::mapping(e.into()))?;
-        let captured = guest
-            .capture_mutable_state()
-            .map_err(CaptureError::mapping)?;
         let base = match &state.source {
             CaptureBasis::Over(base) => Some(base),
             _ => None,
@@ -104,9 +106,8 @@ impl TemplateImage {
         let loaded = probe
             .capture_mutable_state()
             .map_err(CaptureError::mapping)?;
-        if postcard::to_allocvec(&captured).map_err(CaptureError::Encoding)?
-            != postcard::to_allocvec(&loaded).map_err(CaptureError::Encoding)?
-        {
+        // Numeric globals retain their exact bit patterns, including NaNs.
+        if captured != loaded {
             return Err(CaptureError::RestoreMismatch("mutable state"));
         }
         Ok(VerifiedCapture {

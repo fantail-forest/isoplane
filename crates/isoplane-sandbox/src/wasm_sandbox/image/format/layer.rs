@@ -2,7 +2,7 @@ use super::{
     files, state::State, Manifest, PreparedError, PreparedIdentity, PreparedPayload,
     PreparedTemplate, PreparedTemplateData, ReadAhead, Result, FORMAT, MAGIC,
 };
-use crate::wasm_sandbox::{store::MappedMemory, TemplateImage};
+use crate::wasm_sandbox::{store::MappedMemory, CapturedState, TemplateImage};
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{PrivateStore, WasmSandbox};
 
@@ -31,13 +31,15 @@ impl WasmSandbox {
         identity: PreparedIdentity,
         resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
-        template.encode_layer(
-            self.image_target(),
-            instance.completed_mapping()?,
-            identity,
-            resources,
-            LayerKind::Application,
-        )
+        template
+            .encode_layer(
+                self.image_target(),
+                instance.completed_mapping()?,
+                identity,
+                resources,
+                LayerKind::Application,
+            )
+            .map(|(product, _)| product)
     }
 
     /// Capture a completed runtime-only initializer as a base: a template
@@ -50,13 +52,15 @@ impl WasmSandbox {
         identity: PreparedIdentity,
         resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
-        template.encode_layer(
-            self.image_target(),
-            instance.completed_mapping()?,
-            identity,
-            resources,
-            LayerKind::RuntimeBaseline,
-        )
+        template
+            .encode_layer(
+                self.image_target(),
+                instance.completed_mapping()?,
+                identity,
+                resources,
+                LayerKind::RuntimeBaseline,
+            )
+            .map(|(product, _)| product)
     }
 
     /// Capture an application's completed initializer, run on an activation
@@ -77,6 +81,7 @@ impl WasmSandbox {
             resources,
             LayerKind::Over,
         )
+        .map(|(product, _)| product)
     }
 }
 
@@ -88,7 +93,7 @@ impl TemplateImage {
         identity: PreparedIdentity,
         resources: isoplane_contracts::guest::native_io::PreparedResources,
         capture: LayerKind,
-    ) -> Result<PreparedTemplate> {
+    ) -> Result<(PreparedTemplate, CapturedState)> {
         if !instance.template().same_backing(self) {
             return Err(PreparedError::Invalid(
                 "layer requires its own successfully completed initializer",
@@ -126,7 +131,7 @@ impl TemplateImage {
         state.memory_pages = captured.memory_pages;
         state.prepared_resources = resources;
         state.has_initialize = capture == LayerKind::RuntimeBaseline;
-        for (global, captured_value) in state.mut_globals.iter_mut().zip(captured.globals) {
+        for (global, &captured_value) in state.mut_globals.iter_mut().zip(&captured.globals) {
             global.value = captured_value;
         }
         let image = match capture {
@@ -176,7 +181,7 @@ impl TemplateImage {
         for bytes in &payloads {
             hash.update(blake3::hash(bytes).as_bytes());
         }
-        Ok(PreparedTemplate {
+        let prepared = PreparedTemplate {
             data: PreparedTemplateData {
                 manifest: Manifest {
                     magic: MAGIC,
@@ -190,7 +195,8 @@ impl TemplateImage {
                 },
                 payloads,
             },
-        })
+        };
+        Ok((prepared, captured))
     }
 }
 
