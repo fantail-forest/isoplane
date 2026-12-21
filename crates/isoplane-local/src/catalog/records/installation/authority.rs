@@ -82,7 +82,7 @@ pub(crate) struct Transaction<'a> {
 impl Transaction<'_> {
     /// Use the installation that holds the transaction. A caller
     /// cannot acquire a pin from another installation through it.
-    pub(crate) fn records(&self) -> Result<&DeploymentRecords, RecordError> {
+    pub(super) fn records(&self) -> Result<&DeploymentRecords, RecordError> {
         self.verify(self.records)?;
         Ok(self.records)
     }

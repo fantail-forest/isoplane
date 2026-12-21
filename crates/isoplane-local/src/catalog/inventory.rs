@@ -1,12 +1,15 @@
 //! Startup receives the complete set or an error. Pins already acquired
 //! are dropped under the same read transaction on any failure.
-use super::{DeploymentRecords, RecordError};
+#[cfg(test)]
+use super::DeploymentRecords;
+use super::{records::installation::SelectionReader, RecordError};
 use crate::{
-    artifacts::{LocalArtifactStore, RegistrationIndex, RegistrationPin},
+    artifacts::{RegistrationPin, RegistrationPins},
     protected::PrivateFileError,
 };
-use isoplane_contracts::lifecycle::RegistrationSource;
-use isoplane_providers::application_metadata_source::{LookupError, SelectedRevision};
+use isoplane_providers::application_metadata_source::{
+    LookupError, RecordError as MetadataError, SelectedRevision,
+};
 use std::sync::Arc;
 
 /// A failed inventory read carries its own installation diagnostic.
@@ -26,17 +29,12 @@ impl SelectionError {
     pub fn reason(&self) -> LookupError {
         match self {
             Self::Lookup(reason) => *reason,
-            Self::Storage(error) => match error {
-                RecordError::Missing(_) | RecordError::Protection(PrivateFileError::Missing(_)) => {
-                    LookupError::Unknown
-                }
-                RecordError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
-                    LookupError::Unknown
-                }
-                RecordError::Identity(_)
-                | RecordError::Protection(
-                    PrivateFileError::Protection(_) | PrivateFileError::Unsupported,
-                ) => LookupError::Denied,
+            Self::Storage(RecordError::Protection(PrivateFileError::Unsupported)) => {
+                LookupError::Denied
+            }
+            Self::Storage(error) => match error.read_failure() {
+                MetadataError::Missing => LookupError::Unknown,
+                MetadataError::Denied => LookupError::Denied,
                 _ => LookupError::Unavailable,
             },
         }
@@ -44,22 +42,19 @@ impl SelectionError {
 }
 
 pub(super) struct SelectionInventory {
-    records: DeploymentRecords,
-    owner: String,
+    source: SelectionReader,
     configured: Vec<String>,
-    registrations: Arc<RegistrationIndex>,
+    registrations: Arc<RegistrationPins>,
 }
 
 impl SelectionInventory {
     pub(super) fn new(
-        records: &DeploymentRecords,
-        owner: &str,
+        source: SelectionReader,
         configured: &[&str],
-        registrations: Arc<RegistrationIndex>,
+        registrations: Arc<RegistrationPins>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            records: records.clone(),
-            owner: owner.into(),
+            source,
             registrations,
             configured: configured.iter().map(|s| s.to_string()).collect(),
         })
@@ -76,26 +71,19 @@ impl SelectionInventory {
     }
 
     fn load(&self) -> Result<Vec<SelectedRevision<Arc<RegistrationPin>>>, RecordError> {
-        let read = self.records.read_selections(&self.owner)?;
+        let read = self.source.read()?;
         self.configured
             .iter()
             .map(|app| {
                 let (receipt, template, proof) = read.selected(app)?;
-                let pin = LocalArtifactStore::pin(
-                    read.transaction(),
-                    receipt,
-                    RegistrationSource::Selected(proof.clone()),
-                )?;
+                let pin = self.registrations.selected(&read, receipt, proof.clone())?;
                 Ok(SelectedRevision {
                     revision: template.revision.clone(),
                     policy: pin.receipt().manifest.clone(),
                     runtime: template.runtime.clone(),
                     template,
                     proof,
-                    backing: self
-                        .registrations
-                        .offer(pin)
-                        .map_err(|_| RecordError::Identity(app.clone()))?,
+                    backing: pin,
                 })
             })
             .collect()
@@ -109,6 +97,6 @@ impl DeploymentRecords {
         owner: &str,
         apps: &[&str],
     ) -> Result<Vec<SelectedRevision<Arc<RegistrationPin>>>, RecordError> {
-        SelectionInventory::new(self, owner, apps, Default::default()).load()
+        SelectionInventory::new(self.selections(owner), apps, RegistrationPins::new(self)).load()
     }
 }

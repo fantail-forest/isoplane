@@ -33,12 +33,12 @@ mod loader;
 mod store;
 #[cfg(unix)]
 pub use pins::RegistrationPin;
+#[cfg(unix)]
+pub(crate) use pins::RegistrationPins;
 #[cfg(all(unix, any(test, feature = "test-util")))]
 pub(crate) use store::CollectionReport;
 #[cfg(unix)]
 pub(crate) use store::LocalArtifactStore;
-#[cfg(unix)]
-pub(crate) use store::RegistrationIndex;
 #[cfg(unix)]
 pub use store::{ArtifactRetirements, InstalledArtifacts};
 

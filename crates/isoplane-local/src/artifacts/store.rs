@@ -72,11 +72,10 @@ mod retirement;
 #[cfg(unix)]
 use super::{
     loader::{ExecutableLoader, InstalledLoader},
-    ArtifactLocator, RegistrationPin,
+    ArtifactLocator, RegistrationPin, RegistrationPins,
 };
 #[cfg(unix)]
 use crate::{
-    artifacts::DeploymentPin,
     catalog::{DeploymentLock, DeploymentRecords, DurableReferences, RecordError},
     protected::{Directory, FileId},
 };
@@ -101,42 +100,7 @@ pub(crate) struct Serving {
     #[cfg(unix)]
     loader: Arc<InstalledLoader>,
     #[cfg(unix)]
-    registrations: Arc<RegistrationIndex>,
-}
-
-/// Both inventory readers offer pins here. Only the installation reader can
-/// turn those pins into executable leases. The index never owns a lease.
-#[cfg(unix)]
-#[derive(Default)]
-pub(crate) struct RegistrationIndex {
-    entries: parking_lot::Mutex<HashMap<Revision, Weak<RegistrationPin>>>,
-}
-
-#[cfg(unix)]
-impl RegistrationIndex {
-    /// A catalog pin proves that the receipt and file lease came from one
-    /// selection read. Hold an existing mapping only for the identical input.
-    pub(crate) fn offer(&self, pin: DeploymentPin) -> Result<Arc<RegistrationPin>, ArtifactError> {
-        let revision = pin.receipt().revision();
-        let mut index = self.entries.lock();
-        if let Some(existing) = index.get(&revision).and_then(Weak::upgrade) {
-            drop(index);
-            if !existing.matches(&pin) {
-                return Err(ArtifactError::Conflict);
-            }
-            return Ok(existing);
-        }
-        if index.len() == index.capacity() {
-            index.retain(|_, entry| entry.strong_count() != 0);
-        }
-        let request = pin.registration();
-        index.insert(revision, Arc::downgrade(&request));
-        Ok(request)
-    }
-
-    fn find(&self, revision: &Revision) -> Option<Arc<RegistrationPin>> {
-        self.entries.lock().get(revision).and_then(Weak::upgrade)
-    }
+    registrations: Arc<RegistrationPins>,
 }
 
 /// Single-use serving constructor for the installation that issued the
@@ -146,22 +110,20 @@ pub struct InstalledArtifacts {
     records: DeploymentRecords,
     owner: String,
     retirements: ArtifactRetirements,
-    registrations: Arc<RegistrationIndex>,
+    registrations: Arc<RegistrationPins>,
 }
 
 #[cfg(unix)]
 impl InstalledArtifacts {
-    pub(crate) fn bound(
-        records: DeploymentRecords,
-        owner: &str,
-        registrations: Arc<RegistrationIndex>,
-    ) -> Self {
-        Self {
+    pub(crate) fn bound(records: DeploymentRecords, owner: &str) -> (Self, Arc<RegistrationPins>) {
+        let registrations = RegistrationPins::new(&records);
+        let reader = Self {
             records,
             owner: owner.to_owned(),
             retirements: ArtifactRetirements::default(),
-            registrations,
-        }
+            registrations: registrations.clone(),
+        };
+        (reader, registrations)
     }
 
     /// Join cleanup for this installation after releasing serving registrations.

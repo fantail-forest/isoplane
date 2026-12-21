@@ -14,7 +14,7 @@ use crate::artifacts::{DeploymentPin, PendingClaim, RegistrationPin};
 use crate::protected::{Directory, Lock, LockMode};
 mod authority;
 mod references;
-pub(crate) use authority::Transaction;
+use authority::Transaction;
 pub use authority::{DaemonLease, OperatorDirectory};
 pub(crate) use references::DurableReferences;
 #[cfg(test)]
@@ -72,6 +72,29 @@ pub enum RecordError {
         /// The filesystem flush failure.
         source: std::io::Error,
     },
+}
+
+impl RecordError {
+    /// Translate a read failure once, keeping the local diagnostic available
+    /// for startup. Operators may correct a bad record and retry the read.
+    pub(crate) fn read_failure(&self) -> MetadataError {
+        use protected::PrivateFileError;
+        match self {
+            Self::Missing(_) | Self::Protection(PrivateFileError::Missing(_)) => {
+                MetadataError::Missing
+            }
+            Self::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
+                MetadataError::Missing
+            }
+            Self::Identity(_) | Self::Protection(PrivateFileError::Protection(_)) => {
+                MetadataError::Denied
+            }
+            Self::Record { .. }
+            | Self::TooLarge(_)
+            | Self::Protection(PrivateFileError::Changed(_)) => MetadataError::Corrupt,
+            _ => MetadataError::Unavailable,
+        }
+    }
 }
 
 pub(crate) fn io(operation: &'static str, path: &Path, source: std::io::Error) -> RecordError {
@@ -260,17 +283,11 @@ impl DeploymentRecords {
         Ok(())
     }
 
-    pub(in crate::catalog) fn read_selections<'a>(
-        &'a self,
-        owner: &'a str,
-    ) -> Result<SelectionRead<'a>, RecordError> {
-        if owner.trim().is_empty() {
-            return Err(RecordError::Identity(owner.to_owned()));
+    pub(in crate::catalog) fn selections(&self, owner: &str) -> SelectionReader {
+        SelectionReader {
+            records: self.clone(),
+            owner: owner.into(),
         }
-        Ok(SelectionRead {
-            owner,
-            transaction: self.transaction()?,
-        })
     }
 
     pub(crate) fn same_installation(&self, records: &Self) -> bool {
@@ -470,16 +487,37 @@ impl DeploymentRecords {
     }
 }
 
+/// A configured inventory can read selections for one owner. It never
+/// receives a writable records handle or the authority to issue new proofs.
+pub(in crate::catalog) struct SelectionReader {
+    records: DeploymentRecords,
+    owner: String,
+}
+
+impl SelectionReader {
+    pub(in crate::catalog) fn read(&self) -> Result<SelectionRead<'_>, RecordError> {
+        if self.owner.trim().is_empty() {
+            return Err(RecordError::Identity(self.owner.clone()));
+        }
+        Ok(SelectionRead {
+            owner: &self.owner,
+            transaction: self.records.transaction()?,
+        })
+    }
+}
+
 /// Startup owns this read transaction only while it is acquiring every
 /// configured pin. A candidate read can never issue a selection proof.
-pub(in crate::catalog) struct SelectionRead<'a> {
+pub(crate) struct SelectionRead<'a> {
     owner: &'a str,
     transaction: Transaction<'a>,
 }
 
 impl SelectionRead<'_> {
-    pub(in crate::catalog) fn transaction(&self) -> &Transaction<'_> {
-        &self.transaction
+    /// Let the artifact store check its issuer and the outstanding read
+    /// without releasing the transaction or lending the installation.
+    pub(crate) fn verify(&self, records: &DeploymentRecords) -> Result<(), RecordError> {
+        self.transaction.verify(records)
     }
 
     /// Prove the selection read from this owner's record. The inventory

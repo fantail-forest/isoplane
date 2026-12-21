@@ -105,7 +105,7 @@ mod records;
 pub(crate) type DeploymentRecords = records::DeploymentRecords<records::installation::Installation>;
 #[cfg(unix)]
 pub(crate) use records::installation::{
-    io as record_io, DeploymentLock, DurableReferences, StagedRecord, Transaction,
+    io as record_io, DeploymentLock, DurableReferences, SelectionRead, StagedRecord,
 };
 #[cfg(unix)]
 pub use records::installation::{DaemonLease, OperatorDirectory, RecordError, MAX_SELECTION_BYTES};

@@ -1,5 +1,5 @@
 use super::*;
-use crate::artifacts::{new_publication, ArtifactLease};
+use crate::artifacts::{new_publication, ArtifactLease, RegistrationPins};
 use crate::artifacts::{ArtifactLocator, ArtifactRetirements};
 
 fn store() -> (tempfile::TempDir, DeploymentRecords) {
@@ -89,7 +89,7 @@ async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_h
             &records,
             "owner",
             names,
-            Default::default(),
+            RegistrationPins::new(&records),
         )
     };
     assert!(startup(&[]).selected().await.unwrap().is_empty());
@@ -130,7 +130,7 @@ async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_h
         &records,
         "other",
         &["alpha"],
-        Default::default(),
+        RegistrationPins::new(&records),
     );
     assert!(matches!(foreign.selected().await, Err(error) if error.reason()==LookupError::Denied));
 }
@@ -256,9 +256,9 @@ fn pending_selection_owns_the_checked_bytes_until_a_single_commit() {
     let (_root, records) = store();
     let (one, lease, _) = publication(&records, "app", "one");
     drop(lease);
-    let pin = LocalArtifactStore::candidate(&records, one.clone())
-        .unwrap()
-        .registration();
+    let pin = RegistrationPins::new(&records)
+        .candidate(one.clone())
+        .unwrap();
     let mut intent = PublicationIntent {
         owner: "owner".into(),
         hosts: vec!["app.local".into()].into(),
@@ -495,7 +495,9 @@ fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
         .select_receipt("owner", &receipt, &producer)
         .unwrap();
     drop(producer);
-    let candidate = LocalArtifactStore::candidate(&records, receipt.clone()).unwrap();
+    let candidate = RegistrationPins::new(&records)
+        .candidate(receipt.clone())
+        .unwrap();
     assert!(matches!(candidate.source(), RegistrationSource::Candidate));
     drop(candidate);
     let selected = records.load("owner", &["app"]).unwrap();
@@ -692,9 +694,9 @@ fn a_changed_lease_blocks_a_pending_commit() {
     let (root, records) = store();
     let (receipt, producer, path) = publication(&records, "app", "first");
     drop(producer);
-    let pin = LocalArtifactStore::candidate(&records, receipt.clone())
-        .unwrap()
-        .registration();
+    let pin = RegistrationPins::new(&records)
+        .candidate(receipt.clone())
+        .unwrap();
     let intent = PublicationIntent {
         owner: "owner".into(),
         hosts: vec!["app.local".into()].into(),
@@ -732,9 +734,8 @@ fn a_later_claim_of_the_same_artifact_does_not_revive_an_abandoned_decision() {
     let (_root, records) = store();
     let (receipt, producer, _) = publication(&records, "app", "first");
     drop(producer);
-    let initial = LocalArtifactStore::candidate(&records, receipt.clone())
-        .unwrap()
-        .registration();
+    let pins = RegistrationPins::new(&records);
+    let initial = pins.candidate(receipt.clone()).unwrap();
     let intent = PublicationIntent {
         owner: "owner".into(),
         hosts: vec!["app.local".into()].into(),
@@ -742,9 +743,7 @@ fn a_later_claim_of_the_same_artifact_does_not_revive_an_abandoned_decision() {
     };
     let abandoned = records.prepare_selection(&intent, &initial).unwrap();
     drop(initial);
-    let later = LocalArtifactStore::candidate(&records, intent.receipt.clone())
-        .unwrap()
-        .registration();
+    let later = pins.candidate(intent.receipt.clone()).unwrap();
     assert!(abandoned.commit().is_err());
     assert!(!records.path("app").exists());
     records

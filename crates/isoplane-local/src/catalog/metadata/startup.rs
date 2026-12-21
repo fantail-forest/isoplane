@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(feature = "test-util")]
 use crate::artifacts::DeploymentPin;
-use crate::artifacts::{InstalledArtifacts, RegistrationIndex, RegistrationPin};
+use crate::artifacts::{InstalledArtifacts, RegistrationPin, RegistrationPins};
 use crate::catalog::inventory::{SelectionError, SelectionInventory};
 use crate::catalog::{DeploymentRecords, RecordError as StorageError, RoutePublication};
 use isoplane_providers::application_metadata_source::{SelectedRevision, SelectionLookup};
@@ -28,7 +28,7 @@ pub fn serving(
     configured: &[&str],
 ) -> Result<ServingCatalog, StorageError> {
     let records = DeploymentRecords::open(root)?;
-    let registrations = Arc::new(RegistrationIndex::default());
+    let (artifacts, registrations) = InstalledArtifacts::bound(records.clone(), owner);
     Ok(ServingCatalog {
         routes: RoutePublication::installed(records.clone(), owner, limit),
         startup: LocalApplicationCatalog::startup(
@@ -37,11 +37,8 @@ pub fn serving(
             configured,
             registrations.clone(),
         ),
-        candidates: CandidateInventory {
-            records: records.clone(),
-            registrations: registrations.clone(),
-        },
-        artifacts: InstalledArtifacts::bound(records, owner, registrations),
+        candidates: CandidateInventory(registrations),
+        artifacts,
     })
 }
 
@@ -50,11 +47,10 @@ impl LocalApplicationCatalog<Arc<SelectionInventory>> {
         records: &DeploymentRecords,
         owner: &str,
         configured: &[&str],
-        registrations: Arc<RegistrationIndex>,
+        registrations: Arc<RegistrationPins>,
     ) -> SelectionLookup<Arc<RegistrationPin>, SelectionError> {
         SelectionLookup::bind(Self(SelectionInventory::new(
-            records,
-            owner,
+            records.selections(owner),
             configured,
             registrations,
         )))
@@ -74,10 +70,7 @@ impl ApplicationMetadataSource<Arc<RegistrationPin>, SelectionError>
 
 /// A live command can bind the receipt presented by the operator. It
 /// cannot enumerate deployments or replace an active registration.
-pub struct CandidateInventory {
-    records: DeploymentRecords,
-    registrations: Arc<RegistrationIndex>,
-}
+pub struct CandidateInventory(Arc<RegistrationPins>);
 
 impl CandidateInventory {
     /// Read the candidate and enter its lease in the registration index. Hold the returned
@@ -86,41 +79,16 @@ impl CandidateInventory {
         &self,
         receipt: crate::artifacts::DeploymentReceipt,
     ) -> Result<Arc<RegistrationPin>, RecordError> {
-        let records = self.records.clone();
-        let pin = tokio::task::spawn_blocking(move || {
-            crate::artifacts::LocalArtifactStore::candidate(&records, receipt)
-        })
-        .await
-        .map_err(|_| RecordError::Unavailable)?
-        .map_err(|error| {
-            use crate::protected::PrivateFileError;
-            match error {
-                StorageError::Missing(_)
-                | StorageError::Protection(PrivateFileError::Missing(_)) => RecordError::Missing,
-                StorageError::Io { source, .. }
-                    if source.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    RecordError::Missing
-                }
-                StorageError::Identity(_)
-                | StorageError::Protection(PrivateFileError::Protection(_)) => RecordError::Denied,
-                StorageError::Record { .. }
-                | StorageError::TooLarge(_)
-                | StorageError::Protection(PrivateFileError::Changed(_)) => RecordError::Corrupt,
-                _ => RecordError::Unavailable,
-            }
-        })?;
-        self.registrations
-            .offer(pin)
-            .map_err(|_| RecordError::Stale)
+        let pins = self.0.clone();
+        tokio::task::spawn_blocking(move || pins.candidate(receipt))
+            .await
+            .map_err(|_| RecordError::Unavailable)?
     }
 
     /// A fixture already holds the publication lease. It must still use
     /// the engine's ordinary serving reader and registration path.
     #[cfg(feature = "test-util")]
     pub fn published(&self, pin: DeploymentPin) -> Result<Arc<RegistrationPin>, RecordError> {
-        self.registrations
-            .offer(pin)
-            .map_err(|_| RecordError::Stale)
+        self.0.published(pin)
     }
 }

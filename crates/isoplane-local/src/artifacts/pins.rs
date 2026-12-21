@@ -1,13 +1,18 @@
 //! Each pin carries a specific receipt and its file lease. Only readers
 //! can trigger collection, and only on release of their final backing.
 use super::store::{ArtifactRetirements, ImageLease, LastReader};
-use super::{ArtifactLease, DeploymentReceipt, LocalArtifactStore, PendingClaim};
+use super::{ArtifactLease, DeploymentReceipt, PendingClaim};
 use crate::{
-    catalog::{DeploymentLock, DeploymentRecords, RecordError, Transaction},
+    catalog::{DeploymentLock, DeploymentRecords, RecordError, SelectionRead},
     protected::{Directory, PrivateFileError},
 };
-use isoplane_contracts::lifecycle::RegistrationSource;
+use isoplane_contracts::{
+    identity::Revision,
+    lifecycle::{RegistrationSource, SelectionProof},
+};
+use isoplane_providers::application_metadata_source::RecordError as MetadataError;
 use isoplane_providers::artifact_manager::ArtifactError;
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 /// The selected artifact and the lease keeping its recovery pathname available.
 pub struct DeploymentPin {
@@ -98,7 +103,7 @@ impl DeploymentPin {
 
     /// Move this read into the serving registry. A pending read owns only
     /// the file lease. Collection starts on final release of a verified image.
-    pub(crate) fn registration(self) -> Arc<RegistrationPin> {
+    pub(super) fn registration(self) -> Arc<RegistrationPin> {
         Arc::new(RegistrationPin {
             pin: self,
             retired: Default::default(),
@@ -116,6 +121,11 @@ pub struct RegistrationPin {
 }
 
 impl RegistrationPin {
+    #[cfg(test)]
+    pub(crate) fn source(&self) -> RegistrationSource {
+        self.pin.source()
+    }
+
     /// Transfer only the right to verify the live claim. Reopening the
     /// artifact later cannot authorize a decision for this registration.
     pub(crate) fn selection(
@@ -138,7 +148,7 @@ impl RegistrationPin {
         self.pin.receipt()
     }
 
-    pub(super) fn matches(&self, pin: &DeploymentPin) -> bool {
+    fn matches(&self, pin: &DeploymentPin) -> bool {
         self.receipt() == pin.receipt()
             && self.pin.lease.id() == pin.lease.id()
             && self.pin.lease.directory() == pin.lease.directory()
@@ -180,26 +190,63 @@ impl RegistrationPin {
     }
 }
 
-impl LocalArtifactStore {
-    /// Candidate registration has no selection proof. Serialize the
-    /// binding with retirement before offering it to the serving registry.
-    pub(crate) fn candidate(
-        records: &DeploymentRecords,
-        receipt: DeploymentReceipt,
-    ) -> Result<DeploymentPin, RecordError> {
-        Self::pin(
-            &records.transaction()?,
-            receipt,
-            RegistrationSource::Candidate,
-        )
+/// Read-only access to backing for one installation. Only the corresponding
+/// serving reader may turn a registered pin into an executable lease.
+pub(crate) struct RegistrationPins {
+    records: DeploymentRecords,
+    entries: parking_lot::Mutex<HashMap<Revision, Weak<RegistrationPin>>>,
+}
+
+impl RegistrationPins {
+    pub(crate) fn new(records: &DeploymentRecords) -> Arc<Self> {
+        Arc::new(Self {
+            records: records.clone(),
+            entries: Default::default(),
+        })
     }
 
-    pub(crate) fn pin(
-        transaction: &Transaction<'_>,
+    /// Pin while startup still holds the configured owner's entire read.
+    pub(crate) fn selected(
+        &self,
+        read: &SelectionRead<'_>,
+        receipt: DeploymentReceipt,
+        proof: SelectionProof,
+    ) -> Result<Arc<RegistrationPin>, RecordError> {
+        read.verify(&self.records)?;
+        let pin = self.open(receipt, RegistrationSource::Selected(proof))?;
+        self.offer(pin)
+    }
+
+    /// Live commands pin one receipt and cannot issue selection proofs.
+    pub(crate) fn candidate(
+        &self,
+        receipt: DeploymentReceipt,
+    ) -> Result<Arc<RegistrationPin>, MetadataError> {
+        let pin = {
+            let _read = self
+                .records
+                .transaction()
+                .map_err(|error| error.read_failure())?;
+            self.open(receipt, RegistrationSource::Candidate)
+                .map_err(|error| error.read_failure())?
+        };
+        self.offer(pin).map_err(|_| MetadataError::Stale)
+    }
+
+    #[cfg(feature = "test-util")]
+    pub(crate) fn published(
+        &self,
+        pin: DeploymentPin,
+    ) -> Result<Arc<RegistrationPin>, MetadataError> {
+        self.offer(pin).map_err(|_| MetadataError::Stale)
+    }
+
+    fn open(
+        &self,
         receipt: DeploymentReceipt,
         source: RegistrationSource,
     ) -> Result<DeploymentPin, RecordError> {
-        let records = transaction.records()?;
+        let records = &self.records;
         let directory = records
             .artifacts()
             .child(receipt.artifact_key.as_str(), false)?;
@@ -211,5 +258,29 @@ impl LocalArtifactStore {
             lease: Arc::new(lease),
             authority: PinAuthority::Reader(records.clone()),
         })
+    }
+
+    /// A catalog pin proves that the receipt and file lease came from one
+    /// selection read. Hold an existing mapping only for the identical input.
+    fn offer(&self, pin: DeploymentPin) -> Result<Arc<RegistrationPin>, RecordError> {
+        let revision = pin.receipt().revision();
+        let mut index = self.entries.lock();
+        if let Some(existing) = index.get(&revision).and_then(Weak::upgrade) {
+            drop(index);
+            if !existing.matches(&pin) {
+                return Err(RecordError::Identity(revision.app));
+            }
+            return Ok(existing);
+        }
+        if index.len() == index.capacity() {
+            index.retain(|_, entry| entry.strong_count() != 0);
+        }
+        let request = pin.registration();
+        index.insert(revision, Arc::downgrade(&request));
+        Ok(request)
+    }
+
+    pub(super) fn find(&self, revision: &Revision) -> Option<Arc<RegistrationPin>> {
+        self.entries.lock().get(revision).and_then(Weak::upgrade)
     }
 }
