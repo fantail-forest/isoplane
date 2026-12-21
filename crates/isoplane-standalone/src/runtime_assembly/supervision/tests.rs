@@ -60,14 +60,12 @@ async fn ready_handoff_releases_only_the_producer_and_signal_failure_still_joins
     let runtime = &bound.runtime;
     assert!(matches!(records.daemon(), Err(RecordError::Busy(_))));
     assert!(matches!(records.deployment(), Err(RecordError::Busy(_))));
-    let (restored, operator) = RuntimeAssembly::reconcile(&mut bound.startup)
-        .await
-        .unwrap();
+    let (restored, operator) = bound.startup.reconcile().await.unwrap();
     assert_eq!(restored.restored, 0);
     assert!(matches!(records.deployment(), Err(RecordError::Busy(_))));
     let public = listener().await;
     let address = public.local_addr().unwrap();
-    let listeners = runtime.listen(public, listener().await, operator, &mut bound.startup);
+    let listeners = runtime.listen(public, listener().await, operator);
     let _producer = records
         .deployment()
         .expect("admission starts after the readiness barrier");
@@ -109,15 +107,8 @@ async fn losing_a_listener_is_fatal_both_on_return_and_on_panic() {
         let (root, _records) = installation();
         let mut bound = open(&root).unwrap();
         let runtime = &bound.runtime;
-        let (_, operator) = RuntimeAssembly::reconcile(&mut bound.startup)
-            .await
-            .unwrap();
-        let mut listeners = runtime.listen(
-            listener().await,
-            listener().await,
-            operator,
-            &mut bound.startup,
-        );
+        let (_, operator) = bound.startup.reconcile().await.unwrap();
+        let mut listeners = runtime.listen(listener().await, listener().await, operator);
         listeners.tasks.spawn(async move {
             assert!(!panic, "injected listener failure");
             Ok("unexpected return")

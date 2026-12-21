@@ -19,14 +19,20 @@ pub(super) struct StartupReconciliation {
     routes: Arc<RoutePublication>,
 }
 
-/// Selected registrations need explicit retirement if a subsequent
-/// registration fails. The startup guard takes over one route at a time.
-#[derive(Default)]
-struct Restored(VecDeque<(PublicationIntent, RevisionRegistration)>);
-impl Drop for Restored {
+/// Before publication this attempt owns every selected registration.
+/// Each restore transfers one to the guard. Failure or cancellation
+/// must retire both groups while the host still holds exclusion.
+struct PendingRestore<'a> {
+    guard: &'a mut StartupGuard,
+    registrations: VecDeque<(PublicationIntent, RevisionRegistration)>,
+}
+
+impl Drop for PendingRestore<'_> {
     fn drop(&mut self) {
-        for (_, registration) in &self.0 {
-            registration.retire()
+        // A successful finish has already consumed the provisional table.
+        self.guard.discard_provisional();
+        for (_, registration) in &self.registrations {
+            registration.retire();
         }
     }
 }
@@ -51,6 +57,10 @@ impl StartupReconciliation {
         self,
         guard: &mut StartupGuard,
     ) -> Result<super::StartupReport, ControlCause> {
+        let mut pending = PendingRestore {
+            guard,
+            registrations: VecDeque::with_capacity(self.applications.len()),
+        };
         let names: Vec<_> = self
             .applications
             .iter()
@@ -60,7 +70,6 @@ impl StartupReconciliation {
         if selected.len() != names.len() {
             return Err(ControlCause::Receipt);
         }
-        let mut restored = Restored::default();
         for (app, selection) in self.applications.iter().zip(selected) {
             if app.manifest != selection.policy {
                 return Err(ControlCause::Drift(app.manifest.name.clone()));
@@ -78,12 +87,12 @@ impl StartupReconciliation {
                 .register(&selection.revision, selection.template, source)
                 .await?;
             drop(selection.backing);
-            restored.0.push_back((intent, registration));
+            pending.registrations.push_back((intent, registration));
         }
-        while let Some((intent, registration)) = restored.0.pop_front() {
-            self.routes.restore(guard, intent, registration)?;
+        while let Some((intent, registration)) = pending.registrations.pop_front() {
+            self.routes.restore(pending.guard, intent, registration)?;
         }
-        self.routes.finish_startup(guard, &names)?;
+        self.routes.finish_startup(pending.guard, &names)?;
         Ok(super::StartupReport {
             restored: names.len(),
         })

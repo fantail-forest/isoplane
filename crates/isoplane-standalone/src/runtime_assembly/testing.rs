@@ -59,13 +59,18 @@ impl StandaloneFixture {
     /// Reconcile the production selection records before accepting connections.
     pub async fn restore_installed(&self) -> anyhow::Result<()> {
         let mut fixture = self.startup.lock().await;
-        let (_, operator) = RuntimeAssembly::reconcile(&mut fixture.startup).await?;
+        let (_, operator) = fixture.startup.reconcile().await?;
         fixture.ready = Some(operator);
         Ok(())
     }
 
     pub(crate) async fn release_startup_for_fixture(&self) {
-        drop(self.startup.lock().await.startup.exclusion.take());
+        let mut fixture = self.startup.lock().await;
+        if let Some(ready) = &mut fixture.ready {
+            drop(ready.exclusion.take());
+        } else {
+            drop(fixture.startup.exclusion.take());
+        }
     }
 
     /// Run all three listeners on the normal supervisor.
@@ -82,13 +87,12 @@ impl StandaloneFixture {
                 LiveControl {
                     socket,
                     channel: channel.fixture(),
+                    exclusion: None,
                 }
             }
-            None => RuntimeAssembly::reconcile(&mut fixture.startup).await?.1,
+            None => fixture.startup.reconcile().await?.1,
         };
-        let listeners = self
-            .runtime
-            .listen(public, diagnostics, operator, &mut fixture.startup);
+        let listeners = self.runtime.listen(public, diagnostics, operator);
         let fixture = self.clone();
         Ok(tokio::spawn(async move {
             let result = fixture

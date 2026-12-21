@@ -218,11 +218,30 @@ struct PendingControl {
 /// This value is moved into the operator acceptor. Assembly keeps the
 /// socket binding and daemon lease until all owners have stopped.
 struct LiveControl {
+    /// Keep the startup lease until all three acceptors are ready.
+    exclusion: Option<StartupGuard>,
     socket: OperatorSocket,
     channel: ControlChannel<Server>,
 }
 
 impl Startup {
+    async fn reconcile(&mut self) -> anyhow::Result<(StartupReport, LiveControl)> {
+        let (socket, commands) = self.attach()?;
+        let guard = self
+            .exclusion
+            .as_mut()
+            .context("missing installation startup guard")?;
+        let (report, channel) = commands.reconcile(guard).await?;
+        Ok((
+            report,
+            LiveControl {
+                socket,
+                channel,
+                exclusion: self.exclusion.take(),
+            },
+        ))
+    }
+
     fn attach(&mut self) -> anyhow::Result<(OperatorSocket, ControlChannel<Restoring>)> {
         let opening = self
             .opening
@@ -282,8 +301,8 @@ impl RuntimeAssembly {
         };
         let result = async {
             let runtime = &bound.runtime;
-            let (report, operator) = Self::reconcile(&mut bound.startup).await?;
-            let listeners = runtime.listen(public, diagnostics, operator, &mut bound.startup);
+            let (report, operator) = bound.startup.reconcile().await?;
+            let listeners = runtime.listen(public, diagnostics, operator);
             tracing::info!(
                 node = %runtime.node, %proxy,
                 apps = report.restored, "local host serving"
@@ -422,19 +441,6 @@ impl RuntimeAssembly {
                 exclusion: Some(exclusion),
             },
         })
-    }
-
-    async fn reconcile(startup: &mut Startup) -> anyhow::Result<(StartupReport, LiveControl)> {
-        let (socket, commands) = startup.attach()?;
-        let guard = startup
-            .exclusion
-            .as_mut()
-            .context("missing installation startup guard")?;
-        let (report, channel) = commands
-            .reconcile(guard)
-            .await
-            .inspect_err(|_| guard.rollback())?;
-        Ok((report, LiveControl { socket, channel }))
     }
 
     fn request_stop(&self) {

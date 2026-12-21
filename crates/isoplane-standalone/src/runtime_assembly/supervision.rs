@@ -1,4 +1,4 @@
-use super::{LiveControl, RuntimeAssembly, Startup};
+use super::{LiveControl, RuntimeAssembly};
 use crate::{diagnostics::DiagnosticsServer, memory_pressure::SamplingStatus};
 use anyhow::Context;
 use std::{future::Future, io, sync::Arc};
@@ -63,7 +63,6 @@ impl RuntimeAssembly {
         public: TcpListener,
         diagnostic: TcpListener,
         operator: LiveControl,
-        startup: &mut Startup,
     ) -> Listeners {
         let ready = CancellationToken::new();
         let diagnostics = Arc::new(DiagnosticsServer::new(
@@ -98,7 +97,11 @@ impl RuntimeAssembly {
         listeners.spawn(ready.clone(), "diagnostic", async move {
             diagnostics.run(stop).await
         });
-        let LiveControl { socket, channel } = operator;
+        let LiveControl {
+            socket,
+            channel,
+            exclusion,
+        } = operator;
         let stop = self.stop.child_token();
         listeners.spawn(ready.clone(), "operator", async move {
             channel.listen(socket, &stop).await
@@ -108,7 +111,7 @@ impl RuntimeAssembly {
         // Every acceptor has its socket, its route snapshot and a stop
         // signal before the installation becomes available to producers.
         ready.cancel();
-        drop(startup.exclusion.take());
+        drop(exclusion);
         listeners
     }
 
