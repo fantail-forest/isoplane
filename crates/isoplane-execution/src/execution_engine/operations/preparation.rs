@@ -1,7 +1,9 @@
 //! Private completion delivery for one initialization attempt. Serving
 //! scheduling, guest handles and network operations never enter this table.
 use super::{Destination, PendingOperations};
-use crate::execution_engine::accounting::reactor::{Attribution, Observer, TaskUsage};
+use crate::execution_engine::accounting::reactor::{
+    Attribution, PollAccount, PollBlocked, TaskUsage,
+};
 use isoplane_sandbox::wasm_sandbox::{
     CaptureError, NetworkLifetime, OperationOwner, PreparationId, PreparationNetwork,
     PreparationOperations,
@@ -30,7 +32,7 @@ impl PreparationReceiver {
     ) -> Result<Self, CaptureError> {
         let wake = Arc::new(Notify::new());
         let polls = Arc::new(PreparationPolls::default());
-        let observer: Arc<dyn Observer> = polls.clone();
+        let observer: Arc<dyn PollAccount> = polls.clone();
         let attribution = Attribution::default();
         attribution.set(observer.clone());
         let usage = TaskUsage::new(
@@ -133,14 +135,18 @@ struct PreparationPolls {
     runnable: Notify,
 }
 
-impl Observer for PreparationPolls {
-    fn wait_for_allowance(
-        self: Arc<Self>,
-    ) -> Option<crate::execution_engine::accounting::reactor::AllowanceWait> {
-        if self.state.lock().parked {
-            return None;
+impl PollAccount for PreparationPolls {
+    fn enter(self: Arc<Self>) -> Result<(), PollBlocked> {
+        let mut state = self.state.lock();
+        if state.closed {
+            return Err(PollBlocked::Closed);
         }
-        Some(Box::pin(async move {
+        if state.parked {
+            state.active += 1;
+            return Ok(());
+        }
+        drop(state);
+        Err(PollBlocked::Wait(Box::pin(async move {
             loop {
                 let notified = self.runnable.notified();
                 {
@@ -151,26 +157,12 @@ impl Observer for PreparationPolls {
                 }
                 notified.await;
             }
-        }))
+        })))
     }
 
-    fn started(&self) -> bool {
+    fn leave(&self, ns: Option<u64>) {
         let mut state = self.state.lock();
-        if state.closed {
-            return false;
-        }
-        state.active += 1;
-        true
-    }
-
-    fn interval(&self, ns: Option<u64>) {
-        if ns.is_none() {
-            self.state.lock().missing = true;
-        }
-    }
-
-    fn finished(&self) {
-        let mut state = self.state.lock();
+        state.missing |= ns.is_none();
         state.active -= 1;
         if state.active == 0 {
             self.idle.notify_waiters();

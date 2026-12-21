@@ -1173,7 +1173,8 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
         .expect("completion owner");
     let meters = executor.meters(&module).expect("tenant meters");
     let attribution = crate::execution_engine::accounting::reactor::Attribution::default();
-    let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> = owner.clone();
+    let observer: Arc<dyn crate::execution_engine::accounting::reactor::PollAccount> =
+        owner.clone();
     attribution.set(observer.clone());
     let task = crate::execution_engine::accounting::reactor::TaskUsage::new(
         meters.clone(),
@@ -1184,7 +1185,8 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
         None,
         Default::default(),
     ));
-    let background: Arc<dyn crate::execution_engine::accounting::reactor::Observer> = pool.clone();
+    let background: Arc<dyn crate::execution_engine::accounting::reactor::PollAccount> =
+        pool.clone();
     let mut child = None;
     let mut future = Box::pin(task.measure(async {
         child = Some(Box::pin(isoplane_sandbox::wasm_sandbox::task::inherit(
@@ -1260,7 +1262,7 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
 
 #[test]
 fn completion_retains_the_probe_through_the_final_reactor_poll() {
-    use super::super::accounting::reactor::Observer;
+    use super::super::accounting::reactor::PollAccount;
     let executor = executor(crate::fakes::execution_config("probe-accounting"));
     let module = app(&executor, "probe-accounting", FakeBehaviour::done());
     let key = RouteKeyId::new(module.clone(), "/".into());
@@ -1274,14 +1276,14 @@ fn completion_retains_the_probe_through_the_final_reactor_poll() {
     }
     let owner = executor.completion_owner(&module, &http(1)).unwrap();
     owner.protect(executor.admission.breaker().check_at(&key, 6000).unwrap());
-    owner.started();
+    assert!(owner.clone().enter().is_ok());
     owner.select(TerminalReason::GuestTrap, 500);
     owner.finish();
     assert!(
         executor.admission.breaker().check_at(&key, 6001).is_err(),
         "pending accounting keeps a probe exclusive"
     );
-    owner.finished();
+    owner.leave(Some(0));
     assert!(
         executor.admission.breaker().check_at(&key, 6002).is_ok(),
         "neutral outcome permits another probe"
@@ -1291,7 +1293,7 @@ fn completion_retains_the_probe_through_the_final_reactor_poll() {
 
 #[test]
 fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
-    use super::super::accounting::reactor::Observer;
+    use super::super::accounting::reactor::PollAccount;
     let executor = executor(ExecutionConfig {
         breaker: RouteBreakerConfig {
             kill_threshold: 1,
@@ -1309,7 +1311,7 @@ fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
             .check_at(&key, wall_millis())
             .unwrap(),
     );
-    owner.started();
+    assert!(owner.clone().enter().is_ok());
     owner.select(TerminalReason::CancellationGraceExpired, 503);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     owner.answer(
@@ -1321,7 +1323,7 @@ fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
         matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
         "the caller cannot retry until the last poll settles"
     );
-    owner.finished();
+    owner.leave(Some(0));
     assert_eq!(rx.try_recv().unwrap().status, 503);
     assert_eq!(
         executor
@@ -1336,16 +1338,15 @@ fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
 
 #[test]
 fn a_late_signal_cannot_reclassify_an_owner_waiting_for_the_last_poll() {
-    use super::super::accounting::reactor::Observer;
+    use super::super::accounting::reactor::PollAccount;
     let engine = executor(crate::fakes::execution_config("settled"));
     let module = app(&engine, "settled", FakeBehaviour::done());
     let owner = engine.completion_owner(&module, &http(7)).unwrap();
-    owner.started();
+    assert!(owner.clone().enter().is_ok());
     owner.select(TerminalReason::RequestFailed, 500);
     owner.finish();
     owner.select(TerminalReason::Stopped, 503);
-    owner.interval(Some(70));
-    owner.finished();
+    owner.leave(Some(70));
     assert_eq!(owner.outcome(), Some(("request_failed", 500)));
     assert_eq!(owner.usage().occupancy_ns, 70);
     engine.shutdown_blocking();

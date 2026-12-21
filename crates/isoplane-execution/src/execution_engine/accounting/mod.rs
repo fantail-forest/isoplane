@@ -138,7 +138,7 @@ impl ExecutionRecord {
         true
     }
 
-    pub(super) fn charge_poll(&mut self, ns: Option<u64>) {
+    fn charge_poll(&mut self, ns: Option<u64>) {
         let Some(ns) = ns else {
             self.usage.incomplete = true;
             return;
@@ -148,7 +148,8 @@ impl ExecutionRecord {
     }
 
     /// The final poll inherits the obligation to publish the terminal record.
-    pub(super) fn end_poll(&mut self) -> bool {
+    pub(super) fn end_poll(&mut self, ns: Option<u64>) -> bool {
+        self.charge_poll(ns);
         self.polls -= 1;
         matches!(self.phase, Phase::Draining(..)) && self.polls == 0
     }

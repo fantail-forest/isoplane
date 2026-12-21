@@ -8,10 +8,8 @@ fn finalization_counts_overlapping_polls_once_and_never_reopens() {
     assert!(record.begin_poll());
     assert!(record.freeze(TerminalReason::Success, 200).is_none());
     assert!(!record.begin_poll());
-    record.charge_poll(Some(15));
-    assert!(!record.end_poll());
-    record.charge_poll(Some(25));
-    assert!(record.end_poll());
+    assert!(!record.end_poll(Some(15)));
+    assert!(record.end_poll(Some(25)));
     let final_record = record.freeze(TerminalReason::Stopped, 503).unwrap();
     assert_eq!(
         (final_record.reason, final_record.status),

@@ -1,10 +1,11 @@
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::time::Instant;
 
+use crate::execution_engine::accounting::reactor::{PollAccount, PollBlocked};
 use crate::execution_engine::instances::{IdleDeadline, IdleWindow};
 use crate::execution_engine::operations::{RetainedOperations, RetainedWork};
 use crate::execution_engine::state::scope::{ReadySignal, RequestBackgroundTurn};
@@ -22,6 +23,7 @@ const REFILL_DIVISOR: u64 = 2;
 
 struct Credit {
     retired: bool,
+    active_polls: usize,
     balance_ns: i64,
     updated: Instant,
     refill_remainder_ns: u64,
@@ -38,6 +40,7 @@ impl Credit {
     fn new(now: Instant) -> Self {
         Self {
             retired: false,
+            active_polls: 0,
             balance_ns: INITIAL_NS,
             updated: now,
             refill_remainder_ns: 0,
@@ -61,6 +64,28 @@ impl Credit {
         self.refilled_ns = self.refilled_ns.saturating_add(accepted_ns as u64);
         self.updated = now;
         self.resume_if_ready(now);
+    }
+
+    fn allowance(&mut self, now: Instant) -> Result<Duration, Instant> {
+        self.refill(now);
+        if self.balance_ns >= INITIAL_NS {
+            Ok(Duration::from_nanos(self.balance_ns as u64))
+        } else {
+            self.throttled_since.get_or_insert(now);
+            let delay_ns = INITIAL_NS.saturating_sub(self.balance_ns) as u64;
+            let delay_ns = delay_ns.saturating_mul(REFILL_DIVISOR);
+            Err(now + Duration::from_nanos(delay_ns))
+        }
+    }
+
+    fn charge(&mut self, now: Instant, occupied: Duration) {
+        self.refill(now);
+        let ns = occupied.as_nanos().min(i64::MAX as u128) as i64;
+        self.balance_ns = self.balance_ns.saturating_sub(ns);
+        if self.balance_ns < INITIAL_NS {
+            self.eligible_since = None;
+        }
+        self.consumed_ns = self.consumed_ns.saturating_add(ns as u64);
     }
 
     fn resume_if_ready(&mut self, now: Instant) {
@@ -101,7 +126,6 @@ pub(in crate::execution_engine) struct BackgroundWork {
     idle: Arc<IdleDeadline>,
     requested: AtomicBool,
     refill_watch: AtomicBool,
-    active_polls: AtomicUsize,
     changed: tokio::sync::Notify,
 }
 
@@ -122,7 +146,6 @@ impl BackgroundWork {
             idle,
             requested: AtomicBool::new(false),
             refill_watch: AtomicBool::new(false),
-            active_polls: AtomicUsize::new(0),
             changed: tokio::sync::Notify::new(),
         }
     }
@@ -138,7 +161,7 @@ impl BackgroundWork {
     }
 
     pub(in crate::execution_engine) fn has_work(&self) -> bool {
-        self.requested.load(Ordering::Acquire) || self.active_polls.load(Ordering::Acquire) > 0
+        self.requested.load(Ordering::Acquire) || self.credit.lock().active_polls > 0
     }
 
     fn next_timer(timers: Option<IdleTimers>, stop_at: Instant) -> Option<Instant> {
@@ -291,17 +314,7 @@ impl BackgroundWork {
     }
 
     fn allowance(&self) -> Result<Duration, Instant> {
-        let now = self.now();
-        let mut credit = self.credit.lock();
-        credit.refill(now);
-        if credit.balance_ns >= INITIAL_NS {
-            Ok(Duration::from_nanos(credit.balance_ns as u64))
-        } else {
-            credit.throttled_since.get_or_insert(now);
-            let delay_ns = INITIAL_NS.saturating_sub(credit.balance_ns) as u64;
-            let delay_ns = delay_ns.saturating_mul(REFILL_DIVISOR);
-            Err(now + Duration::from_nanos(delay_ns))
-        }
+        self.credit.lock().allowance(self.now())
     }
 
     fn queued(&self) {
@@ -324,14 +337,7 @@ impl BackgroundWork {
     }
 
     pub(in crate::execution_engine) fn charge(&self, occupied: Duration) {
-        let mut credit = self.credit.lock();
-        credit.refill(self.now());
-        let ns = occupied.as_nanos().min(i64::MAX as u128) as i64;
-        credit.balance_ns = credit.balance_ns.saturating_sub(ns);
-        if credit.balance_ns < INITIAL_NS {
-            credit.eligible_since = None;
-        }
-        credit.consumed_ns = credit.consumed_ns.saturating_add(ns as u64);
+        self.credit.lock().charge(self.now(), occupied);
     }
 
     /// Authorize only a batch addressed to this live instance.
@@ -421,34 +427,30 @@ impl RequestBackgroundTurn for BackgroundWork {
     }
 }
 
-impl crate::execution_engine::accounting::reactor::Observer for BackgroundWork {
-    fn wait_for_allowance(
-        self: Arc<Self>,
-    ) -> Option<crate::execution_engine::accounting::reactor::AllowanceWait> {
-        self.allowance().err()?;
-        Some(Box::pin(async move { self.wait_for_credit().await }))
-    }
-
-    fn started(&self) -> bool {
-        let credit = self.credit.lock();
+impl PollAccount for BackgroundWork {
+    fn enter(self: Arc<Self>) -> Result<(), PollBlocked> {
+        let mut credit = self.credit.lock();
         if credit.retired {
-            return false;
+            return Err(PollBlocked::Closed);
         }
-        self.active_polls.fetch_add(1, Ordering::AcqRel);
-        true
+        if credit.allowance(self.now()).is_err() {
+            drop(credit);
+            return Err(PollBlocked::Wait(Box::pin(async move {
+                self.wait_for_credit().await
+            })));
+        }
+        credit.active_polls += 1;
+        Ok(())
     }
 
-    fn interval(&self, ns: Option<u64>) {
+    fn leave(&self, ns: Option<u64>) {
+        let mut credit = self.credit.lock();
         if let Some(ns) = ns {
-            self.charge(Duration::from_nanos(ns));
+            credit.charge(self.now(), Duration::from_nanos(ns));
         } else {
-            let mut credit = self.credit.lock();
             credit.unmeasured_intervals = credit.unmeasured_intervals.saturating_add(1);
         }
-    }
-
-    fn finished(&self) {
-        self.active_polls.fetch_sub(1, Ordering::AcqRel);
+        credit.active_polls -= 1;
     }
 }
 
@@ -536,13 +538,13 @@ mod tests {
     }
     #[tokio::test(start_paused = true)]
     async fn background_reactor_polls_wait_for_credit_and_resume_on_a_donation() {
-        use crate::execution_engine::accounting::reactor::{Attribution, Observer, TaskUsage};
+        use crate::execution_engine::accounting::reactor::{Attribution, PollAccount, TaskUsage};
         use std::future::{poll_fn, Future};
         use std::task::{Context, Poll, Waker};
         let pool = Arc::new(BackgroundWork::new(InstanceId(1), None, Default::default()));
         pool.charge(Duration::from_secs(6));
         let attribution = Attribution::default();
-        let observer: Arc<dyn Observer> = pool.clone();
+        let observer: Arc<dyn PollAccount> = pool.clone();
         attribution.set(observer.clone());
         let meters = Arc::new(crate::execution_engine::accounting::ApplicationUsage::new());
         let polls = std::cell::Cell::new(0);
@@ -556,13 +558,17 @@ mod tests {
         assert_eq!(operation.as_mut().poll(&mut context), Poll::Pending);
         assert_eq!(polls.get(), 0, "no host operation runs while in debt");
         pool.credit_unused(Duration::from_secs(6));
-        crate::execution_engine::accounting::clock::with_readings([100, 130], || {
+        crate::execution_engine::accounting::clock::with_readings([130, 100], || {
             assert_eq!(operation.as_mut().poll(&mut context), Poll::Pending);
         });
         assert_eq!(polls.get(), 1);
+        assert_eq!(pool.credit.lock().unmeasured_intervals, 1);
+        assert_eq!(pool.credit.lock().balance_ns, 5_000_000_000);
+        crate::execution_engine::accounting::clock::with_readings([100, 130], || {
+            assert_eq!(operation.as_mut().poll(&mut context), Poll::Pending);
+        });
+        assert_eq!(polls.get(), 2);
         assert_eq!(meters.occupancy_ns(), 30);
-        assert_eq!(pool.credit.lock().balance_ns, 5_000_000_000 - 30);
-        pool.interval(None);
         assert_eq!(pool.credit.lock().unmeasured_intervals, 1);
         assert_eq!(pool.credit.lock().balance_ns, 5_000_000_000 - 30);
     }

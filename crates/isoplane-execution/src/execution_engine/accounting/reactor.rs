@@ -6,46 +6,47 @@ use parking_lot::Mutex;
 
 use crate::execution_engine::accounting::{ApplicationUsage, OccupancyInterval};
 
-pub(in crate::execution_engine) type AllowanceWait = Pin<Box<dyn Future<Output = ()> + Send>>;
+type AllowanceWait = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-pub(in crate::execution_engine) trait Observer: Send + Sync {
-    /// Request polls run immediately; background observers can defer until credit returns.
-    fn wait_for_allowance(self: Arc<Self>) -> Option<AllowanceWait> {
-        None
-    }
-    /// A finalizing owner no longer accepts new measurement joins.
-    fn started(&self) -> bool;
-    fn interval(&self, ns: Option<u64>);
-    fn finished(&self);
+/// Waiting for credit or for an initializer to park is not a reactor poll.
+pub(in crate::execution_engine) enum PollBlocked {
+    Wait(AllowanceWait),
+    Closed,
+}
+
+pub(in crate::execution_engine) trait PollAccount: Send + Sync {
+    /// Check permission and join the measurement in a single decision.
+    fn enter(self: Arc<Self>) -> Result<(), PollBlocked>;
+    /// Charge the interval to the owner pinned at entry and release its hold.
+    fn leave(&self, ns: Option<u64>);
 }
 
 /// Operations and their children follow this scope; an active poll retains its owner.
 #[derive(Clone, Default)]
-pub(in crate::execution_engine) struct Attribution(Arc<Mutex<Option<Weak<dyn Observer>>>>);
-
-enum PollOwner {
-    /// A scope without a per-invocation record still feeds aggregate meters.
-    Aggregate,
-    Joined(Arc<dyn Observer>),
-    Closed,
-}
+pub(in crate::execution_engine) struct Attribution(Arc<Mutex<Option<Weak<dyn PollAccount>>>>);
 
 impl Attribution {
-    pub(in crate::execution_engine) fn set(&self, observer: Arc<dyn Observer>) {
+    pub(in crate::execution_engine) fn set(&self, observer: Arc<dyn PollAccount>) {
         *self.0.lock() = Some(Arc::downgrade(&observer));
     }
 
-    fn begin_poll(&self) -> PollOwner {
-        let owner = self.0.lock();
-        let Some(observer) = owner.as_ref() else {
-            return PollOwner::Aggregate;
+    fn begin_poll<'a>(&self, meters: &'a ApplicationUsage) -> Result<PollUsage<'a>, PollBlocked> {
+        // Hold the handoff lock through permission and attribution. A task
+        // waiting on credit holds no interval and tries its current owner again.
+        let binding = self.0.lock();
+        let observer = if let Some(owner) = &*binding {
+            let account = owner.upgrade().ok_or(PollBlocked::Closed)?;
+            account.clone().enter()?;
+            Some(account)
+        } else {
+            None
         };
-        // Keep the handoff lock until this poll has joined its old owner.
-        // Once assigned, a scope can never fall back to aggregate-only work.
-        match observer.upgrade() {
-            Some(observer) if observer.started() => PollOwner::Joined(observer),
-            _ => PollOwner::Closed,
-        }
+        drop(binding);
+        Ok(PollUsage {
+            meters,
+            observer,
+            interval: OccupancyInterval::start(),
+        })
     }
 }
 
@@ -89,25 +90,13 @@ impl TaskUsage {
                     }
                     waiting = None;
                 }
-                let observer = match self.attribution.begin_poll() {
-                    PollOwner::Closed => return std::task::Poll::Ready(()),
-                    PollOwner::Aggregate => None,
-                    PollOwner::Joined(owner) => Some(owner),
-                };
-                if let Some(wait) = observer
-                    .as_ref()
-                    .and_then(|owner| owner.clone().wait_for_allowance())
-                {
-                    if let Some(owner) = observer {
-                        owner.finished();
+                let _poll = match self.attribution.begin_poll(&self.meters) {
+                    Ok(poll) => poll,
+                    Err(PollBlocked::Closed) => return std::task::Poll::Ready(()),
+                    Err(PollBlocked::Wait(wait)) => {
+                        waiting = Some(wait);
+                        continue;
                     }
-                    waiting = Some(wait);
-                    continue;
-                }
-                let _interval = PollUsage {
-                    meters: &self.meters,
-                    observer,
-                    interval: OccupancyInterval::start(),
                 };
                 return future.as_mut().poll(context);
             })
@@ -119,7 +108,7 @@ impl TaskUsage {
 
 struct PollUsage<'a> {
     meters: &'a ApplicationUsage,
-    observer: Option<Arc<dyn Observer>>,
+    observer: Option<Arc<dyn PollAccount>>,
     interval: OccupancyInterval,
 }
 
@@ -128,8 +117,7 @@ impl Drop for PollUsage<'_> {
         let ns = self.interval.try_elapsed_ns();
         self.meters.record_interval(ns);
         if let Some(observer) = &self.observer {
-            observer.interval(ns);
-            observer.finished();
+            observer.leave(ns);
         }
     }
 }
@@ -142,13 +130,12 @@ mod tests {
 
     #[derive(Default)]
     struct Observed(std::sync::atomic::AtomicU64);
-    impl Observer for Observed {
-        fn started(&self) -> bool {
+    impl PollAccount for Observed {
+        fn enter(self: Arc<Self>) -> Result<(), PollBlocked> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            true
+            Ok(())
         }
-        fn interval(&self, _: Option<u64>) {}
-        fn finished(&self) {
+        fn leave(&self, _: Option<u64>) {
             self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -162,7 +149,7 @@ mod tests {
             None,
             Default::default(),
         ));
-        let observer: Arc<dyn Observer> = background.clone();
+        let observer: Arc<dyn PollAccount> = background.clone();
         let attribution = Attribution::default();
         attribution.set(observer.clone());
         let task = TaskUsage::new(Arc::new(ApplicationUsage::new()), attribution);
@@ -190,7 +177,7 @@ mod tests {
         let meters = Arc::new(ApplicationUsage::new());
         let observed = Arc::new(Observed::default());
         let attribution = Attribution::default();
-        let observer: Arc<dyn Observer> = observed.clone();
+        let observer: Arc<dyn PollAccount> = observed.clone();
         attribution.set(observer.clone());
         let task = TaskUsage::new(meters.clone(), attribution);
         let mut child = None;
@@ -221,7 +208,7 @@ mod tests {
         let meters = Arc::new(ApplicationUsage::new());
         let observed = Arc::new(Observed::default());
         let attribution = Attribution::default();
-        let observer: Arc<dyn Observer> = observed.clone();
+        let observer: Arc<dyn PollAccount> = observed.clone();
         attribution.set(observer.clone());
         let task = TaskUsage::new(meters.clone(), attribution);
         let mut future = Box::pin(task.measure(std::future::pending()));

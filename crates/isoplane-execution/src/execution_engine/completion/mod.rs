@@ -520,17 +520,17 @@ impl InvocationOwner {
     }
 }
 
-impl crate::execution_engine::accounting::reactor::Observer for InvocationOwner {
-    fn started(&self) -> bool {
-        self.state.lock().record.begin_poll()
+impl crate::execution_engine::accounting::reactor::PollAccount for InvocationOwner {
+    fn enter(self: Arc<Self>) -> Result<(), super::accounting::reactor::PollBlocked> {
+        if self.state.lock().record.begin_poll() {
+            Ok(())
+        } else {
+            Err(super::accounting::reactor::PollBlocked::Closed)
+        }
     }
 
-    fn interval(&self, ns: Option<u64>) {
-        self.state.lock().record.charge_poll(ns);
-    }
-
-    fn finished(&self) {
-        let finish = self.state.lock().record.end_poll();
+    fn leave(&self, ns: Option<u64>) {
+        let finish = self.state.lock().record.end_poll(ns);
         if finish {
             self.finish();
         }

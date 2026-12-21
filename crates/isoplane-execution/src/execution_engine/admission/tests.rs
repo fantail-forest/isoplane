@@ -887,8 +887,8 @@ async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped(
     .await
     .unwrap();
     let owner = engine.scheduler.run_queued_dispatch();
-    use crate::execution_engine::accounting::reactor::Observer;
-    assert!(owner.started());
+    use crate::execution_engine::accounting::reactor::PollAccount;
+    assert!(owner.clone().enter().is_ok());
     assert_eq!(entry.work_count(), 1);
 
     {
@@ -913,7 +913,7 @@ async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped(
     let mut third = Box::pin(engine.shutdown());
     assert!(futures::poll!(&mut second).is_pending());
     assert!(futures::poll!(&mut third).is_pending());
-    owner.finished();
+    owner.leave(Some(0));
     let joined = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(second, third)
     })
