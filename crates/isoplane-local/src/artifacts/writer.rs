@@ -14,7 +14,6 @@ use crate::{
     settings::SettingsDigest,
 };
 use isoplane_providers::artifact_manager::ArtifactError;
-use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 use std::os::unix::fs::PermissionsExt;
 
 #[cfg(feature = "offline-publication")]
@@ -123,16 +122,13 @@ impl ArtifactWriter {
 
     /// The directory and its marker are allocated in one collector
     /// transaction. A failure drops the private directory and its lease.
-    pub(super) fn stage(
-        &self,
-        output: VerifiedOutput,
-        engine: &WasmSandbox,
-    ) -> Result<StagedCapture, ArtifactError> {
+    pub(super) fn stage(&self, output: VerifiedOutput) -> Result<StagedCapture, ArtifactError> {
         self.authority
             .producer
             .verify()
             .map_err(|_| ArtifactError::Denied)?;
-        let descriptor = output.descriptor;
+        let expected_digest = output.digest();
+        let (descriptor, product, engine) = output.into_installation();
         let expected = &descriptor.condition;
         if descriptor.template.is_some() || descriptor.policy.name != expected.revision.app {
             return Err(ArtifactError::Conflict);
@@ -145,9 +141,9 @@ impl ArtifactWriter {
                 .map_err(|_| ArtifactError::Storage)?;
         }
         let path = directory.path().join("prepared");
-        output.product.publish(&path).map_err(write_error)?;
+        product.publish(&path).map_err(write_error)?;
         let digest = engine.prepared_manifest_sha256(&path).map_err(read_error)?;
-        if output.digest != digest {
+        if expected_digest != digest {
             return Err(ArtifactError::Corrupt);
         }
         let key = directory

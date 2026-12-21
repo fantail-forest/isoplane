@@ -13,7 +13,7 @@ use crate::{
 use isoplane_contracts::identity::{Revision, RuntimeVersion};
 use isoplane_contracts::lifecycle::{TemplateReference, TemplateScope};
 use isoplane_providers::application_secret_source::{SettingsError, SettingsSnapshot};
-use isoplane_providers::artifact_manager::{read_pinned, PreparationInputs};
+use isoplane_providers::artifact_manager::read_pinned;
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBase, ApplicationBundle, ApplicationPlan, WasmSandbox,
 };
@@ -191,21 +191,20 @@ impl Destination for Installation {
 
     async fn write(
         &self,
-        inputs: PreparationInputs<ApplicationPlan>,
+        settings: SettingsSnapshot,
         output: VerifiedOutput,
     ) -> Result<Publication<DeploymentPin>, ArtifactError> {
         let active = self.active()?;
         let writer = active.writer.clone();
-        let expected = output.descriptor.condition.clone();
-        let digest = output.digest;
+        let expected = output.descriptor().condition.clone();
+        let digest = output.digest();
         let pin = tokio::task::spawn_blocking(move || {
-            let mut staged = writer.stage(output, inputs.bundle.sandbox())?;
-            let digest =
-                crate::settings::SettingsCapture::seal(&inputs.settings, staged.seal_target())
-                    .map_err(|error| match error {
-                        SettingsError::Unavailable => ArtifactError::Storage,
-                        other => other.into(),
-                    })?;
+            let mut staged = writer.stage(output)?;
+            let digest = crate::settings::SettingsCapture::seal(&settings, staged.seal_target())
+                .map_err(|error| match error {
+                    SettingsError::Unavailable => ArtifactError::Storage,
+                    other => other.into(),
+                })?;
             writer.finish(staged, digest)
         })
         .await

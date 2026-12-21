@@ -13,10 +13,11 @@ use isoplane_providers::{
 };
 #[cfg(feature = "development")]
 use isoplane_sandbox::wasm_sandbox::ServingTemplate;
+#[cfg(unix)]
+use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationCapture, ApplicationPlan, PreparedTemplate, RestoredImage,
 };
-#[cfg(feature = "development")]
 use std::sync::Arc;
 
 #[cfg(unix)]
@@ -27,13 +28,37 @@ pub(super) type InstalledLoader = ExecutableLoader<installed::Installation>;
 /// The descriptor checked for this capture travels with the immutable
 /// product through publication. The writer need not reconstruct it.
 pub(super) struct VerifiedOutput {
-    pub(super) descriptor: Descriptor,
-    pub(super) product: PreparedTemplate,
+    descriptor: Descriptor,
+    product: PreparedTemplate,
+    digest: [u8; 32],
+    #[cfg(unix)]
+    engine: Arc<WasmSandbox>,
     // Project sessions reuse the capture directly. Installed deployments
     // open their own mapping from the staged, verified backing.
     #[cfg(feature = "development")]
-    pub(super) template: RestoredImage,
-    pub(super) digest: [u8; 32],
+    template: RestoredImage,
+}
+
+impl VerifiedOutput {
+    pub(super) fn descriptor(&self) -> &Descriptor {
+        &self.descriptor
+    }
+
+    pub(super) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
+    /// Staging must measure its stored manifest on the same target that
+    /// verified the capture. A session mapping cannot stand in for readback.
+    #[cfg(unix)]
+    pub(super) fn into_installation(self) -> (Descriptor, PreparedTemplate, Arc<WasmSandbox>) {
+        (self.descriptor, self.product, self.engine)
+    }
+
+    #[cfg(feature = "development")]
+    pub(super) fn into_session(self) -> (Descriptor, PreparedTemplate, RestoredImage) {
+        (self.descriptor, self.product, self.template)
+    }
 }
 
 pub(super) struct ExecutableLoader<Source> {
@@ -52,6 +77,23 @@ impl ExecutableLoader<ApplicationPlan> {
         descriptor: &Descriptor,
         record: PreparationRecord,
     ) -> Result<PreparationInputs<ApplicationPlan>, ArtifactError> {
+        self.check_preparation(descriptor, &record)?;
+        Ok(PreparationInputs {
+            owner: record.descriptor.owner,
+            policy: record.descriptor.policy,
+            condition: record.descriptor.condition,
+            settings: record.settings,
+            bundle: self.source.clone(),
+        })
+    }
+
+    /// Publication rechecks the frozen record without issuing another
+    /// set of preparation inputs.
+    pub(super) fn check_preparation(
+        &self,
+        descriptor: &Descriptor,
+        record: &PreparationRecord,
+    ) -> Result<(), ArtifactError> {
         let plan = &self.source;
         record
             .settings
@@ -65,13 +107,7 @@ impl ExecutableLoader<ApplicationPlan> {
         if descriptor.condition != expected {
             return Err(ArtifactError::Conflict);
         }
-        Ok(PreparationInputs {
-            owner: record.descriptor.owner,
-            policy: record.descriptor.policy,
-            condition: record.descriptor.condition,
-            settings: record.settings,
-            bundle: plan.clone(),
-        })
+        Ok(())
     }
 
     /// Load an optional cached application for the same baseline and
@@ -112,6 +148,8 @@ impl ExecutableLoader<ApplicationPlan> {
             Ok(VerifiedOutput {
                 descriptor,
                 product,
+                #[cfg(unix)]
+                engine,
                 #[cfg(feature = "development")]
                 template,
                 digest,

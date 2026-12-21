@@ -16,7 +16,7 @@ use isoplane_contracts::{
 use isoplane_providers::{
     application_metadata_source::Descriptor,
     application_secret_source::SettingsSnapshot,
-    artifact_manager::{ArtifactError, ArtifactManager, PreparationInputs, TemplateLease},
+    artifact_manager::{ArtifactError, ArtifactManager, TemplateLease},
 };
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBase, ApplicationBundle, ApplicationPlan, RestoredImage, RuntimeImage,
@@ -182,15 +182,11 @@ impl Destination for Project {
 
     async fn write(
         &self,
-        _inputs: PreparationInputs<ApplicationPlan>,
+        _settings: SettingsSnapshot,
         output: VerifiedOutput,
     ) -> Result<Publication<SessionReader>, ArtifactError> {
-        let VerifiedOutput {
-            descriptor,
-            product,
-            template,
-            digest,
-        } = output;
+        let digest = output.digest();
+        let (descriptor, product, template) = output.into_session();
         let writer = self.layers.clone();
         tokio::task::spawn_blocking(move || writer.keep(product))
             .await

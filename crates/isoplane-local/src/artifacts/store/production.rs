@@ -9,7 +9,8 @@ use isoplane_contracts::{
 };
 use isoplane_providers::{
     application_metadata_source::{ApplicationMetadataSource, Descriptor},
-    artifact_manager::{ArtifactError, ArtifactManager, Capture, Executable, PreparationInputs},
+    application_secret_source::SettingsSnapshot,
+    artifact_manager::{ArtifactError, ArtifactManager, Capture, Executable},
 };
 use isoplane_sandbox::wasm_sandbox::{ApplicationCapture, ApplicationPlan};
 use std::sync::Arc;
@@ -65,7 +66,7 @@ trait Destination: Send + Sync {
 
     async fn write(
         &self,
-        inputs: PreparationInputs<ApplicationPlan>,
+        settings: SettingsSnapshot,
         output: VerifiedOutput,
     ) -> Result<Publication<Self::Proof>, ArtifactError>;
 }
@@ -158,7 +159,7 @@ impl<D: Destination> ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
         let output = access.loader.capture(capture.payload, descriptor).await?;
         if let Some(winner) = &attempt.publication {
             let reference = &winner.lease.reference;
-            if output.digest != reference.manifest_sha256 {
+            if output.digest() != reference.manifest_sha256 {
                 return Err(ArtifactError::Conflict);
             }
             access
@@ -168,8 +169,10 @@ impl<D: Destination> ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
             return Ok(reference.clone());
         }
         let record = access.catalog.preparation(&capture.revision).await?;
-        let inputs = access.loader.load(&output.descriptor, record)?;
-        let publication = attempt.destination.write(inputs, output).await?;
+        access
+            .loader
+            .check_preparation(output.descriptor(), &record)?;
+        let publication = attempt.destination.write(record.settings, output).await?;
         let reference = publication.lease.reference.clone();
         attempt.publication = Some(publication);
         Ok(reference)
