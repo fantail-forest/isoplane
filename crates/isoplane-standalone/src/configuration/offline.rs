@@ -28,10 +28,8 @@ impl ApprovedRelease {
     pub fn load(config: &Path, app: &str) -> anyhow::Result<Self> {
         let verified = ServerConfiguration::validate(ServerConfiguration::load(config)?)?;
         let settings = verified.inputs();
-        let policy = settings
-            .apps
-            .iter()
-            .find(|policy| policy.manifest.name == app)
+        let policy = verified
+            .application(app)
             .context("the requested application is not configured")?;
         let release = policy
             .runtime_release

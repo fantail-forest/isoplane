@@ -19,7 +19,17 @@ impl crate::testing::StandaloneFixture {
     ) -> Result<(DeploymentPin, PreparationReport), DeployError> {
         // Fixtures create their own routes. They never reconcile on restart.
         self.release_startup_for_fixture().await;
-        let producer = DeploymentProducer::acquire(self.settings()).await?;
+        let config = self.settings();
+        let sources = isoplane_local::settings::ValidatedSources::new(
+            &config.owner,
+            &config.application_settings,
+        )
+        .expect("validated fixture inputs");
+        let producer = DeploymentProducer::acquire(
+            DeploymentInstallation::configured(sources),
+            &config.data_dir,
+        )
+        .await?;
         let request = InstallationRequest {
             network: crate::configuration::initialization_network(
                 self.settings(),

@@ -19,14 +19,16 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
     let source_path = root.path().join("application.json");
     protected::write_new(&source_path, br#"{"key":"private-first"}"#).unwrap();
     let source = DeploymentInstallation::configured(
-        "owner",
-        vec![ApplicationSettings {
-            application: "app".into(),
-            configuration_file: Some(source_path.clone()),
-            allowed_destinations: vec!["127.0.0.1:5432".parse().unwrap()],
-        }],
-    )
-    .unwrap();
+        crate::settings::ValidatedSources::new(
+            "owner",
+            &[ApplicationSettings {
+                application: "app".into(),
+                configuration_file: Some(source_path.clone()),
+                allowed_destinations: vec!["127.0.0.1:5432".parse().unwrap()],
+            }],
+        )
+        .unwrap(),
+    );
     let revision = Revision::new("app", "v1");
     let frozen = source.freeze(&revision).unwrap();
     let initial = frozen.snapshot(&revision).await.unwrap();

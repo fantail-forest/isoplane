@@ -49,10 +49,9 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
         });
     let revision = isoplane_contracts::identity::Revision::new("quotes", "v1");
     let source = isoplane_local::catalog::DeploymentInstallation::configured(
-        &cfg.owner,
-        cfg.application_settings.clone(),
-    )
-    .unwrap();
+        isoplane_local::settings::ValidatedSources::new(&cfg.owner, &cfg.application_settings)
+            .unwrap(),
+    );
     let snapshot = source
         .freeze(&revision)
         .unwrap()

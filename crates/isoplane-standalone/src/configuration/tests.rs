@@ -5,7 +5,7 @@ fn ownership_must_be_explicit_and_nonempty() {
     ServerConfiguration::validate(CommandInputs::from_toml(r#"owner = "operator""#).unwrap())
         .unwrap();
     assert_eq!(
-        ServerConfiguration::limits(&CommandInputs::from_toml(r#"owner = " ""#).unwrap()),
+        ServerConfiguration::limits(&CommandInputs::from_toml(r#"owner = " ""#).unwrap()).map(drop),
         Err(FieldViolation::Owner)
     );
 }
@@ -22,7 +22,7 @@ manifest = { name = "app" }
     )
     .unwrap();
     assert_eq!(
-        ServerConfiguration::limits(&cfg),
+        ServerConfiguration::limits(&cfg).map(drop),
         Err(FieldViolation::ApplicationCapacity {
             configured: 1,
             limit: 0

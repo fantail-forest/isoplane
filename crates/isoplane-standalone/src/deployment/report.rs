@@ -43,8 +43,6 @@ pub enum DeployError {
 pub enum SetupError {
     #[error(transparent)]
     Invalid(#[from] crate::configuration::ConfigurationError),
-    #[error(transparent)]
-    Settings(#[from] isoplane_local::settings::SourceError),
     #[error("application `{0}` is not configured")]
     Application(String),
     #[error("local deployment requires [preparation] runtime and initialization settings")]

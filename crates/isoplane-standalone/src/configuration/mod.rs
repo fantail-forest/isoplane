@@ -15,6 +15,7 @@ mod releases;
 pub use releases::RuntimeRelease;
 mod profile;
 use isoplane_contracts::config::{AppManifest, GuestMemoryBytes};
+use isoplane_local::settings::ValidatedSources;
 use isoplane_providers::application_metadata_source::ConfiguredHosts;
 use isoplane_sandbox::wasm_sandbox::{ConnectionLimits, SandboxProfile};
 pub(crate) use profile::initialization_network;
@@ -82,6 +83,12 @@ pub(crate) struct ValidatedConfiguration {
 impl ValidatedConfiguration {
     pub(crate) fn inputs(&self) -> &CommandInputs {
         &self.inputs
+    }
+    pub(crate) fn application(&self, name: &str) -> Option<&ApplicationPolicy> {
+        self.inputs
+            .apps
+            .iter()
+            .find(|app| app.manifest.name == name)
     }
     pub(crate) fn connections(&self) -> ConnectionLimits {
         self.connections
@@ -164,7 +171,16 @@ impl ServerConfiguration {
     pub(crate) fn validate(
         inputs: CommandInputs,
     ) -> Result<ValidatedConfiguration, ConfigurationError> {
-        let (memory, connections) = Self::limits(&inputs)?;
+        Self::validate_with_sources(inputs, |_| ()).map(|(verified, ())| verified)
+    }
+
+    /// Only the deployment command binds source declarations to an
+    /// installation. Run that binding once, after all static checks pass.
+    pub(crate) fn validate_with_sources<T>(
+        inputs: CommandInputs,
+        bind: impl FnOnce(ValidatedSources<'_>) -> T,
+    ) -> Result<(ValidatedConfiguration, T), ConfigurationError> {
+        let (memory, connections, sources) = Self::limits(&inputs)?;
         let mut routes = ApplicationRoutes::default();
         for app in &inputs.apps {
             routes.insert(&app.manifest, &app.hosts, memory.guest)?;
@@ -192,12 +208,16 @@ impl ServerConfiguration {
         let trust = isoplane_local::trust::GuestTrustStore::load(inputs.trust.inputs())
             .map_err(FieldViolation::Trust)?;
         let profile = profile::sandbox(&inputs.engine, memory, &trust);
-        Ok(ValidatedConfiguration {
-            inputs,
-            profile,
-            guest_memory: memory.guest,
-            connections,
-        })
+        let bound = bind(sources);
+        Ok((
+            ValidatedConfiguration {
+                inputs,
+                profile,
+                guest_memory: memory.guest,
+                connections,
+            },
+            bound,
+        ))
     }
 
     pub(crate) fn inventory(
@@ -212,7 +232,9 @@ impl ServerConfiguration {
             .transpose()
     }
 
-    fn limits(config: &CommandInputs) -> Result<(MemoryLimits, ConnectionLimits), FieldViolation> {
+    fn limits(
+        config: &CommandInputs,
+    ) -> Result<(MemoryLimits, ConnectionLimits, ValidatedSources<'_>), FieldViolation> {
         if config.owner.trim().is_empty() {
             return Err(FieldViolation::Owner);
         }
@@ -223,7 +245,7 @@ impl ServerConfiguration {
             });
         }
         let memory = config.engine.validate()?;
-        isoplane_local::settings::validate(&config.application_settings)
+        let sources = ValidatedSources::new(&config.owner, &config.application_settings)
             .map_err(|e| FieldViolation::Settings(e.to_string()))?;
         for settings in &config.application_settings {
             if !config
@@ -251,7 +273,7 @@ impl ServerConfiguration {
         if config.admin.limits.max_connections.get() > tokio::sync::Semaphore::MAX_PERMITS {
             return Err(FieldViolation::Diagnostics);
         }
-        Ok((memory, connections))
+        Ok((memory, connections, sources))
     }
 
     /// Live activation has a single receipt. The installation owns conflicts

@@ -8,8 +8,7 @@ use crate::{
     capacity::{CapacityLimits, LocalExecutionCapacity},
     cli::ServeArgs,
     configuration::{
-        ApplicationPolicy, DiagnosticListener, PreparationPolicy, ServerConfiguration,
-        ValidatedConfiguration,
+        ApplicationPolicy, DiagnosticListener, ServerConfiguration, ValidatedConfiguration,
     },
     control_channel::{
         ControlChannel, OperatorBinding, OperatorSocket, Restoring, Server, StartupReport,
@@ -62,7 +61,7 @@ type PreparationService = Box<dyn ApplicationLifecycle<Option<Arc<CaptureError>>
 pub(crate) fn deployment(
     verified: &ValidatedConfiguration,
     app: &ApplicationPolicy,
-    policy: &PreparationPolicy,
+    limits: isoplane_contracts::capacity::InitializationLimits,
     package: &AdmittedPackage,
     stop: CancellationToken,
 ) -> Result<
@@ -88,7 +87,7 @@ pub(crate) fn deployment(
             Vec::new(),
         ),
         policy: app.manifest.clone(),
-        limits: policy.limits(),
+        limits,
         engine,
         release,
     };

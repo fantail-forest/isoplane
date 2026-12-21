@@ -1,4 +1,6 @@
-use crate::settings::{ApplicationSettings, SettingsCapture, SourceError};
+#[cfg(any(test, feature = "test-util"))]
+use crate::settings::SourceError;
+use crate::settings::{SettingsCapture, ValidatedSources};
 use std::sync::Arc;
 
 /// The producer freezes only the deployment being installed, before initialization.
@@ -9,10 +11,10 @@ pub struct DeploymentInstallation {
 impl DeploymentInstallation {
     /// Bind the installation to the owner and source declarations. No file
     /// is read until a producer holds the installation lock.
-    pub fn configured(owner: &str, entries: Vec<ApplicationSettings>) -> Result<Self, SourceError> {
-        Ok(Self {
-            capture: Arc::new(SettingsCapture::new(owner, entries)?),
-        })
+    pub fn configured(sources: ValidatedSources<'_>) -> Self {
+        Self {
+            capture: Arc::new(SettingsCapture::new(sources)),
+        }
     }
 
     /// Supply a fixed revision to fixtures that prepare without a real installation.

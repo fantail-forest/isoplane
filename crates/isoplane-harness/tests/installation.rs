@@ -55,7 +55,9 @@ fn engine() -> Arc<WasmSandbox> {
 impl Site {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let install = DeploymentInstallation::configured("owner", vec![]).unwrap();
+        let install = DeploymentInstallation::configured(
+            isoplane_local::settings::ValidatedSources::new("owner", &[]).unwrap(),
+        );
         Self { directory, install }
     }
     fn root(&self) -> std::path::PathBuf {

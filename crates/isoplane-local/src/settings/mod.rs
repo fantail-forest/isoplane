@@ -14,7 +14,9 @@ use isoplane_contracts::lifecycle::{TemplateReference, TemplateScope};
 #[cfg(unix)]
 use reader::PrivateSource;
 use reader::SettingsReader;
-pub use reader::{validate, ApplicationSettings, SourceError};
+#[cfg(unix)]
+pub use reader::ValidatedSources;
+pub use reader::{ApplicationSettings, SourceError};
 #[cfg(unix)]
 use std::path::Path;
 use {
@@ -27,30 +29,28 @@ use {
 /// Held only by the installation path.
 #[cfg(unix)]
 pub(crate) struct SettingsCapture {
-    owner: String,
     reader: SettingsReader,
 }
 
 #[cfg(unix)]
 impl SettingsCapture {
-    pub(crate) fn new(owner: &str, entries: Vec<ApplicationSettings>) -> Result<Self, SourceError> {
-        Ok(Self {
-            owner: owner.to_owned(),
-            reader: SettingsReader::configured(owner.to_owned(), entries)?,
-        })
+    pub(crate) fn new(sources: ValidatedSources<'_>) -> Self {
+        Self {
+            reader: SettingsReader::configured(sources),
+        }
     }
 
     pub(crate) fn owner(&self) -> &str {
-        &self.owner
+        self.reader.owner()
     }
 
     pub(crate) fn freeze(&self, revision: &Revision) -> Result<SettingsSnapshot, SourceError> {
         let input = self.reader.source(PrivateSource {
-            tenant: &self.owner,
+            tenant: self.owner(),
             application: &revision.app,
         })?;
         SettingsSnapshot::freeze(
-            &self.owner,
+            self.owner(),
             revision.clone(),
             input.configuration,
             input.allowed_destinations,

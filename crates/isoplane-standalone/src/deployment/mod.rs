@@ -40,14 +40,13 @@ pub struct DeploymentProducer {
 }
 
 impl DeploymentProducer {
-    async fn acquire(cfg: &CommandInputs) -> Result<Self, DeployError> {
-        let installation =
-            DeploymentInstallation::configured(&cfg.owner, cfg.application_settings.clone())
-                .map_err(SetupError::from)?;
+    async fn acquire(
+        installation: DeploymentInstallation,
+        data_dir: &Path,
+    ) -> Result<Self, DeployError> {
         // SAFETY: the private installation is controlled by this operator.
         // Only this installation's compiler and publisher can supply native images.
-        let lease =
-            unsafe { installation.begin(&cfg.data_dir).await }.map_err(DeployError::Lock)?;
+        let lease = unsafe { installation.begin(data_dir).await }.map_err(DeployError::Lock)?;
         Ok(Self {
             installation,
             lease,
@@ -63,25 +62,25 @@ impl DeploymentProducer {
             bundle,
             stop,
         } = request;
-        let verified = tokio::task::spawn_blocking(move || ServerConfiguration::validate(cfg))
-            .await
-            .map_err(|_| SetupError::Worker)?
-            .map_err(SetupError::from)?;
+        let (verified, installation) = tokio::task::spawn_blocking(move || {
+            ServerConfiguration::validate_with_sources(cfg, DeploymentInstallation::configured)
+        })
+        .await
+        .map_err(|_| SetupError::Worker)?
+        .map_err(SetupError::from)?;
         let cfg = verified.inputs();
-        let app = cfg
-            .apps
-            .iter()
-            .find(|item| item.manifest.name == application)
+        let app = verified
+            .application(application)
             .ok_or_else(|| SetupError::Application(application.to_owned()))?;
         let policy = cfg.preparation.as_ref().ok_or(SetupError::Preparation)?;
         if stop.is_cancelled() {
             return Err(DeployError::Cancelled);
         }
-        let producer = Self::acquire(cfg).await?;
+        let producer = Self::acquire(installation, &cfg.data_dir).await?;
         let owner = cfg.owner.clone();
         let bundle = bundle.to_owned();
         let selected = app.clone();
-        let policy = policy.clone();
+        let limits = policy.limits();
         let cancelled = stop.clone();
         // A large package or a cold runtime must not keep the caller from
         // observing shutdown. Transfer the producer with this work so the
@@ -104,7 +103,7 @@ impl DeploymentProducer {
                 return Err(DeployError::Cancelled);
             }
             let runtime =
-                runtime_assembly::deployment(&verified, &selected, &policy, &package, cancelled)
+                runtime_assembly::deployment(&verified, &selected, limits, &package, cancelled)
                     .map_err(SetupError::from)?;
             Ok((producer, package, runtime, selected.hosts))
         })

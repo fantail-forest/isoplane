@@ -1,7 +1,9 @@
 use super::{Binding, HostGrant, Revision, SettingsError, SettingsSnapshot, TemplateReference};
+#[cfg(any(unix, test))]
+use isoplane_providers::application_secret_source::valid_destination;
 #[cfg(unix)]
 use isoplane_providers::application_secret_source::GuestSettings;
-use isoplane_providers::application_secret_source::{valid_destination, InvalidSettings};
+use isoplane_providers::application_secret_source::InvalidSettings;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -44,9 +46,28 @@ pub enum SourceError {
     },
 }
 
-/// Check application identities and individual endpoint rules before opening any
-/// configuration files.
-pub fn validate(entries: &[ApplicationSettings]) -> Result<(), SourceError> {
+/// Verified declarations for one operator. A borrow cannot outlive or
+/// diverge from the inputs checked by the host. No file is opened here.
+#[cfg(unix)]
+pub struct ValidatedSources<'a> {
+    owner: &'a str,
+    entries: &'a [ApplicationSettings],
+}
+
+#[cfg(unix)]
+impl<'a> ValidatedSources<'a> {
+    /// Check application identities and individual endpoint rules.
+    pub fn new(owner: &'a str, entries: &'a [ApplicationSettings]) -> Result<Self, SourceError> {
+        if owner.trim().is_empty() {
+            return Err(SourceError::Owner);
+        }
+        validate(entries)?;
+        Ok(Self { owner, entries })
+    }
+}
+
+#[cfg(any(unix, test))]
+fn validate(entries: &[ApplicationSettings]) -> Result<(), SourceError> {
     let mut owners = std::collections::HashSet::new();
     for entry in entries {
         if entry.application.trim().is_empty() || !owners.insert(&entry.application) {
@@ -133,15 +154,15 @@ impl SettingsReader {
 
 #[cfg(unix)]
 impl SettingsReader {
-    pub(super) fn configured(
-        owner: String,
-        entries: Vec<ApplicationSettings>,
-    ) -> Result<Self, SourceError> {
-        if owner.trim().is_empty() {
-            return Err(SourceError::Owner);
+    pub(super) fn configured(sources: ValidatedSources<'_>) -> Self {
+        Self {
+            owner: sources.owner.to_owned(),
+            entries: sources.entries.to_vec(),
         }
-        validate(&entries)?;
-        Ok(Self { owner, entries })
+    }
+
+    pub(super) fn owner(&self) -> &str {
+        &self.owner
     }
 
     pub(super) fn source(&self, owner: PrivateSource<'_>) -> Result<Input, SourceError> {
@@ -209,9 +230,9 @@ mod tests {
     fn new_selections_reread_only_the_owner_while_existing_snapshots_remain_stable() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(br#"{"key":"private-first"}"#).unwrap();
-        let source =
-            SettingsReader::configured("owner".into(), vec![entry(file.path().to_owned())])
-                .unwrap();
+        let source = SettingsReader::configured(
+            ValidatedSources::new("owner", &[entry(file.path().to_owned())]).unwrap(),
+        );
         let first = source.source(owner()).unwrap();
         std::fs::write(file.path(), br#"{"key":"private-second"}"#).unwrap();
         assert_eq!(bytes(&first), br#"{"key":"private-first"}"#);
@@ -248,9 +269,9 @@ mod tests {
     fn missing_corrupt_and_unprotected_sources_are_distinct_and_do_not_echo_values() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(br#"{"private-value":42}"#).unwrap();
-        let source =
-            SettingsReader::configured("owner".into(), vec![entry(file.path().to_owned())])
-                .unwrap();
+        let source = SettingsReader::configured(
+            ValidatedSources::new("owner", &[entry(file.path().to_owned())]).unwrap(),
+        );
         let error = source.source(owner()).err().unwrap();
         assert!(matches!(error, SourceError::Configuration { .. }));
         assert!(!error.to_string().contains("private-value"));
@@ -291,10 +312,10 @@ mod tests {
         let mut sibling = entry(second.path().to_owned());
         sibling.application = "sibling".into();
         let entries = vec![entry(first.path().to_owned()), sibling];
-        SettingsReader::configured("owner".into(), entries.clone()).unwrap();
+        SettingsReader::configured(ValidatedSources::new("owner", &entries).unwrap());
         drop(second);
 
-        let source = SettingsReader::configured("owner".into(), entries).unwrap();
+        let source = SettingsReader::configured(ValidatedSources::new("owner", &entries).unwrap());
         assert_eq!(bytes(&source.source(owner()).unwrap()), b"{}");
     }
 
