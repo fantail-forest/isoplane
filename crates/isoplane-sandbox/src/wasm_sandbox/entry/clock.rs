@@ -115,7 +115,10 @@ mod tests {
     impl PlatformServices for DenyImports {
         fn begin_slice(&mut self) {}
         fn end_slice(&mut self) {}
-        fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
+        fn call_future(
+            &mut self,
+            call: GuestImport<'_>,
+        ) -> Option<isoplane_contracts::identity::OperationId> {
             panic!("clock fixture unexpectedly called {}", call.import);
         }
 
@@ -166,9 +169,12 @@ mod tests {
         impl PlatformServices for HostWork {
             fn begin_slice(&mut self) {}
             fn end_slice(&mut self) {}
-            fn call_future(&mut self, _: GuestImport<'_>) -> u64 {
+            fn call_future(
+                &mut self,
+                _: GuestImport<'_>,
+            ) -> Option<isoplane_contracts::identity::OperationId> {
                 TEST_NOW_NS.set(Some(TEST_NOW_NS.get().expect("controlled clock") + 1_000));
-                1
+                Some(1.into())
             }
             fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
                 panic!("unexpected synchronous import {}", call.import);
@@ -207,13 +213,16 @@ mod tests {
         impl PlatformServices for Advance {
             fn begin_slice(&mut self) {}
             fn end_slice(&mut self) {}
-            fn call_future(&mut self, _: GuestImport<'_>) -> u64 {
+            fn call_future(
+                &mut self,
+                _: GuestImport<'_>,
+            ) -> Option<isoplane_contracts::identity::OperationId> {
                 TEST_NOW_NS.set(Some(100 + self.elapsed_ns));
                 self.engine
                     .get()
                     .expect("engine installed before entry")
                     .increment_epoch();
-                1
+                Some(1.into())
             }
             fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
                 panic!("unexpected import {}", call.import)

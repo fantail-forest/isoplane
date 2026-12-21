@@ -145,7 +145,7 @@ impl PendingOperations {
         }
         OperationRead::Ready(Ready {
             _charge: payload.charge,
-            future: ticket.key.id().0,
+            operation: ticket.key.id(),
             dispatch: ticket.receiver.dispatch(),
             result: payload.record,
             waited: (!matches!(ticket.receiver, OperationOwner::Retained(_)))
@@ -205,7 +205,7 @@ mod tests {
         let table = PendingOperations::new(8);
         let id = table.alloc(first.id(), 1, "test", 4).unwrap();
         let account = table.existing(first.id()).unwrap();
-        let key = account.inner.lock().entries[&OperationId(id)].key;
+        let key = account.inner.lock().entries[&OperationId::from(id)].key;
         let pending = DeliveryTicket {
             account,
             key,

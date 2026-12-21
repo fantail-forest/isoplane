@@ -45,9 +45,8 @@ pub trait PlatformServices: Send + 'static {
         ))
     }
 
-    /// A future-returning import. Returns the future id immediately; no
-    /// import waits.
-    fn call_future(&mut self, call: GuestImport<'_>) -> u64;
+    /// Launch without waiting. Only an accepted launch has a wake ID.
+    fn call_future(&mut self, call: GuestImport<'_>) -> Option<OperationId>;
 
     /// A synchronous import. Returns the raw result, 0 for void. Runs inside
     /// the dispatch's CPU budget on the execution-pool thread.

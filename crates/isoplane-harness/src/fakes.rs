@@ -292,7 +292,7 @@ impl FakeInstance {
                         payload: &payload,
                         scalars: [scalar, 0, 0],
                     });
-                    if fid == isoplane_execution::execution_engine::testing::INVALID_FUTURE {
+                    if fid.is_none() {
                         break;
                     }
                 }
@@ -560,7 +560,7 @@ impl StoreBackend for FakeInstance {
             ),
         };
         self.wakes_seen.lock().push(Wake {
-            future,
+            future: future.number(),
             result: result.clone(),
         });
         self.slice(budget, dispatch, None)

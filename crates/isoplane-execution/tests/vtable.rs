@@ -107,7 +107,8 @@ async fn settle(v: &Vt, id: u64) -> ResultRecord {
     for _ in 0..500 {
         if let Some(ready) = v.futures.take_ready(v.ctx.instance()) {
             assert_eq!(
-                ready.future, id,
+                ready.operation.number(),
+                id,
                 "the ready result is the future being awaited"
             );
             return ready.result;
@@ -124,11 +125,14 @@ async fn fetch_to_a_private_address_is_denied_through_the_future() {
         "10.0.0.5:80",
         None,
     );
-    let id = v.bindings.call_future(GuestImport {
-        import: HostImport::HttpFetch,
-        payload: &fetch_payload("http://internal.example/"),
-        scalars: [0; 3],
-    });
+    let id = v
+        .bindings
+        .call_future(GuestImport {
+            import: HostImport::HttpFetch,
+            payload: &fetch_payload("http://internal.example/"),
+            scalars: [0; 3],
+        })
+        .map_or(0, isoplane_contracts::identity::OperationId::number);
     assert_ne!(id, INVALID_FUTURE, "the fetch was allocated a future");
     match settle(&v, id).await {
         ResultRecord::Err(FutureError::Denied(msg)) => {
@@ -149,11 +153,14 @@ async fn the_fetch_connects_to_the_pinned_address() {
         "93.184.216.34:80",
         None,
     );
-    let id = v.bindings.call_future(GuestImport {
-        import: HostImport::HttpFetch,
-        payload: &fetch_payload("http://example.com/"),
-        scalars: [0; 3],
-    });
+    let id = v
+        .bindings
+        .call_future(GuestImport {
+            import: HostImport::HttpFetch,
+            payload: &fetch_payload("http://example.com/"),
+            scalars: [0; 3],
+        })
+        .map_or(0, isoplane_contracts::identity::OperationId::number);
     let res = settle(&v, id).await;
     let ResultRecord::Ok(bytes) = res else {
         panic!("fetch failed: {res:?}")
@@ -174,11 +181,14 @@ async fn a_host_off_the_allowlist_is_refused() {
         "93.184.216.34:80",
         Some(vec!["api.example.com".into()]),
     );
-    let id = v.bindings.call_future(GuestImport {
-        import: HostImport::HttpFetch,
-        payload: &fetch_payload("http://evil.example/"),
-        scalars: [0; 3],
-    });
+    let id = v
+        .bindings
+        .call_future(GuestImport {
+            import: HostImport::HttpFetch,
+            payload: &fetch_payload("http://evil.example/"),
+            scalars: [0; 3],
+        })
+        .map_or(0, isoplane_contracts::identity::OperationId::number);
     match settle(&v, id).await {
         ResultRecord::Err(FutureError::Denied(m)) => assert!(m.contains("allowlist"), "{m}"),
         other => panic!("allowlist not enforced: {other:?}"),
@@ -224,11 +234,14 @@ async fn completions_signal_the_wake_router() {
         "93.184.216.34:80",
         None,
     );
-    let id = v.bindings.call_future(GuestImport {
-        import: HostImport::ClockDeadlineIn,
-        payload: &[],
-        scalars: [1, 0, 0],
-    });
+    let id = v
+        .bindings
+        .call_future(GuestImport {
+            import: HostImport::ClockDeadlineIn,
+            payload: &[],
+            scalars: [1, 0, 0],
+        })
+        .map_or(0, isoplane_contracts::identity::OperationId::number);
     for _ in 0..500 {
         if !v.wake.signalled.lock().is_empty() {
             break;
@@ -296,11 +309,14 @@ async fn an_http_dns_failure_is_io_and_does_not_count_as_a_policy_denial() {
         Box::new(FailedDns),
         None,
     );
-    let id = v.bindings.call_future(GuestImport {
-        import: HostImport::HttpFetch,
-        payload: &fetch_payload("http://absent.test/"),
-        scalars: [0; 3],
-    });
+    let id = v
+        .bindings
+        .call_future(GuestImport {
+            import: HostImport::HttpFetch,
+            payload: &fetch_payload("http://absent.test/"),
+            scalars: [0; 3],
+        })
+        .map_or(0, isoplane_contracts::identity::OperationId::number);
     assert!(
         matches!(settle(&v, id).await, ResultRecord::Err(FutureError::Io(_))),
         "a resolver failure must be reported as I/O rather than a destination refusal"
@@ -329,11 +345,14 @@ async fn cancelling_a_future_through_the_import_cannot_affect_another_instance()
         "93.184.216.34:80",
         None,
     );
-    let future = owner.bindings.call_future(GuestImport {
-        import: HostImport::ClockDeadlineIn,
-        payload: &[],
-        scalars: [60_000, 0, 0],
-    });
+    let future = owner
+        .bindings
+        .call_future(GuestImport {
+            import: HostImport::ClockDeadlineIn,
+            payload: &[],
+            scalars: [60_000, 0, 0],
+        })
+        .map_or(0, isoplane_contracts::identity::OperationId::number);
     let other_context = isoplane_harness::fakes::instance_on(
         InstanceId(2),
         isoplane_contracts::config::Limits::default(),
@@ -363,11 +382,13 @@ async fn aggregate_future_pressure_refuses_allocation_without_trapping_other_req
         None,
     );
     let allocate = |bindings: &mut LivePlatform| {
-        bindings.call_future(GuestImport {
-            import: HostImport::ClockDeadlineIn,
-            payload: &[],
-            scalars: [600_000, 0, 0],
-        })
+        bindings
+            .call_future(GuestImport {
+                import: HostImport::ClockDeadlineIn,
+                payload: &[],
+                scalars: [600_000, 0, 0],
+            })
+            .map_or(0, isoplane_contracts::identity::OperationId::number)
     };
     let first = allocate(&mut v.bindings);
     assert_ne!(first, INVALID_FUTURE);

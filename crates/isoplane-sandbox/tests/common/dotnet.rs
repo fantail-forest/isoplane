@@ -197,7 +197,7 @@ impl Request {
                 query: self.query.clone(),
                 headers: vec![],
             }),
-            cancel_future: 0,
+            cancel_future: isoplane_contracts::identity::OperationId::NONE,
             occupancy_budget_ms: budget().occupancy_ms,
             pending_futures_limit: 64,
             now_ms: self.now_ms,

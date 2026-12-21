@@ -230,7 +230,7 @@ impl InvocationAdmission {
         Some(GuestDispatch {
             dispatch_id: DispatchId::from_number(dispatch_id),
             kind: DispatchKind::Http(req),
-            cancel_future: 0,
+            cancel_future: isoplane_contracts::identity::OperationId::NONE,
             occupancy_budget_ms: debug_occupancy_ms.unwrap_or(limits.occupancy_ms_per_dispatch),
             pending_futures_limit: limits.pending_futures_per_dispatch,
             now_ms: crate::execution_engine::accounting::wall_millis(),

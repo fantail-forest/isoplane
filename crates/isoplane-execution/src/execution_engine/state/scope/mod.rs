@@ -29,10 +29,7 @@ use std::sync::Arc;
 mod tests {
     use super::*;
     use isoplane_contracts::identity::DispatchId;
-    use {
-        crate::execution_engine::operations::INVALID_FUTURE,
-        isoplane_contracts::identity::InstanceId,
-    };
+    use isoplane_contracts::identity::InstanceId;
 
     use isoplane_contracts::guest::imports::IMPORTS;
 
@@ -119,21 +116,24 @@ mod tests {
         let mut signal =
             |dispatch| platform.call_future(call("dispatch_ready", &[], [dispatch, 0, 0]));
         let current = signal(2);
-        assert_ne!(current, 0);
+        assert!(current.is_some());
         assert_eq!(signal(2), current);
         let peer = signal(1);
-        assert_ne!(peer, 0);
+        assert!(peer.is_some());
         assert_ne!(current, peer);
-        assert_eq!(signal(7), 0, "an inactive target gets no wake");
+        assert_eq!(signal(7), None, "an inactive target gets no wake");
         assert_eq!(*woken.0.lock(), [owner, owner]);
         assert_eq!(table.pending_total(owner), limit as usize);
         for (dispatch, id) in [(2, current), (1, peer)] {
             let result = table.take_ready(owner).unwrap();
-            assert_eq!((result.dispatch.number(), result.future), (dispatch, id));
+            assert_eq!(
+                (result.dispatch.number(), Some(result.operation)),
+                (dispatch, id)
+            );
         }
         assert!(table.take_ready(owner).is_none());
         let again = signal(next.id().number());
-        assert_ne!(again, 0);
+        assert!(again.is_some());
         assert_ne!(
             again, current,
             "taking a continuation frees the control slot"
@@ -335,7 +335,7 @@ mod tests {
         );
         assert_eq!(
             b.call_future(call("clock_now_coarse", &[], [0; 3])),
-            INVALID_FUTURE,
+            None,
             "a sync import through the future path allocates nothing"
         );
         assert_eq!(

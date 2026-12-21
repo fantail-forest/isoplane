@@ -360,7 +360,7 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
             }
             tokio::task::yield_now().await;
         };
-        assert_eq!(ready.future, fetch);
+        assert_eq!(ready.operation.number(), fetch);
         let ResultRecord::Ok(bytes) = ready.result else {
             panic!("fetch must succeed after handover")
         };

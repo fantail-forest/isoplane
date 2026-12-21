@@ -29,7 +29,7 @@ fn job_on(
                 headers: vec![],
             },
         ),
-        cancel_future: 0,
+        cancel_future: isoplane_contracts::identity::OperationId::NONE,
         occupancy_budget_ms: 30_000,
         pending_futures_limit: 64,
         now_ms: 0,
@@ -238,7 +238,7 @@ fn a_signal_preserves_the_ready_record_and_distinguishes_closed_and_stale() {
     );
     assert_eq!(signal.wake(ready()), ScheduleResult::Queued);
     assert_eq!(signal.wake(ready()), ScheduleResult::Coalesced);
-    assert_eq!(table.take_ready(slot.id()).unwrap().future, id);
+    assert_eq!(table.take_ready(slot.id()).unwrap().operation.number(), id);
     assert_eq!(signal.wake(ready()), ScheduleResult::Stale);
     assert!(matches!(queue.pop(0), Some(Visit::Wake(_))));
     queue.job_done(0);

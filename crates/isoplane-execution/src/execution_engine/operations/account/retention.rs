@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(outcome.transferred, 2);
         assert_eq!(table.existing(instance).unwrap().budget.used(), 0);
         let delivery = table.take_background_ready(instance).unwrap();
-        assert_eq!(delivery.future, read);
+        assert_eq!(delivery.operation.number(), read);
         assert_eq!(delivery.result, ResultRecord::Err(FutureError::Cancelled));
         for missing in [read, control, late] {
             assert_eq!(
@@ -240,7 +240,14 @@ mod tests {
             table.complete(timer, ResultRecord::Ok(vec![3])),
             WakeTarget::Instance(instance)
         );
-        assert_eq!(table.take_background_ready(instance).unwrap().future, timer);
+        assert_eq!(
+            table
+                .take_background_ready(instance)
+                .unwrap()
+                .operation
+                .number(),
+            timer
+        );
         assert_eq!(table.live_futures(), 0);
     }
 

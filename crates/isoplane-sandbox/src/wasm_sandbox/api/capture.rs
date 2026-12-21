@@ -130,7 +130,7 @@ pub enum InitializationStep<'a> {
     Application,
     Resume {
         owner: PreparationId,
-        operation: u64,
+        operation: super::OperationId,
         result: &'a ResultRecord,
     },
     Collect,

@@ -333,7 +333,10 @@ mod occupancy_tests {
     impl PlatformServices for GraceCalls {
         fn begin_slice(&mut self) {}
         fn end_slice(&mut self) {}
-        fn call_future(&mut self, _: GuestImport<'_>) -> u64 {
+        fn call_future(
+            &mut self,
+            _: GuestImport<'_>,
+        ) -> Option<isoplane_contracts::identity::OperationId> {
             panic!("budget checks do not call guest imports")
         }
         fn call_sync(&mut self, _: GuestImport<'_>) -> i64 {

@@ -74,7 +74,7 @@ impl OperationIds {
         self.0
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .ok()
-            .map(OperationId)
+            .map(OperationId::from)
     }
 }
 

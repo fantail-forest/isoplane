@@ -75,7 +75,7 @@ impl PendingOperations {
                 kind,
                 label: import,
             })
-            .map(|key| key.id().0)
+            .map(|key| key.id().number())
     }
 
     pub fn alloc_cancellation(&self, instance: InstanceId, dispatch: u64) -> u64 {
@@ -98,7 +98,7 @@ impl PendingOperations {
         };
         account
             .alloc_control(&mut state, target, signal, generation)
-            .map_or(INVALID_FUTURE, |key| key.id().0)
+            .map_or(INVALID_FUTURE, |key| key.id().number())
     }
 
     fn locate(&self, id: OperationId) -> Option<(Arc<OperationAccount>, OperationKey)> {
@@ -126,7 +126,7 @@ impl PendingOperations {
         result: ResultRecord,
         delivery: Option<Box<dyn ResultDelivery>>,
     ) -> WakeTarget {
-        let Some((account, key)) = self.locate(OperationId(id)) else {
+        let Some((account, key)) = self.locate(OperationId::from(id)) else {
             return WakeTarget::Orphan;
         };
         account.complete(key, result, None, delivery)
@@ -138,14 +138,14 @@ impl PendingOperations {
         id: u64,
         result: ResultRecord,
     ) {
-        if let Some((account, key)) = self.locate(OperationId(id)) {
+        if let Some((account, key)) = self.locate(OperationId::from(id)) {
             let target = account.complete(key, result, None, None);
             account.publish(receiver, key, target);
         }
     }
 
     pub fn attach_task(&self, id: u64, task: tokio::task::AbortHandle) -> CompletionStatus {
-        if let Some((account, key)) = self.locate(OperationId(id)) {
+        if let Some((account, key)) = self.locate(OperationId::from(id)) {
             account.attach(key, task)
         } else {
             task.abort();
@@ -223,7 +223,7 @@ impl PendingOperations {
                 (op.pending()
                     && op.receiver.dispatch().number() == dispatch
                     && op.key.label() == import)
-                    .then_some(id.0)
+                    .then_some(id.number())
             })
             .collect()
     }
@@ -231,14 +231,9 @@ impl PendingOperations {
     fn ids(&self, include_control: bool) -> Vec<u64> {
         let mut ids = Vec::new();
         for account in self.accounts.values() {
-            ids.extend(
-                account
-                    .inner
-                    .lock()
-                    .entries
-                    .iter()
-                    .filter_map(|(id, op)| (include_control || !op.is_control()).then_some(id.0)),
-            );
+            ids.extend(account.inner.lock().entries.iter().filter_map(|(id, op)| {
+                (include_control || !op.is_control()).then_some(id.number())
+            }));
         }
         ids.sort_unstable();
         ids

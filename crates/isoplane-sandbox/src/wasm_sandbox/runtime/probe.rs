@@ -51,9 +51,12 @@ struct DenyAll {
 impl PlatformServices for DenyAll {
     fn begin_slice(&mut self) {}
     fn end_slice(&mut self) {}
-    fn call_future(&mut self, _call: GuestImport<'_>) -> u64 {
+    fn call_future(
+        &mut self,
+        _call: GuestImport<'_>,
+    ) -> Option<isoplane_contracts::identity::OperationId> {
         self.called.store(true, Ordering::Relaxed);
-        0
+        None
     }
     fn call_sync(&mut self, _call: GuestImport<'_>) -> i64 {
         self.called.store(true, Ordering::Relaxed);

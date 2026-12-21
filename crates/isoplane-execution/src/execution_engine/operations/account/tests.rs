@@ -113,7 +113,7 @@ async fn delivering_an_externally_completed_future_releases_its_reactor_work() {
     assert_eq!(
         table
             .take_ready(owner)
-            .map(|ready| (ready.future, ready.result)),
+            .map(|ready| (ready.operation.number(), ready.result)),
         Some((id, ResultRecord::Ok(vec![])))
     );
     assert_cancelled(task).await;
@@ -296,8 +296,14 @@ fn pending_cap_is_enforced_per_dispatch() {
         Err(err),
         "control completions do not free guest operation capacity"
     );
-    assert_eq!(t.take_ready(i).expect("continuation").future, continuation);
-    assert_eq!(t.take_ready(i).expect("cancellation").future, cancellation);
+    assert_eq!(
+        t.take_ready(i).expect("continuation").operation.number(),
+        continuation
+    );
+    assert_eq!(
+        t.take_ready(i).expect("cancellation").operation.number(),
+        cancellation
+    );
     assert_eq!(t.finish_retaining(i, 7), limit as usize);
     assert!(!t.has_ready(i));
     assert!(
@@ -355,7 +361,7 @@ fn completion_routes_to_the_owner_and_is_idempotent() {
 
     let (id, res) = t
         .take_ready(a)
-        .map(|ready| (ready.future, ready.result))
+        .map(|ready| (ready.operation.number(), ready.result))
         .expect("a ready result");
     assert_eq!(id, fa, "the ready result is the completed future");
     assert!(
@@ -396,7 +402,7 @@ fn instance_results_are_delivered_only_to_background_slices() {
     );
     let first = t.take_ready(owner).expect("a dispatch's own result");
     assert_eq!(
-        (first.future, first.dispatch.number()),
+        (first.operation.number(), first.dispatch.number()),
         (own, 2),
         "a dispatch's own result is not held up behind the instance's"
     );
@@ -409,7 +415,7 @@ fn instance_results_are_delivered_only_to_background_slices() {
         .take_background_ready(owner)
         .expect("the instance's result");
     assert_eq!(
-        (hosted.future, hosted.dispatch.number()),
+        (hosted.operation.number(), hosted.dispatch.number()),
         (left, INSTANCE_WORK),
         "instance work keeps its background identity"
     );
@@ -445,7 +451,7 @@ async fn an_idle_turn_does_not_reset_live_byte_charges() {
     table.end_dispatch(owner, 1);
     table.release_idle(owner);
     let next = table.alloc(owner, 2, "upload", 1).unwrap();
-    let space = table.reserve_read(OperationId(next), 2);
+    let space = table.reserve_read(OperationId::from(next), 2);
     tokio::pin!(space);
     assert!(
         futures::poll!(&mut space).is_pending(),
@@ -477,7 +483,10 @@ fn retained_work_does_not_keep_an_abandoned_dispatch_alive_when_idle() {
         t.complete(retained, ResultRecord::Ok(vec![])),
         WakeTarget::Instance(owner)
     );
-    assert_eq!(t.take_background_ready(owner).unwrap().future, retained);
+    assert_eq!(
+        t.take_background_ready(owner).unwrap().operation.number(),
+        retained
+    );
 }
 
 #[test]
@@ -612,7 +621,7 @@ fn a_completed_but_undelivered_result_does_not_outlive_its_dispatch() {
     );
     assert_eq!(
         t.take_ready(owner)
-            .map(|ready| (ready.future, ready.result)),
+            .map(|ready| (ready.operation.number(), ready.result)),
         None,
         "a ready result must not reach the next dispatch"
     );

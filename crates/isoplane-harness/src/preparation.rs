@@ -73,7 +73,7 @@ pub fn dispatch(instance: &mut PrivateStore) -> Completion {
     let record = isoplane_contracts::guest::invocation::GuestDispatch {
         dispatch_id: DispatchId::from_number(1),
         kind: isoplane_contracts::guest::invocation::DispatchKind::Background,
-        cancel_future: 0,
+        cancel_future: isoplane_contracts::identity::OperationId::NONE,
         occupancy_budget_ms: 1000,
         pending_futures_limit: 64,
         now_ms: 0,

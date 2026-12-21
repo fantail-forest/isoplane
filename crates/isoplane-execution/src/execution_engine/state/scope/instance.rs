@@ -6,7 +6,7 @@ use super::runtime::ResidentOperations;
 use super::OperationRuntime;
 use crate::execution_engine::accounting::{reactor::Attribution, ApplicationUsage};
 use crate::execution_engine::state::DispatchAddress;
-use isoplane_contracts::identity::{DispatchId, InstanceId, Revision};
+use isoplane_contracts::identity::{DispatchId, InstanceId, OperationId, Revision};
 use isoplane_sandbox::wasm_sandbox::DispatchScope;
 
 #[cfg(feature = "test-util")]
@@ -289,7 +289,7 @@ impl InstanceExecution {
         &self,
         scope: DispatchScope,
         attribution: Attribution,
-    ) -> u64 {
+    ) -> OperationId {
         let bound = self
             .operations
             .as_ref()
@@ -300,7 +300,7 @@ impl InstanceExecution {
             scope,
             bound.map(|(work, _)| work),
         );
-        cancellation.map_or(0, |id| id.0)
+        cancellation.unwrap_or(OperationId::NONE)
     }
 
     pub(in crate::execution_engine) fn start_background(&self) {

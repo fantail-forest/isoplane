@@ -1174,11 +1174,13 @@ mod timer_tests {
         let futures = context.test_runtime().futures().clone();
         let mut bindings = context.bindings();
         let deadline = |bindings: &mut LivePlatform| {
-            bindings.call_future(GuestImport {
-                import: HostImport::ClockDeadlineIn,
-                payload: &[],
-                scalars: [1_000, 0, 0],
-            })
+            bindings
+                .call_future(GuestImport {
+                    import: HostImport::ClockDeadlineIn,
+                    payload: &[],
+                    scalars: [1_000, 0, 0],
+                })
+                .map_or(0, isoplane_contracts::identity::OperationId::number)
         };
         for _ in 1..isoplane_contracts::guest::native_io::MAX_TIMERS {
             bindings

@@ -59,18 +59,13 @@ impl SliceScheduler {
                     operations::OperationRead::Stale | operations::OperationRead::Pending => None,
                 });
             let empty = isoplane_contracts::guest::result::ResultRecord::Ok(Vec::new());
-            let (future, result) = ready
-                .as_ref()
-                .map_or((0, &empty), |item| (item.future, &item.result));
-            let budget = owner.begin_slice();
-            let outcome = WasmSandbox::run(
-                guard,
-                SliceEntry::Background {
-                    operation: future,
-                    result,
-                },
-                budget,
+            let (operation, result) = ready.as_ref().map_or(
+                (isoplane_contracts::identity::OperationId::NONE, &empty),
+                |item| (item.operation, &item.result),
             );
+            let budget = owner.begin_slice();
+            let outcome =
+                WasmSandbox::run(guard, SliceEntry::Background { operation, result }, budget);
             self.completion
                 .settle(&self.instances.settlement(execution), Ok((&owner, outcome)));
             execution.report_background();

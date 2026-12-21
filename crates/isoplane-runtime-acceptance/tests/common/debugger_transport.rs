@@ -63,7 +63,10 @@ impl PlatformServices for FragmentedReads {
         Ok(result)
     }
 
-    fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
+    fn call_future(
+        &mut self,
+        call: GuestImport<'_>,
+    ) -> Option<isoplane_contracts::identity::OperationId> {
         self.inner.call_future(call)
     }
 
@@ -208,7 +211,7 @@ pub(super) fn first_dispatch(path: &str) -> (GuestDispatch, RemainingBudget) {
                 query: vec![],
                 headers: vec![],
             }),
-            cancel_future: 0,
+            cancel_future: isoplane_contracts::identity::OperationId::NONE,
             occupancy_budget_ms: 180_000,
             pending_futures_limit: 64,
             now_ms: 1,

@@ -19,7 +19,10 @@ impl PlatformServices for NoImports {
     fn slice_clock_ms(&self) -> u64 {
         0
     }
-    fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
+    fn call_future(
+        &mut self,
+        call: GuestImport<'_>,
+    ) -> Option<isoplane_contracts::identity::OperationId> {
         panic!("unexpected {call:?}")
     }
     fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
@@ -88,7 +91,7 @@ fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fres
     let request = GuestDispatch {
         dispatch_id: DispatchId::from_number(1),
         kind: DispatchKind::Background,
-        cancel_future: 0,
+        cancel_future: isoplane_contracts::identity::OperationId::NONE,
         occupancy_budget_ms: 30_000,
         pending_futures_limit: 1,
         now_ms: 1,

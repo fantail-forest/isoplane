@@ -89,7 +89,7 @@ impl DebugDispatch {
     fn resume(
         &mut self,
         dispatch: DispatchId,
-        future: u64,
+        operation: crate::wasm_sandbox::OperationId,
         result: &ResultRecord,
         budget: RemainingBudget,
         started_ns: u64,
@@ -102,7 +102,7 @@ impl DebugDispatch {
         }
         let report = SliceExecutor::execute(
             &mut self.instance,
-            Entry::Wake(dispatch, future, result),
+            Entry::Wake(dispatch, operation, result),
             budget,
             started_ns,
         );

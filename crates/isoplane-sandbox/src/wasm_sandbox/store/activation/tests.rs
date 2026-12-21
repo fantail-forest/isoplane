@@ -391,7 +391,7 @@ fn a_slice_permit_already_holds_its_start_reading() {
             permit,
             SliceEntry::Resume {
                 dispatch: DispatchId::from_number(1),
-                operation: 2,
+                operation: 2.into(),
                 result: &ResultRecord::Ok(vec![]),
             },
             RemainingBudget::default(),

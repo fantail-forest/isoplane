@@ -30,7 +30,7 @@ fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::GuestDispatc
             query: vec![],
             headers: vec![("host".into(), "example.test".into())],
         }),
-        cancel_future: 0,
+        cancel_future: isoplane_contracts::identity::OperationId::NONE,
         occupancy_budget_ms: 30_000,
         pending_futures_limit: 64,
         now_ms: 1_700_000_000_000,
@@ -259,7 +259,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
         .open_fixture(template, Box::new(TestBindings::new(recorder.clone())))
         .expect("the cancellation guest must activate");
     let mut request = http_dispatch(1);
-    request.cancel_future = 42;
+    request.cancel_future = 42.into();
     if let isoplane_contracts::guest::invocation::DispatchKind::Http(http) = &mut request.kind {
         http.path = "/cancel".into();
         http.url = "http://example.test/cancel".into();
@@ -324,7 +324,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
         http.url = "http://example.test/scope".into();
     }
     request.dispatch_id = DispatchId::from_number(request.dispatch_id.number() + 1);
-    request.cancel_future += 1;
+    request.cancel_future = (request.cancel_future.number() + 1).into();
     let result = restored.dispatch(&request, budget);
     let result = acknowledge_response_writes(
         &mut restored,

@@ -11,8 +11,7 @@ use crate::wasm_sandbox::api::{
     ControlSignal, Operation, OperationError, OperationKind, SignalResult,
 };
 use crate::wasm_sandbox::api::{OperationContext, ResourceOwner};
-use isoplane_contracts::guest::invocation::INVALID_FUTURE;
-use isoplane_contracts::identity::{DispatchId, InstanceId};
+use isoplane_contracts::identity::{DispatchId, InstanceId, OperationId};
 
 /// One per instance, moved into the engine at activation.
 pub struct ServingPlatform {
@@ -43,21 +42,16 @@ impl ServingPlatform {
         }
     }
 
-    fn request_turn(&self, dispatch: DispatchId) -> u64 {
+    fn request_turn(&self, dispatch: DispatchId) -> Option<OperationId> {
         let (target, signal) = match dispatch {
-            DispatchId::NONE => return INVALID_FUTURE,
+            DispatchId::NONE => return None,
             DispatchId::BACKGROUND => (self.platform.retained(), ControlSignal::Background),
-            id => match self.platform.dispatch(id) {
-                Some(owner) => (owner, ControlSignal::Continuation),
-                None => return INVALID_FUTURE,
-            },
+            id => (self.platform.dispatch(id)?, ControlSignal::Continuation),
         };
-        let Some(ctx) = self.platform.context_for(&target) else {
-            return INVALID_FUTURE;
-        };
+        let ctx = self.platform.context_for(&target)?;
         match ctx.signal(signal) {
-            SignalResult::ControlId(id) => id.0,
-            SignalResult::BackgroundRequested | SignalResult::Inactive => INVALID_FUTURE,
+            SignalResult::ControlId(id) => Some(id),
+            SignalResult::BackgroundRequested | SignalResult::Inactive => None,
         }
     }
 
@@ -67,13 +61,9 @@ impl ServingPlatform {
         owner: Option<Arc<DispatchScope>>,
         kind: OperationKind,
         start: impl FnOnce(Operation, &DispatchScope),
-    ) -> u64 {
-        let Some(owner) = owner else {
-            return INVALID_FUTURE;
-        };
-        let Some(context) = self.platform.context_for(&owner) else {
-            return INVALID_FUTURE;
-        };
+    ) -> Option<OperationId> {
+        let owner = owner?;
+        let context = self.platform.context_for(&owner)?;
         let Ok(operation) = Operation::begin(context, kind) else {
             #[cfg(feature = "test-util")]
             self.platform.launch_refused();
@@ -82,7 +72,7 @@ impl ServingPlatform {
                 dispatch = owner.id().number(), import = kind.import().name(),
                 "pending-futures cap refused an operation"
             );
-            return INVALID_FUTURE;
+            return None;
         };
         let id = operation.id();
         if self.work_cancelled(&owner) {
@@ -90,7 +80,7 @@ impl ServingPlatform {
         } else {
             start(operation, &owner);
         }
-        id.0
+        Some(id)
     }
 
     #[cfg(feature = "rust-guests")]
@@ -167,7 +157,7 @@ impl PlatformServices for ServingPlatform {
         self.platform.resources.apply(request, self)
     }
 
-    fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
+    fn call_future(&mut self, call: GuestImport<'_>) -> Option<OperationId> {
         match call.import {
             HostImport::DispatchReady => {
                 self.request_turn(DispatchId::from_number(call.scalars[0]))
@@ -181,9 +171,7 @@ impl PlatformServices for ServingPlatform {
                 },
             ),
             HostImport::RespWrite => {
-                let Some(handle) = ResponseHandle::from_guest(call.scalars[0] as u32) else {
-                    return INVALID_FUTURE;
-                };
+                let handle = ResponseHandle::from_guest(call.scalars[0] as u32)?;
                 let streams = self.platform.streams();
                 let owner = streams
                     .owner(&handle)
@@ -245,7 +233,7 @@ impl PlatformServices for ServingPlatform {
             ),
             _ => {
                 self.platform.latch_trap(TrapCode::Protocol);
-                INVALID_FUTURE
+                None
             }
         }
     }

@@ -181,7 +181,10 @@ impl PlatformAbstractionLayer {
             Services::Initialization(bindings) => bindings.native_io(request),
         }
     }
-    fn call_future(&mut self, call: GuestImport<'_>) -> Result<u64, BindingError> {
+    fn call_future(
+        &mut self,
+        call: GuestImport<'_>,
+    ) -> Result<Option<super::OperationId>, BindingError> {
         match &mut self.services {
             Services::Runtime(bindings) => Ok(bindings.call_future(call)),
             Services::Initialization(_) => Err(BindingError::Unsupported(call.import.name())),

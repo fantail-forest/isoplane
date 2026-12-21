@@ -61,7 +61,7 @@ fn record() -> GuestDispatch {
             query: vec![],
             headers: vec![],
         }),
-        cancel_future: 0,
+        cancel_future: isoplane_contracts::identity::OperationId::NONE,
         occupancy_budget_ms: DEBUG_BUDGET_MS,
         pending_futures_limit: 64,
         now_ms: 1,

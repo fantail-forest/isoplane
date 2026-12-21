@@ -238,7 +238,7 @@ impl SliceScheduler {
                 guard,
                 SliceEntry::Resume {
                     dispatch: ready.dispatch,
-                    operation: ready.future,
+                    operation: ready.operation,
                     result: &ready.result,
                 },
                 budget,

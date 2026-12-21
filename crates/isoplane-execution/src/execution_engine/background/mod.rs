@@ -207,7 +207,7 @@ impl BackgroundWork {
         let record = GuestDispatch {
             dispatch_id: DispatchId::BACKGROUND,
             kind: DispatchKind::Background,
-            cancel_future: 0,
+            cancel_future: isoplane_contracts::identity::OperationId::NONE,
             occupancy_budget_ms: occupancy_ms,
             pending_futures_limit,
             now_ms: crate::execution_engine::accounting::wall_millis(),

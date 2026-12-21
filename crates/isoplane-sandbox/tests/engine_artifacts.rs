@@ -55,7 +55,7 @@ fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::GuestDispatc
             query: vec![],
             headers: vec![("host".into(), "example.test".into())],
         }),
-        cancel_future: 0,
+        cancel_future: isoplane_contracts::identity::OperationId::NONE,
         occupancy_budget_ms: 30_000,
         pending_futures_limit: 64,
         now_ms: 1_700_000_000_000,

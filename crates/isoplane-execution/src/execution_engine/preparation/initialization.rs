@@ -293,7 +293,7 @@ impl Attempt {
                     (InitializationTurn::Collect, _) => InitializationStep::Collect,
                     (InitializationTurn::Resume, Some(ready)) => InitializationStep::Resume {
                         owner,
-                        operation: ready.future,
+                        operation: ready.operation,
                         result: &ready.result,
                     },
                     _ => return Err(CaptureError::NoWake),

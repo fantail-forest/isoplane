@@ -72,11 +72,14 @@ impl PlatformServices for TestBindings {
         self.memory_limit_bytes
     }
 
-    fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
+    fn call_future(
+        &mut self,
+        call: GuestImport<'_>,
+    ) -> Option<isoplane_contracts::identity::OperationId> {
         self.note(&call);
         if call.import == HostImport::DispatchReady && call.scalars[0] == u64::MAX {
             self.rec.ready_slices.lock().push_back((u64::MAX, 0));
-            return 0;
+            return None;
         }
         let id = self.next_future;
         self.next_future += 1;
@@ -106,7 +109,7 @@ impl PlatformServices for TestBindings {
                 .lock()
                 .push_back((id, call.payload.len() as u32));
         }
-        id
+        Some(id.into())
     }
 
     fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {

@@ -49,7 +49,10 @@ impl PlatformServices for Readiness {
         }
         Ok(Response::Ready(self.calls > 1))
     }
-    fn call_future(&mut self, _: GuestImport<'_>) -> u64 {
+    fn call_future(
+        &mut self,
+        _: GuestImport<'_>,
+    ) -> Option<isoplane_contracts::identity::OperationId> {
         panic!("unexpected future")
     }
     fn call_sync(&mut self, _: GuestImport<'_>) -> i64 {

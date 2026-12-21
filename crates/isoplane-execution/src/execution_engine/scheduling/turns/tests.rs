@@ -718,7 +718,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
             guard,
             SliceEntry::Resume {
                 dispatch: DispatchId::from_number(1),
-                operation: 0,
+                operation: 0.into(),
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
             },
             first_owner.begin_slice(),

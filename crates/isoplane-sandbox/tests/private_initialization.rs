@@ -69,7 +69,7 @@ fn a_late_initializer_wake_cannot_enter_the_next_attempt() {
     let result = ResultRecord::Ok(vec![]);
     let wake = InitializationStep::Resume {
         owner: old,
-        operation: 1,
+        operation: 1.into(),
         result: &result,
     };
     assert!(matches!(

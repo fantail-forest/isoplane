@@ -7,7 +7,10 @@ struct Unused;
 impl PlatformServices for Unused {
     fn begin_slice(&mut self) {}
     fn end_slice(&mut self) {}
-    fn call_future(&mut self, _: crate::wasm_sandbox::GuestImport<'_>) -> u64 {
+    fn call_future(
+        &mut self,
+        _: crate::wasm_sandbox::GuestImport<'_>,
+    ) -> Option<isoplane_contracts::identity::OperationId> {
         panic!("a refused activation must not run the guest")
     }
 

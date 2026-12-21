@@ -7,15 +7,7 @@ use isoplane_contracts::{
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::task::AbortHandle;
 
-/// A guest-visible operation number. Zero is reserved for a refused launch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct OperationId(pub u64);
-
-impl From<u64> for OperationId {
-    fn from(id: u64) -> Self {
-        Self(id)
-    }
-}
+pub use isoplane_contracts::identity::OperationId;
 
 /// One lifetime of an execution scope, distinct even across private initializers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

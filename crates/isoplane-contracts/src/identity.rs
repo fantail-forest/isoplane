@@ -88,6 +88,28 @@ impl fmt::Display for Revision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct BaselineId(pub [u8; 32]);
 
+/// A guest-visible operation label. A label alone confers no right to
+/// settle an operation. The callback checks its scope and generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(transparent)]
+pub struct OperationId(u64);
+
+impl OperationId {
+    /// The guest record has no cancellation operation, or this background
+    /// turn was requested without a completed operation.
+    pub const NONE: Self = Self(crate::guest::invocation::INVALID_FUTURE);
+
+    pub const fn number(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for OperationId {
+    fn from(number: u64) -> Self {
+        Self(number)
+    }
+}
+
 /// An instance's guest-visible dispatch label. This can select existing work
 /// within a store, but confers no authority outside it. Host correlation uses
 /// InvocationId even when multiple turns share the background label.

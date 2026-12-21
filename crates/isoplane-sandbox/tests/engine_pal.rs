@@ -16,7 +16,7 @@ fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::GuestDispatc
             query: vec![],
             headers: vec![("host".into(), "example.test".into())],
         }),
-        cancel_future: 0,
+        cancel_future: isoplane_contracts::identity::OperationId::NONE,
         occupancy_budget_ms: 30_000,
         pending_futures_limit: 64,
         now_ms: 1_700_000_000_000,
@@ -70,8 +70,11 @@ mod native_readiness {
         fn slice_clock_ms(&self) -> u64 {
             1
         }
-        fn call_future(&mut self, _: GuestImport<'_>) -> u64 {
-            0
+        fn call_future(
+            &mut self,
+            _: GuestImport<'_>,
+        ) -> Option<isoplane_contracts::identity::OperationId> {
+            None
         }
         fn call_sync(&mut self, _: GuestImport<'_>) -> i64 {
             0
@@ -140,7 +143,7 @@ mod native_readiness {
                         query: vec![],
                         headers: vec![],
                     }),
-                    cancel_future: 0,
+                    cancel_future: isoplane_contracts::identity::OperationId::NONE,
                     occupancy_budget_ms: 30_000,
                     pending_futures_limit: 64,
                     now_ms: 1,

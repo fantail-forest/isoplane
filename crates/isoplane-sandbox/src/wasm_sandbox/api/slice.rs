@@ -21,12 +21,12 @@ pub enum SliceEntry<'work> {
     Start(&'work GuestDispatch),
     /// Instance work uses the guest's reserved background dispatch.
     Background {
-        operation: u64,
+        operation: super::OperationId,
         result: &'work ResultRecord,
     },
     Resume {
         dispatch: DispatchId,
-        operation: u64,
+        operation: super::OperationId,
         result: &'work ResultRecord,
     },
 }

@@ -23,7 +23,11 @@ use std::time::Instant;
 pub(crate) enum Entry<'a> {
     Handle(&'a GuestDispatch),
     /// The dispatch the slice runs, the completed future and its result.
-    Wake(DispatchId, u64, &'a ResultRecord),
+    Wake(
+        DispatchId,
+        crate::wasm_sandbox::OperationId,
+        &'a ResultRecord,
+    ),
     GcHint(u8),
     Initialize,
     InitializeRuntime,

@@ -556,7 +556,7 @@ mod tests {
             permit,
             SliceEntry::Resume {
                 dispatch: DispatchId::from_number(1),
-                operation: 1,
+                operation: 1.into(),
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
             },
             RemainingBudget::default(),
@@ -582,7 +582,7 @@ mod tests {
             permit,
             SliceEntry::Resume {
                 dispatch: DispatchId::from_number(1),
-                operation: 1,
+                operation: 1.into(),
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
             },
             RemainingBudget::default(),

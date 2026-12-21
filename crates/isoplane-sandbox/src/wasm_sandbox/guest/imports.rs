@@ -83,7 +83,7 @@ fn define(
         if let Some(slot) = results.first_mut() {
             let value = match result {
                 HostResult::Immediate(value) => value,
-                HostResult::Pending(id) => id.0,
+                HostResult::Pending(id) => id.number(),
                 HostResult::Refused => INVALID_FUTURE,
             };
             *slot = match signature.results[0] {

@@ -181,19 +181,23 @@ impl Rig {
             body: vec![],
         })
         .expect("the fetch request must encode");
-        self.bindings.call_future(GuestImport {
-            import: HostImport::HttpFetch,
-            payload: &payload,
-            scalars: [0; 3],
-        })
+        self.bindings
+            .call_future(GuestImport {
+                import: HostImport::HttpFetch,
+                payload: &payload,
+                scalars: [0; 3],
+            })
+            .map_or(0, isoplane_contracts::identity::OperationId::number)
     }
 
     pub fn read(&mut self, handle: u32, max_len: usize) -> u64 {
-        self.bindings.call_future(GuestImport {
-            import: HostImport::HttpBodyRead,
-            payload: &[],
-            scalars: [u64::from(handle), max_len as u64, 0],
-        })
+        self.bindings
+            .call_future(GuestImport {
+                import: HostImport::HttpBodyRead,
+                payload: &[],
+                scalars: [u64::from(handle), max_len as u64, 0],
+            })
+            .map_or(0, isoplane_contracts::identity::OperationId::number)
     }
 
     pub async fn wait_ready(&self) {
@@ -206,7 +210,8 @@ impl Rig {
         loop {
             if let Some(ready) = self.runtime.futures().take_ready(self.ctx.instance()) {
                 assert_eq!(
-                    ready.future, id,
+                    ready.operation.number(),
+                    id,
                     "the host must deliver the requested operation's result"
                 );
                 return match ready.result {

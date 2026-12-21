@@ -382,10 +382,10 @@ mod tests {
         }
         assert_eq!(*signals.0.lock(), [instance, instance]);
         let resumed = table.take_ready(instance).unwrap();
-        assert_eq!(resumed.future, yielded.0);
+        assert_eq!(resumed.operation, yielded);
         assert_eq!(resumed.result, ResultRecord::Ok(Vec::new()));
         let cancelled = table.take_ready(instance).unwrap();
-        assert_eq!(cancelled.future, cancel.0);
+        assert_eq!(cancelled.operation, cancel);
         assert_eq!(cancelled.result, ResultRecord::Err(FutureError::Cancelled));
         assert!(!table.end_dispatch(instance, 3));
         let replacement = make(owner);
@@ -399,7 +399,7 @@ mod tests {
             assert_eq!(init.signal(control), Inactive);
         }
         assert_eq!(init.discard_id(new), Stale);
-        assert_eq!(table.take_ready(instance).unwrap().future, new.0);
+        assert_eq!(table.take_ready(instance).unwrap().operation, new);
         assert_eq!(*signals.0.lock(), [instance, instance, instance]);
     }
 
@@ -529,9 +529,9 @@ mod tests {
         let control = table.alloc_cancellation(instance, 3);
         assert_ne!(control, mislabeled);
         assert_eq!(port.register(Socket), Err(OperationError::Quota));
-        assert!(table.cancel_owned(instance, OperationId(mislabeled)));
+        assert!(table.cancel_owned(instance, OperationId::from(mislabeled)));
         let ticket = port.register(Socket).unwrap();
-        assert_ne!(control, ticket.id.0);
+        assert_ne!(control, ticket.id.number());
         assert_eq!(port.ready(ticket, Ok(value())), Accepted);
         let next = port.register(Socket).unwrap();
         assert_eq!(port.discard(ticket), Accepted);
@@ -641,7 +641,7 @@ mod tests {
             assert_eq!(refused.ready(stale, Ok(value())), Stale);
             assert_eq!(refused.discard(stale), Stale);
             let kept = table.take_ready(instance).unwrap();
-            assert_eq!(kept.future, first.id.0);
+            assert_eq!(kept.operation, first.id);
             assert_eq!(kept.result, result());
             assert_eq!(table.existing(instance).unwrap().budget.used(), 1);
             assert!(!table.has_ready(instance));

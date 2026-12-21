@@ -206,7 +206,7 @@ mod tests {
             );
             assert_eq!(
                 bindings.call_future(call("req_body_read", &[], [1, owner, 0])),
-                crate::execution_engine::operations::INVALID_FUTURE
+                None
             );
         }
         assert!(!second_stream.has_started());
@@ -246,7 +246,7 @@ mod tests {
             .await
             .expect("upload completion");
             assert_eq!(
-                (ready.future, ready.dispatch.number(), ready.result),
+                (Some(ready.operation), ready.dispatch.number(), ready.result),
                 (id, owner, ResultRecord::Ok(bytes.to_vec()))
             );
             let head = postcard::to_allocvec(&ResponseHead {
@@ -261,7 +261,10 @@ mod tests {
             let ready = futures
                 .take_ready(context.instance())
                 .expect("buffered write completion");
-            assert_eq!((ready.future, ready.dispatch.number()), (write, owner));
+            assert_eq!(
+                (Some(ready.operation), ready.dispatch.number()),
+                (write, owner)
+            );
             assert_eq!(
                 context
                     .test_platform()

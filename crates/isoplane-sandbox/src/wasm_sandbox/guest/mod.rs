@@ -138,7 +138,7 @@ impl GuestInterface {
                 let (ptr, len) = self.handoff(&mut guard, &bytes)?;
                 Ok(guard.invoke(&self.f_handle, (ptr, len))? as u64)
             }
-            Entry::Wake(dispatch, future, res) => {
+            Entry::Wake(dispatch, operation, res) => {
                 let record = isoplane_contracts::guest::result::WakeRecord {
                     dispatch: dispatch.number(),
                     result: res,
@@ -148,7 +148,7 @@ impl GuestInterface {
                     .map_err(wasmtime::Error::new)
                     .context("encoding wake record")?;
                 let (ptr, len) = self.handoff(&mut guard, &bytes)?;
-                Ok(guard.invoke(&self.f_wake, (future as i64, ptr, len))? as u64)
+                Ok(guard.invoke(&self.f_wake, (operation.number() as i64, ptr, len))? as u64)
             }
             Entry::GcHint(pressure) => {
                 if let Some(f) = &self.f_gc_hint {

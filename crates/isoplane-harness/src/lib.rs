@@ -441,7 +441,7 @@ impl ReturnedGuest {
             &GuestDispatch {
                 dispatch_id,
                 kind: DispatchKind::Http(request),
-                cancel_future: 0,
+                cancel_future: isoplane_contracts::identity::OperationId::NONE,
                 occupancy_budget_ms: self
                     .context
                     .test_platform()
@@ -479,7 +479,7 @@ impl ReturnedGuest {
     /// completion to the guest restored on another thread.
     pub async fn wake(&mut self, reactor: &Reactor) -> SliceReport {
         let ready = self.await_completion(reactor).await;
-        self.restore_and_wake(ready.future, &ready.result, WakePath::Direct)
+        self.restore_and_wake(ready.operation.number(), &ready.result, WakePath::Direct)
     }
 
     /// Polls the saved guest without delivering a host completion.
@@ -491,7 +491,11 @@ impl ReturnedGuest {
     /// on another worker before waking. Host resources stay in the same context.
     pub async fn wake_through_delta(&mut self, reactor: &Reactor) -> SliceReport {
         let ready = self.await_completion(reactor).await;
-        self.restore_and_wake(ready.future, &ready.result, WakePath::ThroughDelta)
+        self.restore_and_wake(
+            ready.operation.number(),
+            &ready.result,
+            WakePath::ThroughDelta,
+        )
     }
 
     /// Restores the parked guest from a local snapshot and polls its ready
@@ -749,7 +753,7 @@ mod completion_tests {
             reactor
                 .futures
                 .take_ready(owner)
-                .map(|ready| (ready.future, ready.result))
+                .map(|ready| (ready.operation.number(), ready.result))
                 .expect("retained result"),
             (retained, ResultRecord::Ok(vec![0; limit]))
         );
@@ -757,7 +761,7 @@ mod completion_tests {
             reactor
                 .futures
                 .take_ready(owner)
-                .map(|ready| (ready.future, ready.result))
+                .map(|ready| (ready.operation.number(), ready.result))
                 .expect("rejected result"),
             (
                 shed,
@@ -804,7 +808,7 @@ mod completion_tests {
                 waiter
                     .as_mut()
                     .poll(&mut context)
-                    .map(|ready| (ready.future, ready.result)),
+                    .map(|ready| (ready.operation.number(), ready.result)),
                 Poll::Ready((id, ResultRecord::Ok(vec![7]))),
                 "each ready completion must be delivered even when wake permits coalesce"
             );
@@ -832,7 +836,7 @@ mod completion_tests {
             waiter
                 .as_mut()
                 .poll(&mut context)
-                .map(|ready| (ready.future, ready.result)),
+                .map(|ready| (ready.operation.number(), ready.result)),
             Poll::Pending,
             "a stale notification must wait for a real completion"
         );
@@ -842,7 +846,7 @@ mod completion_tests {
             waiter
                 .as_mut()
                 .poll(&mut context)
-                .map(|ready| (ready.future, ready.result)),
+                .map(|ready| (ready.operation.number(), ready.result)),
             Poll::Ready((pending, ResultRecord::Ok(vec![7]))),
             "the replacement completion must still wake its guest"
         );

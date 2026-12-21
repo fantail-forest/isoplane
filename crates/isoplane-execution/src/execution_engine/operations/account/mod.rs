@@ -105,7 +105,7 @@ impl OperationNotice {
 #[derive(Debug)]
 pub struct Ready {
     _charge: ByteCharge,
-    pub future: u64,
+    pub operation: OperationId,
     pub dispatch: DispatchId,
     pub result: ResultRecord,
     pub waited: Option<std::time::Duration>,

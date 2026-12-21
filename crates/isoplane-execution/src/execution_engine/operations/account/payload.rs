@@ -146,7 +146,7 @@ impl Payload {
         let mut charge = reserved.unwrap_or_else(|| account.budget.empty());
         let bytes = record.heap_bytes();
         if !charge.resize(bytes) {
-            tracing::warn!(instance = %account.instance(), future = key.id().0,
+            tracing::warn!(instance = %account.instance(), future = key.id().number(),
                 limit_bytes = account.budget.limit, result_bytes = bytes,
                 "instance buffered-result byte limit exceeded");
             return Self::error(&account.budget, FutureError::BufferLimit);

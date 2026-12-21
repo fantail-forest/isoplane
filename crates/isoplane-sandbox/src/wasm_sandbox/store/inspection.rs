@@ -36,7 +36,7 @@ pub trait StoreBackend {
         self.exercise(
             SliceEntry::Resume {
                 dispatch,
-                operation,
+                operation: operation.into(),
                 result,
             },
             budget,
@@ -167,7 +167,10 @@ pub(super) struct Quiet;
 impl PlatformServices for Quiet {
     fn begin_slice(&mut self) {}
     fn end_slice(&mut self) {}
-    fn call_future(&mut self, _: GuestImport<'_>) -> u64 {
+    fn call_future(
+        &mut self,
+        _: GuestImport<'_>,
+    ) -> Option<isoplane_contracts::identity::OperationId> {
         panic!("unexpected host call")
     }
     fn call_sync(&mut self, _: GuestImport<'_>) -> i64 {

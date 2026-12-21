@@ -327,8 +327,8 @@ impl isoplane_sandbox::wasm_sandbox::testing::PlatformServices for RestoredResou
     fn call_future(
         &mut self,
         _call: isoplane_sandbox::wasm_sandbox::testing::GuestImport<'_>,
-    ) -> u64 {
-        0
+    ) -> Option<isoplane_contracts::identity::OperationId> {
+        None
     }
     fn call_sync(
         &mut self,

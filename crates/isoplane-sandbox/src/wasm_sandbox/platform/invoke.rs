@@ -10,7 +10,6 @@ use isoplane_contracts::guest::{
         BufSpec, HostImport, ImportDef, ImportKind, MAX_ABORT_MESSAGE_BYTES, MAX_IN_BUFFER_BYTES,
         MAX_OUT_BUFFER_BYTES,
     },
-    invocation::INVALID_FUTURE,
     native_io::canonical::Definition,
 };
 use wasmtime::Result;
@@ -126,11 +125,7 @@ impl PlatformAbstractionLayer {
                 let id = platform.call_future(call)?;
                 let clock = platform.slice_clock_ms();
                 ctx.advance_clock(clock);
-                Ok(if id == INVALID_FUTURE {
-                    HostResult::Refused
-                } else {
-                    HostResult::Pending(OperationId(id))
-                })
+                Ok(id.map_or(HostResult::Refused, HostResult::Pending))
             }
         }
     }

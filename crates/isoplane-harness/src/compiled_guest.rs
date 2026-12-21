@@ -142,7 +142,10 @@ mod tests {
     impl PlatformServices for NoImports {
         fn begin_slice(&mut self) {}
         fn end_slice(&mut self) {}
-        fn call_future(&mut self, _: GuestImport<'_>) -> u64 {
+        fn call_future(
+            &mut self,
+            _: GuestImport<'_>,
+        ) -> Option<isoplane_contracts::identity::OperationId> {
             panic!("the memory fixture has no host imports")
         }
 
