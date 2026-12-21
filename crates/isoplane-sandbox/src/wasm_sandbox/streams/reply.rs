@@ -5,11 +5,11 @@ use std::sync::{Arc, OnceLock};
 use crate::wasm_sandbox::api::OperationError;
 use async_trait::async_trait;
 use isoplane_contracts::guest::invocation::ResponseHead;
-use isoplane_contracts::streams::{BodyReader, Disposition, Reply, ReplyReader};
+use isoplane_contracts::streams::{
+    BodyReader, Disposition, Reply, ReplyHead, ReplyReader, StreamError,
+};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
-
-use isoplane_contracts::streams::{ReplyHead, StreamError};
 
 /// The reason the requester asks the execution owner to settle a reply.
 /// Suppression remains provisional until the boundary acknowledges it.
@@ -59,7 +59,9 @@ impl State {
     fn check_reader(&self) -> Result<(), StreamError> {
         match &self.end {
             Some(ReplyEnd::Disconnected) => Err(StreamError::Cancelled),
-            Some(ReplyEnd::Failed(error)) => Err(StreamError::Failed(error.clone())),
+            Some(ReplyEnd::Failed(error)) => {
+                Err(StreamError::Transport(std::io::Error::other(error.clone())))
+            }
             None | Some(ReplyEnd::Suppressed(_)) => Ok(()),
         }
     }
@@ -176,7 +178,7 @@ impl ReplyStream {
         matches!(self.state.lock().end, Some(ReplyEnd::Disconnected))
     }
 
-    pub(super) fn start(&self, head: &ResponseHead) -> Result<(), OperationError> {
+    pub(super) fn start(&self, head: &ResponseHead) -> Result<(), StreamError> {
         self.publish(
             ReplyHead {
                 status: head.status,
@@ -192,7 +194,7 @@ impl ReplyStream {
         status: u16,
         headers: Vec<(String, String)>,
         body: bytes::Bytes,
-    ) -> Result<(), OperationError> {
+    ) -> Result<(), StreamError> {
         self.publish(
             ReplyHead { status, headers },
             Some(body.len() as u64),
@@ -205,15 +207,13 @@ impl ReplyStream {
         head: ReplyHead,
         remaining: Option<u64>,
         body: Option<bytes::Bytes>,
-    ) -> Result<(), OperationError> {
+    ) -> Result<(), StreamError> {
         let mut state = self.state.lock();
         if matches!(state.end, Some(ReplyEnd::Disconnected)) {
-            return Err(OperationError::Cancelled);
+            return Err(StreamError::Cancelled);
         }
         if state.head.is_some() || state.finished {
-            return Err(OperationError::Denied(
-                "a response has already started".into(),
-            ));
+            return Err(StreamError::InvalidHead);
         }
         state.head = Some(head);
         state.remaining_bytes = remaining;
@@ -489,7 +489,7 @@ impl BodyReader for StreamingBody {
         self.transport.state.lock().remaining_bytes
     }
 
-    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, StreamError> {
         loop {
             let changed = self.transport.readable.notified();
             tokio::pin!(changed);
@@ -525,10 +525,7 @@ impl BodyReader for StreamingBody {
 }
 #[async_trait]
 impl ReplyReader for StreamingBody {
-    async fn finish(
-        self: Box<Self>,
-        disposition: Disposition,
-    ) -> Result<(), isoplane_contracts::streams::StreamError> {
+    async fn finish(self: Box<Self>, disposition: Disposition) -> Result<(), StreamError> {
         self.transport.request_disposition(disposition);
         self.transport.await_settlement().await
     }

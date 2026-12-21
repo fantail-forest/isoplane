@@ -168,9 +168,9 @@ fn parse_query(q: &str) -> Vec<(String, String)> {
 
 fn classify(error: hyper::Error) -> StreamError {
     if error.is_closed() || error.is_incomplete_message() || error.is_canceled() {
-        StreamError::Disconnected
+        StreamError::Closed
     } else {
-        StreamError::Io(std::io::Error::other(error))
+        StreamError::Transport(std::io::Error::other(error))
     }
 }
 
@@ -187,7 +187,7 @@ impl BodyReader for UploadBody {
         self.body.size_hint().exact()
     }
 
-    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, StreamError> {
         loop {
             let next = tokio::time::timeout(self.idle, self.body.frame())
                 .await
@@ -195,7 +195,7 @@ impl BodyReader for UploadBody {
                     self.expired.cancel();
                     self.cancel.cancel();
                 })
-                .map_err(|_| StreamError::UploadTimeout)?;
+                .map_err(|_| StreamError::Timeout)?;
             let Some(frame) = next else { return Ok(None) };
             let frame = frame
                 .map_err(classify)

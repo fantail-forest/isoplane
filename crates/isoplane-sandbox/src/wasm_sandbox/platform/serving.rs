@@ -17,6 +17,7 @@ use crate::wasm_sandbox::api::{
 };
 use crate::wasm_sandbox::api::{NativeIo, OperationContext};
 use isoplane_contracts::identity::{DispatchId, OperationId};
+use isoplane_contracts::streams::StreamError;
 
 /// One per instance, moved into the engine at activation.
 pub struct ServingPlatform {
@@ -423,22 +424,11 @@ impl ServingPlatform {
         }
     }
 
-    fn response_refused(
-        &self,
-        owner: DispatchId,
-        error: crate::wasm_sandbox::streams::ResponseError,
-    ) -> i64 {
-        use crate::wasm_sandbox::streams::ResponseError;
+    fn response_refused(&self, owner: DispatchId, error: StreamError) -> i64 {
         let code = match error {
-            ResponseError::Cancelled => return 0,
-            ResponseError::Malformed(_)
-            | ResponseError::NoSuchHandle
-            | ResponseError::AlreadyFinished => {
-                isoplane_contracts::guest::status::TrapCode::Protocol
-            }
-            ResponseError::BufferLimit | ResponseError::HandleLimit => {
-                isoplane_contracts::guest::status::TrapCode::OutOfMemory
-            }
+            StreamError::Cancelled | StreamError::Timeout | StreamError::Transport(_) => return 0,
+            StreamError::InvalidHead | StreamError::Closed => TrapCode::Protocol,
+            StreamError::Quota => TrapCode::OutOfMemory,
         };
         tracing::warn!(tenant = %self.platform.tenant(), instance = %self.platform.instance(),
             dispatch = owner.number(), %error, "response creation refused");

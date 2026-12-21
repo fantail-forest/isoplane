@@ -6,7 +6,7 @@ use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Body as HttpBodyTrait, Frame, SizeHint};
 use hyper::header::{HeaderName, HeaderValue, CONTENT_LENGTH};
 use hyper::{Method, Response, StatusCode};
-use isoplane_contracts::streams::{Disposition, Reply};
+use isoplane_contracts::streams::{Disposition, Reply, StreamError};
 
 use super::headers::strip_connection_headers;
 use super::Body;
@@ -104,7 +104,7 @@ impl<G: Unpin> HttpBodyTrait for GuardedBody<G> {
 pub(crate) async fn guest_stream_response(method: &Method, reply: Reply) -> Response<Body> {
     let response = match guest_head(reply.head().status, &reply.head().headers) {
         Ok(response) => response,
-        Err(()) => return host_response(StatusCode::BAD_GATEWAY, &[]),
+        Err(_) => return host_response(StatusCode::BAD_GATEWAY, &[]),
     };
     if permits_body(method, response.status()) {
         return response.map(|()| streaming(reply));
@@ -127,7 +127,10 @@ fn permits_body(method: &Method, status: StatusCode) -> bool {
         )
 }
 
-fn guest_head(status: u16, guest_headers: &[(String, String)]) -> Result<Response<()>, ()> {
+fn guest_head(
+    status: u16,
+    guest_headers: &[(String, String)],
+) -> Result<Response<()>, StreamError> {
     use isoplane_contracts::guest::invocation::{MAX_GUEST_HEADERS, MAX_GUEST_HEADER_BYTES};
     let fits = guest_headers.len() <= MAX_GUEST_HEADERS
         && guest_headers
@@ -138,7 +141,7 @@ fn guest_head(status: u16, guest_headers: &[(String, String)]) -> Result<Respons
             .is_some();
     if !fits {
         tracing::warn!(status, "guest response exceeds header limits");
-        return Err(());
+        return Err(StreamError::Quota);
     }
     let mut b = Response::builder().status(status);
     for (k, v) in guest_headers {
@@ -157,7 +160,7 @@ fn guest_head(status: u16, guest_headers: &[(String, String)]) -> Result<Respons
                     status,
                     "guest reply cannot be an interim response or protocol upgrade"
                 );
-                return Err(());
+                return Err(StreamError::InvalidHead);
             }
             // The guest has no authority over wire framing. HEAD and 304 may omit
             // length metadata, since we cannot verify a corresponding GET response.
@@ -166,7 +169,7 @@ fn guest_head(status: u16, guest_headers: &[(String, String)]) -> Result<Respons
         }
         Err(e) => {
             tracing::warn!(error = %e, "guest reply carried a status or header HTTP cannot express");
-            Err(())
+            Err(StreamError::InvalidHead)
         }
     }
 }
@@ -244,9 +247,7 @@ mod tests {
                 self.requested
                     .send(disposition)
                     .expect("observe the proxy's typed framing disposition");
-                self.acknowledged
-                    .await
-                    .map_err(|_| isoplane_contracts::streams::StreamError::Disconnected)?;
+                self.acknowledged.await.map_err(|_| StreamError::Closed)?;
                 Ok(())
             }
         }

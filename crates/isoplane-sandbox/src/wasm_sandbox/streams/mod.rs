@@ -2,9 +2,10 @@
 //! Execution takes the reply during settlement. Requester loss, failure,
 //! and intentional body suppression stay distinct until then.
 mod handles;
+#[cfg(not(feature = "test-util"))]
+use handles::ResponseError;
 #[cfg(feature = "test-util")]
-pub use handles::Response;
-pub use handles::ResponseError;
+pub use handles::{Response, ResponseError};
 mod output;
 mod reply;
 pub use output::ReplyOutput;
@@ -15,6 +16,7 @@ pub use upload::UploadReader;
 use super::api::{Operation, OperationError, OperationExecutor, OperationResult, OperationValue};
 use handles::ReplyHandles;
 use isoplane_contracts::identity::{DispatchId, InvocationId};
+use isoplane_contracts::streams::StreamError;
 use parking_lot::Mutex;
 use std::sync::{Arc, OnceLock};
 
@@ -252,12 +254,12 @@ impl RequestStreams {
         cancellation_observed: bool,
         payload: &[u8],
         executor: Option<&OperationExecutor>,
-    ) -> Result<ResponseHandle, ResponseError> {
+    ) -> Result<ResponseHandle, StreamError> {
         let stream = exchange.reply();
         let mut responses = self.replies.lock();
         // A budget grace period by itself still permits a successful reply.
         if cancellation_observed && stream.as_ref().is_some_and(|s| s.is_cancelled()) {
-            return responses.cancelled(exchange.dispatch);
+            return responses.cancelled(exchange.dispatch).map_err(Into::into);
         }
         let handle = responses.open(exchange.dispatch, payload)?;
         if let Some(stream) = stream {
@@ -275,15 +277,10 @@ impl RequestStreams {
                         }
                     }
                     // The requester left before the guest could observe cancellation.
-                    Err(OperationError::Cancelled) => responses.discard_output(handle),
+                    Err(StreamError::Cancelled) => responses.discard_output(handle),
                     Err(error) => {
                         responses.take(handle);
-                        tracing::warn!(
-                            dispatch = exchange.dispatch.number(),
-                            ?error,
-                            "response start refused"
-                        );
-                        return Err(ResponseError::AlreadyFinished);
+                        return Err(error);
                     }
                 }
             }

@@ -231,7 +231,7 @@ imports! {
     HttpBodyRead("http_body_read", Http, future(&[I32, I32]),
         "reads the next chunk of an outbound response body through a host future", buf: BufSpec::None),
     FutureCancel("future_cancel", Core, sync(Sig { params: &[I64], results: &[] }),
-        "releases this instance's future and aborts its host operation; unknown, completed, or foreign-instance ids have no effect", buf: BufSpec::None, managed: true),
+        "discards this instance's pending or ready but undelivered result and aborts pending work. Unknown, delivered and foreign-instance ids have no effect", buf: BufSpec::None, managed: true),
     ReqBodyRead("req_body_read", Http, future(&[I32, I64]),
         "reads at most max bytes from the named dispatch's upload; max is positive, empty bytes mean EOF", buf: BufSpec::None, managed: true),
     ReqBodyCanHaveBody("req_body_can_have_body", Http, sync(Sig { params: &[I64], results: &[I32] }),

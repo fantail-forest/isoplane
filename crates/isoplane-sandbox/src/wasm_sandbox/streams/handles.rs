@@ -1,6 +1,7 @@
 use super::ResponseHandle;
 use crate::wasm_sandbox::api::RetainedBytes;
 use isoplane_contracts::identity::DispatchId;
+use isoplane_contracts::streams::StreamError;
 use std::collections::HashMap;
 use std::mem::size_of;
 
@@ -331,6 +332,17 @@ pub enum ResponseError {
     /// The head does not satisfy the complete canonical wire encoding.
     #[error("malformed response head: {0}")]
     Malformed(postcard::Error),
+}
+
+impl From<ResponseError> for StreamError {
+    fn from(error: ResponseError) -> Self {
+        match error {
+            ResponseError::NoSuchHandle | ResponseError::AlreadyFinished => Self::Closed,
+            ResponseError::Cancelled => Self::Cancelled,
+            ResponseError::Malformed(_) => Self::InvalidHead,
+            ResponseError::HandleLimit | ResponseError::BufferLimit => Self::Quota,
+        }
+    }
 }
 
 // ResponseHead owns its buffers, so the admission pass uses the same Serde

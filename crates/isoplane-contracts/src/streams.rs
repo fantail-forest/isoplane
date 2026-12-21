@@ -76,20 +76,22 @@ impl Upload {
     }
 }
 
-/// A transport failure ends the stream. A failed reply after commitment can
-/// no longer be represented by changing its status.
+/// A failure at a request or reply endpoint. Once the head has been sent,
+/// terminate a failed transfer without trying to replace the status.
 #[derive(Debug, thiserror::Error)]
 pub enum StreamError {
-    #[error("peer disconnected")]
-    Disconnected,
-    #[error("upload frame deadline elapsed")]
-    UploadTimeout,
+    #[error("stream closed")]
+    Closed,
+    #[error("invalid response head")]
+    InvalidHead,
+    #[error("response limit exceeded")]
+    Quota,
     #[error("stream cancelled")]
     Cancelled,
-    #[error("stream I/O failed: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("{0}")]
-    Failed(String),
+    #[error("stream deadline elapsed")]
+    Timeout,
+    #[error("stream transport failed: {0}")]
+    Transport(#[from] std::io::Error),
 }
 
 /// Default queued-response high-water mark in bytes, independent of total response size.
