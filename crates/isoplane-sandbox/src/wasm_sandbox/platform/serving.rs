@@ -2,7 +2,9 @@ use super::{DispatchScope, InstancePlatform};
 use std::sync::Arc;
 
 #[cfg(feature = "rust-guests")]
-use crate::wasm_sandbox::api::OperationValue;
+use crate::wasm_sandbox::{
+    api::OperationValue, outbound_http::OutboundHttp, resources::BodyHandle,
+};
 use crate::wasm_sandbox::{GuestImport, PlatformServices, RequestStreams, ResponseHandle};
 use isoplane_contracts::guest::imports::{self, HostImport, ImportKind};
 use isoplane_contracts::guest::status::TrapCode;
@@ -154,7 +156,7 @@ impl PlatformServices for ServingPlatform {
                 "dispatch is cancelled".into(),
             ));
         }
-        self.platform.resources.apply(request, self)
+        super::native::apply(&self.platform.resources, request, self)
     }
 
     fn call_future(&mut self, call: GuestImport<'_>) -> Option<OperationId> {
@@ -216,7 +218,8 @@ impl PlatformServices for ServingPlatform {
                     let Some(pending) = self.platform.streams().retain_fetch(req) else {
                         return operation.settle(Err(OperationError::BufferLimit));
                     };
-                    self.platform.resources.http(self).fetch(operation, pending)
+                    OutboundHttp::new(self.platform.connection_owner(), &self.platform.resources)
+                        .fetch(operation, pending)
                 },
             ),
             #[cfg(feature = "rust-guests")]
@@ -224,11 +227,12 @@ impl PlatformServices for ServingPlatform {
                 Some(self.platform.current()),
                 OperationKind::BodyRead,
                 |operation, _| {
-                    self.platform.resources.http(self).read(
-                        operation,
-                        call.scalars[0] as u32,
-                        call.scalars[1] as u32,
-                    )
+                    OutboundHttp::new(self.platform.connection_owner(), &self.platform.resources)
+                        .read(
+                            operation,
+                            BodyHandle(call.scalars[0] as u32),
+                            call.scalars[1] as u32,
+                        )
                 },
             ),
             _ => {

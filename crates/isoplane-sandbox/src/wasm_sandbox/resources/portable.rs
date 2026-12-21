@@ -1,11 +1,11 @@
-use super::{GuestResourceTable, Resource, ResourceCount, Timer};
+use super::{Generation, Resource, ResourceCount, Timer};
 use isoplane_contracts::guest::native_io::{Error, ResourceKind};
 use std::collections::{BTreeMap, BTreeSet};
 
-impl GuestResourceTable {
+impl Generation {
     /// The resources initialization leaves for the template, at `now` on the
     /// reactor's clock.
-    pub(in crate::wasm_sandbox) fn prepared(
+    pub(super) fn prepared(
         &self,
         now: tokio::time::Instant,
     ) -> Result<isoplane_contracts::guest::native_io::PreparedResources, Error> {
@@ -13,7 +13,7 @@ impl GuestResourceTable {
             return Err(Error::InvalidState("resource owner closed"));
         }
         #[cfg(feature = "rust-guests")]
-        if self.has_bodies() {
+        if self.bodies.len() != 0 {
             return Err(Error::InvalidState(
                 "a live HTTP response cannot be captured",
             ));
@@ -80,7 +80,7 @@ impl GuestResourceTable {
 
     /// Restores the template's resources in an instance activated at `now` on
     /// the reactor's clock.
-    pub(in crate::wasm_sandbox) fn restore_prepared(
+    pub(super) fn restore_prepared(
         &mut self,
         prepared: &isoplane_contracts::guest::native_io::PreparedResources,
         now: tokio::time::Instant,

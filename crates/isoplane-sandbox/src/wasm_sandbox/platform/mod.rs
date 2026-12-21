@@ -222,4 +222,3 @@ mod guest_log;
 pub use guest_log::GUEST_LOG_TARGET;
 
 mod native;
-pub use native::NativeResources;

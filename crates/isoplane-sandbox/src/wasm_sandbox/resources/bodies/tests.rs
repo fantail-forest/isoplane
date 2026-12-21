@@ -63,7 +63,7 @@ fn exhausting_body_handles_cannot_wrap_into_a_previous_scope() {
 
 #[test]
 fn a_fetch_completing_after_its_scope_closed_drops_its_response() {
-    let mut resources = table();
+    let resources = table();
     let fetch = resources.reserve_body(OWNER).expect("start fetch");
     resources.revoke();
     let (body, _, dropped) = fixture();
@@ -77,7 +77,7 @@ fn a_fetch_completing_after_its_scope_closed_drops_its_response() {
 
 #[tokio::test]
 async fn a_read_completing_after_scope_closure_cannot_restore_its_body() {
-    let mut resources = table();
+    let resources = table();
     let fetch = resources.reserve_body(OWNER).expect("start fetch");
     let handle = fetch.handle();
     let (body, gate, dropped) = fixture();
@@ -104,7 +104,7 @@ async fn a_read_completing_after_scope_closure_cannot_restore_its_body() {
 
 #[test]
 fn body_claims_share_the_instance_quota_and_never_enter_a_template() {
-    let mut resources = table();
+    let resources = table();
     let now = tokio::time::Instant::now();
     let before = resources.prepared(now).expect("fresh resources");
     assert!(matches!(
@@ -116,7 +116,11 @@ fn body_claims_share_the_instance_quota_and_never_enter_a_template() {
         resources.reserve_body(OWNER),
         Err(ResourceError::Quota)
     ));
-    assert!(resources.insert(super::super::Resource::Network).is_err());
+    assert!(resources
+        .generation
+        .lock()
+        .insert(super::super::Resource::Network)
+        .is_err());
     assert!(resources.prepared(now).is_err());
     assert!(resources.restore_prepared(&before, now).is_err());
     drop(fetch);
@@ -126,6 +130,8 @@ fn body_claims_share_the_instance_quota_and_never_enter_a_template() {
         "a used table cannot be restored"
     );
     resources
+        .generation
+        .lock()
         .insert(super::super::Resource::Network)
         .expect("fetch refunded");
     assert!(matches!(
@@ -141,7 +147,7 @@ fn body_claims_share_the_instance_quota_and_never_enter_a_template() {
 
 #[tokio::test]
 async fn last_chunk_can_contain_bytes_and_releases_the_body_at_delivery() {
-    let mut resources = table();
+    let resources = table();
     let fetch = resources.reserve_body(OWNER).expect("start fetch");
     let handle = fetch.handle();
     let (body, _, dropped) = fixture();
@@ -167,7 +173,7 @@ async fn last_chunk_can_contain_bytes_and_releases_the_body_at_delivery() {
 
 #[tokio::test]
 async fn a_late_fetch_attachment_cannot_replace_a_read_on_the_same_body() {
-    let mut resources = table();
+    let resources = table();
     let fetch = resources.reserve_body(OWNER).expect("start fetch");
     let handle = fetch.handle();
     let original = fetch.attachment();

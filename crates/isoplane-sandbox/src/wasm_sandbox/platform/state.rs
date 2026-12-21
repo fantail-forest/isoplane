@@ -2,8 +2,7 @@ use crate::wasm_sandbox::api::ExecutableLease;
 
 mod scopes;
 use crate::wasm_sandbox::{
-    platform::NativeResources,
-    resources::{GuestResourceLimits, ResourceCount, ResourceLimits},
+    resources::{GuestResourceLimits, GuestResourceTable, ResourceCount, ResourceLimits},
     streams::RequestStreams,
 };
 use isoplane_contracts::lifecycle::TemplateReference;
@@ -47,7 +46,7 @@ pub struct InstancePlatform {
     grant: HostGrant,
     guest_resources: GuestResourceLimits,
     streams: RequestStreams,
-    pub(super) resources: NativeResources,
+    pub(super) resources: GuestResourceTable,
     clock_ms: AtomicU64,
     trap_latch: Mutex<Option<TrapCode>>,
     #[cfg(feature = "rust-guests")]
@@ -167,7 +166,7 @@ impl InstancePlatform {
                 limits.response_handles,
                 tenancy.limits.instance_memory_max,
             ),
-            resources: NativeResources::new(
+            resources: GuestResourceTable::new(
                 instance,
                 ResourceLimits {
                     handles: ResourceCount(limits.native_handles),
@@ -190,7 +189,7 @@ impl InstancePlatform {
         self.guest_resources = limits;
         self.streams =
             RequestStreams::new(limits.response_handles, self.limits.instance_memory_max);
-        self.resources = NativeResources::new(
+        self.resources = GuestResourceTable::new(
             self.instance(),
             ResourceLimits {
                 handles: ResourceCount(limits.native_handles),
@@ -235,7 +234,7 @@ impl InstancePlatform {
     }
 
     #[cfg(feature = "test-util")]
-    pub fn native_resources(&self) -> &NativeResources {
+    pub fn native_resources(&self) -> &GuestResourceTable {
         &self.resources
     }
 }

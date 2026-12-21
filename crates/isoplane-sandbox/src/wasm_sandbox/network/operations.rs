@@ -7,7 +7,7 @@ use super::{
     transfer::{Input, Output},
     OutboundConnections,
 };
-use crate::wasm_sandbox::{api::ResourceOwner, resources::HandleAccess};
+use crate::wasm_sandbox::{api::ResourceOwner, resources::GuestResourceTable};
 use isoplane_contracts::guest::native_io::{
     AddressFamily, ByteCount, Error, KeepAliveChange, ResourceHandle, Response, SocketBuffer,
 };
@@ -59,82 +59,104 @@ pub(in crate::wasm_sandbox) enum SocketOperation {
 
 impl OutboundConnections {
     pub(in crate::wasm_sandbox) fn operate(
-        mut handles: HandleAccess<'_>,
+        table: &GuestResourceTable,
         request: SocketOperation,
         owner: &dyn ResourceOwner,
     ) -> Result<Response, Error> {
-        match request {
-            SocketOperation::Resolve { network, name } => {
-                handles.require_network(network)?;
-                handles
-                    .launch(|limit| Lookup::start(name, limit, owner))
-                    .map(Response::Handle)
-            }
-            SocketOperation::NextAddress(id) => {
-                let next = handles.borrow::<Lookup>(id)?.peek()?;
-                if let Some(ip) = next {
-                    handles.remember(ip)?;
-                    handles.borrow::<Lookup>(id)?.advance();
+        table.with_handles(
+            owner.instance(),
+            request.target(),
+            |mut handles| match request {
+                SocketOperation::Resolve { network, name } => {
+                    handles.require_network(network)?;
+                    handles
+                        .launch(|limit| Lookup::start(name, limit, owner))
+                        .map(Response::Handle)
                 }
-                Ok(Response::Address(next))
-            }
-            SocketOperation::CreateTcp(family) => handles
-                .launch(|_| Ok(TcpSocket::new(family)))
-                .map(Response::Handle),
-            SocketOperation::Connect {
-                socket,
-                network,
-                destination,
-            } => {
-                handles.require_network(network)?;
-                let yielded = handles.was_yielded(destination.ip());
-                handles
-                    .borrow::<TcpSocket>(socket)?
-                    .connect(owner, destination, yielded)?;
-                Ok(Response::Done)
-            }
-            SocketOperation::FinishConnect(socket) => {
-                let (input, output) = handles.borrow::<TcpSocket>(socket)?.streams()?;
-                let result = handles.streams(socket, input, output)?;
-                handles.borrow::<TcpSocket>(socket)?.mark_streams_taken();
-                Ok(result)
-            }
-            SocketOperation::Read { stream, length } => {
-                match handles.borrow::<Input>(stream)?.read(length, owner) {
-                    Ok(response) => Ok(response),
-                    Err(error) => {
-                        tracing::warn!(%error,"native stream read failed");
-                        handles.stream_error(error)
+                SocketOperation::NextAddress(id) => {
+                    let next = handles.borrow::<Lookup>(id)?.peek()?;
+                    if let Some(ip) = next {
+                        handles.remember(ip)?;
+                        handles.borrow::<Lookup>(id)?.advance();
+                    }
+                    Ok(Response::Address(next))
+                }
+                SocketOperation::CreateTcp(family) => handles
+                    .launch(|_| Ok(TcpSocket::new(family)))
+                    .map(Response::Handle),
+                SocketOperation::Connect {
+                    socket,
+                    network,
+                    destination,
+                } => {
+                    handles.require_network(network)?;
+                    let yielded = handles.was_yielded(destination.ip());
+                    handles
+                        .borrow::<TcpSocket>(socket)?
+                        .connect(owner, destination, yielded)?;
+                    Ok(Response::Done)
+                }
+                SocketOperation::FinishConnect(socket) => {
+                    let (input, output) = handles.borrow::<TcpSocket>(socket)?.streams()?;
+                    let result = handles.streams(socket, input, output)?;
+                    handles.borrow::<TcpSocket>(socket)?.mark_streams_taken();
+                    Ok(result)
+                }
+                SocketOperation::Read { stream, length } => {
+                    match handles.borrow::<Input>(stream)?.read(length, owner) {
+                        Ok(response) => Ok(response),
+                        Err(error) => {
+                            tracing::warn!(%error,"native stream read failed");
+                            handles.stream_error(error)
+                        }
                     }
                 }
-            }
-            SocketOperation::TrySend { pollables, bytes } => {
-                handles.output::<Output>(&pollables)?.send(&bytes, owner)
-            }
-            SocketOperation::NoDelay { socket, enabled } => handles
-                .borrow::<TcpSocket>(socket)?
-                .no_delay(enabled)
-                .map(Response::NoDelay),
-            SocketOperation::KeepAlive { socket, change } => handles
-                .borrow::<TcpSocket>(socket)?
-                .keep_alive(change)
-                .map(Response::KeepAlive),
-            SocketOperation::BufferSize {
-                socket,
-                buffer,
-                requested,
-            } => handles
-                .borrow::<TcpSocket>(socket)?
-                .buffer_size(buffer, requested)
-                .map(Response::BufferSize),
-            SocketOperation::SocketAddress { socket, peer } => handles
-                .borrow::<TcpSocket>(socket)?
-                .address(peer)
-                .map(Response::SocketAddress),
-            SocketOperation::Shutdown { socket, how } => {
-                handles.borrow::<TcpSocket>(socket)?.shutdown(how)?;
-                Ok(Response::Done)
-            }
+                SocketOperation::TrySend { pollables, bytes } => {
+                    handles.output::<Output>(&pollables)?.send(&bytes, owner)
+                }
+                SocketOperation::NoDelay { socket, enabled } => handles
+                    .borrow::<TcpSocket>(socket)?
+                    .no_delay(enabled)
+                    .map(Response::NoDelay),
+                SocketOperation::KeepAlive { socket, change } => handles
+                    .borrow::<TcpSocket>(socket)?
+                    .keep_alive(change)
+                    .map(Response::KeepAlive),
+                SocketOperation::BufferSize {
+                    socket,
+                    buffer,
+                    requested,
+                } => handles
+                    .borrow::<TcpSocket>(socket)?
+                    .buffer_size(buffer, requested)
+                    .map(Response::BufferSize),
+                SocketOperation::SocketAddress { socket, peer } => handles
+                    .borrow::<TcpSocket>(socket)?
+                    .address(peer)
+                    .map(Response::SocketAddress),
+                SocketOperation::Shutdown { socket, how } => {
+                    handles.borrow::<TcpSocket>(socket)?.shutdown(how)?;
+                    Ok(Response::Done)
+                }
+            },
+        )
+    }
+}
+
+impl SocketOperation {
+    fn target(&self) -> Option<ResourceHandle> {
+        match self {
+            Self::NoDelay { socket, .. }
+            | Self::KeepAlive { socket, .. }
+            | Self::BufferSize { socket, .. }
+            | Self::Connect { socket, .. }
+            | Self::SocketAddress { socket, .. }
+            | Self::Shutdown { socket, .. } => Some(*socket),
+            Self::CreateTcp(_) => None,
+            Self::Resolve { network, .. } => Some(*network),
+            Self::Read { stream, .. } => Some(*stream),
+            Self::TrySend { pollables, .. } => pollables.first().copied(),
+            Self::NextAddress(handle) | Self::FinishConnect(handle) => Some(*handle),
         }
     }
 }

@@ -87,29 +87,31 @@ impl Drop for BodySlots {
 
 impl GuestResourceTable {
     pub(in crate::wasm_sandbox) fn has_bodies(&self) -> bool {
-        self.bodies.len() != 0
+        self.generation.lock().bodies.len() != 0
     }
 
     pub(in crate::wasm_sandbox) fn reserve_body(
-        &mut self,
+        &self,
         owner: InstanceId,
     ) -> Result<BodyClaim, ResourceError> {
-        self.check_owner(owner)?;
-        self.check_quota(ResourceCount(1))?;
+        let mut live = self.generation.lock();
+        live.check_owner(owner)?;
+        live.check_quota(ResourceCount(1))?;
         let handle = allocate_handle(&NEXT_HANDLE)?;
-        let entries = self.bodies.0.get_or_insert_with(Arc::default);
+        let entries = live.bodies.0.get_or_insert_with(Arc::default);
         let (claim, slot) = BodyClaim::waiting(entries, handle);
         entries.lock().insert(handle, slot);
         Ok(claim)
     }
 
     pub(in crate::wasm_sandbox) fn read_body(
-        &mut self,
+        &self,
         owner: InstanceId,
         handle: BodyHandle,
     ) -> Result<(BodyClaim, Body), ResourceError> {
-        self.check_owner(owner)?;
-        let entries = self.bodies.0.as_ref().ok_or(ResourceError::InvalidHandle)?;
+        let live = self.generation.lock();
+        live.check_owner(owner)?;
+        let entries = live.bodies.0.as_ref().ok_or(ResourceError::InvalidHandle)?;
         let mut slots = entries.lock();
         match slots.remove(&handle) {
             Some(Slot::Readable(body)) => {

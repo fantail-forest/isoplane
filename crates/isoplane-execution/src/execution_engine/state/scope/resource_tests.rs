@@ -7,7 +7,7 @@ use isoplane_contracts::guest::native_io::{
 };
 use isoplane_contracts::identity::DispatchId;
 use isoplane_sandbox::wasm_sandbox::testing::{
-    ConnectedPeer, NativeResources, Output, ResourceCount, ResourceLimits, ResourceOwner,
+    ConnectedPeer, GuestResourceTable, Output, ResourceCount, ResourceLimits, ResourceOwner,
 };
 use std::sync::Arc;
 use tokio::net::TcpStream;
@@ -34,24 +34,24 @@ mod tests {
             for _ in 0..limit {
                 assert!(
                     resources
-                        .apply(Request::CreateTcp(AddressFamily::V4), &bindings)
+                        .native_io(Request::CreateTcp(AddressFamily::V4), &bindings)
                         .is_ok(),
                     "configured native slots must be available"
                 );
             }
             assert!(
                 resources
-                    .apply(Request::CreateTcp(AddressFamily::V4), &bindings)
+                    .native_io(Request::CreateTcp(AddressFamily::V4), &bindings)
                     .is_err(),
                 "the next native handle must be refused"
             );
         }
     }
 
-    fn resources(handles: usize) -> (NativeResources, LivePlatform) {
+    fn resources(handles: usize) -> (GuestResourceTable, LivePlatform) {
         let bindings = super::super::tests::ctx().bindings();
         (
-            NativeResources::new(
+            GuestResourceTable::new(
                 bindings.instance(),
                 ResourceLimits {
                     handles: ResourceCount(handles),
@@ -61,9 +61,9 @@ mod tests {
         )
     }
 
-    fn created(resources: &NativeResources, bindings: &LivePlatform) -> ResourceHandle {
+    fn created(resources: &GuestResourceTable, bindings: &LivePlatform) -> ResourceHandle {
         match resources
-            .apply(Request::CreateTcp(AddressFamily::V4), bindings)
+            .native_io(Request::CreateTcp(AddressFamily::V4), bindings)
             .expect("an available native resource slot must accept a socket")
         {
             Response::Handle(handle) => handle,
@@ -91,7 +91,7 @@ mod tests {
     /// An instance's socket connected to an owned peer, with the host's
     /// stream beneath it.
     struct Connected {
-        resources: NativeResources,
+        resources: GuestResourceTable,
         bindings: LivePlatform,
         socket: ResourceHandle,
         stream: Arc<TcpStream>,
@@ -153,7 +153,7 @@ mod tests {
         } = connected(family).await;
         for (peer, native) in [(true, remote), (false, local)] {
             let result = resources
-                .apply(Request::SocketAddress { socket, peer }, &bindings)
+                .native_io(Request::SocketAddress { socket, peer }, &bindings)
                 .unwrap();
             let Response::SocketAddress(address) = result else {
                 panic!("socket endpoint query returned {result:?}")
@@ -185,12 +185,12 @@ mod tests {
     }
 
     fn keep_alive(
-        resources: &NativeResources,
+        resources: &GuestResourceTable,
         bindings: &LivePlatform,
         socket: ResourceHandle,
         change: Option<KeepAliveChange>,
     ) -> Result<KeepAlive, Error> {
-        match resources.apply(Request::KeepAlive { socket, change }, bindings)? {
+        match resources.native_io(Request::KeepAlive { socket, change }, bindings)? {
             Response::KeepAlive(effective) => Ok(effective),
             response => panic!("a keep-alive request returned {response:?}"),
         }
@@ -329,7 +329,7 @@ mod tests {
     }
 
     fn buffer_size(
-        resources: &NativeResources,
+        resources: &GuestResourceTable,
         bindings: &LivePlatform,
         socket: ResourceHandle,
         buffer: SocketBuffer,
@@ -340,7 +340,7 @@ mod tests {
             buffer,
             requested: requested.map(ByteCount),
         };
-        match resources.apply(request, bindings)? {
+        match resources.native_io(request, bindings)? {
             Response::BufferSize(size) => Ok(size),
             response => panic!("a buffer-size request returned {response:?}"),
         }
@@ -462,13 +462,13 @@ mod tests {
         let socket = created(&resources, &bindings);
         assert!(
             matches!(
-                resources.apply(Request::CreateTcp(AddressFamily::V4), &bindings),
+                resources.native_io(Request::CreateTcp(AddressFamily::V4), &bindings),
                 Err(Error::ResourceLimit)
             ),
             "a second socket must exceed the instance's one-handle budget"
         );
         resources
-            .apply(
+            .native_io(
                 Request::Drop {
                     handle: socket,
                     kind: ResourceKind::Tcp,
@@ -489,13 +489,13 @@ mod tests {
         let (resources, bindings) = resources(1);
         let socket = created(&resources, &bindings);
         assert!(
-            matches!(resources.apply(Request::Drop { handle: socket, kind: ResourceKind::Pollable }, &bindings),
+            matches!(resources.native_io(Request::Drop { handle: socket, kind: ResourceKind::Pollable }, &bindings),
             Err(Error::InvalidHandle(handle)) if handle == socket),
             "readiness capability must not destroy a native socket"
         );
         assert!(
             resources
-                .apply(
+                .native_io(
                     Request::NoDelay {
                         socket,
                         enabled: None
@@ -513,7 +513,7 @@ mod tests {
         let socket = created(&first, &bindings);
         let (second, second_bindings) = resources(1);
         assert!(
-            matches!(second.apply(Request::FinishConnect(socket), &second_bindings), Err(Error::InvalidHandle(handle)) if handle == socket),
+            matches!(second.native_io(Request::FinishConnect(socket), &second_bindings), Err(Error::InvalidHandle(handle)) if handle == socket),
             "a socket handle from another instance must not resolve in this instance"
         );
     }
@@ -524,7 +524,7 @@ mod tests {
         let socket = created(&resources, &bindings);
         assert!(
             matches!(
-                resources.apply(Request::FinishConnect(socket), &bindings),
+                resources.native_io(Request::FinishConnect(socket), &bindings),
                 Err(Error::InvalidState(_))
             ),
             "an unconnected socket must not manufacture stream handles"
@@ -536,7 +536,7 @@ mod tests {
         let (resources, bindings) = resources(2);
         let socket = created(&resources, &bindings);
         assert!(
-            matches!(resources.apply(Request::Resolve { network: socket, name: "example.test".into() }, &bindings), Err(Error::InvalidHandle(handle)) if handle == socket),
+            matches!(resources.native_io(Request::Resolve { network: socket, name: "example.test".into() }, &bindings), Err(Error::InvalidHandle(handle)) if handle == socket),
             "DNS must require the instance's network authority"
         );
     }
@@ -546,14 +546,14 @@ mod tests {
         let (resources, bindings) = resources(2);
         let socket = created(&resources, &bindings);
         let Response::Handle(pollable) = resources
-            .apply(Request::Subscribe(socket), &bindings)
+            .native_io(Request::Subscribe(socket), &bindings)
             .expect("an owned socket must permit a subscription")
         else {
             panic!("a subscription must return its handle")
         };
         assert!(
             matches!(
-                resources.apply(
+                resources.native_io(
                     Request::TrySend {
                         pollables: vec![pollable],
                         bytes: vec![1]
@@ -571,14 +571,14 @@ mod tests {
         let (resources, bindings) = resources(2);
         let socket = created(&resources, &bindings);
         let Response::Handle(network) = resources
-            .apply(Request::Network, &bindings)
+            .native_io(Request::Network, &bindings)
             .expect("the instance must acquire network authority")
         else {
             panic!("network creation must return its handle")
         };
         assert!(
             matches!(
-                resources.apply(
+                resources.native_io(
                     Request::Connect {
                         socket,
                         network,
@@ -597,14 +597,14 @@ mod tests {
         let (resources, bindings) = resources(2);
         let socket = created(&resources, &bindings);
         let Response::Handle(subscription) = resources
-            .apply(Request::Subscribe(socket), &bindings)
+            .native_io(Request::Subscribe(socket), &bindings)
             .expect("an owned socket must support readiness subscription")
         else {
             panic!("subscription must return a handle")
         };
         assert!(
             matches!(
-                resources.apply(Request::Poll(vec![subscription]), &bindings),
+                resources.native_io(Request::Poll(vec![subscription]), &bindings),
                 Err(Error::Unsupported(_))
             ),
             "a poll with no ready resource must refuse synchronous waiting"
@@ -617,10 +617,10 @@ mod timer_tests {
     use super::*;
     use isoplane_contracts::guest::native_io::DurationNanos;
 
-    fn resources(handles: usize) -> (NativeResources, LivePlatform) {
+    fn resources(handles: usize) -> (GuestResourceTable, LivePlatform) {
         let bindings = super::super::tests::ctx().bindings();
         (
-            NativeResources::new(
+            GuestResourceTable::new(
                 bindings.instance(),
                 ResourceLimits {
                     handles: ResourceCount(handles),
@@ -630,9 +630,9 @@ mod timer_tests {
         )
     }
 
-    fn created(resources: &NativeResources, bindings: &LivePlatform) -> ResourceHandle {
+    fn created(resources: &GuestResourceTable, bindings: &LivePlatform) -> ResourceHandle {
         match resources
-            .apply(Request::Timer(DurationNanos(0)), bindings)
+            .native_io(Request::Timer(DurationNanos(0)), bindings)
             .expect("an available resource slot must accept a ready pollable")
         {
             Response::Handle(handle) => handle,
@@ -652,7 +652,7 @@ mod timer_tests {
     /// A poll as the guest's event loop issues one: every pollable it holds
     /// plus one already ready, so the host never sees a poll that would block.
     fn poll(
-        resources: &NativeResources,
+        resources: &GuestResourceTable,
         handles: &[ResourceHandle],
         bindings: &LivePlatform,
     ) -> Vec<u32> {
@@ -660,12 +660,12 @@ mod timer_tests {
         let ready = created(resources, bindings);
         let mut list = handles.to_vec();
         list.push(ready);
-        let indexes = match resources.apply(Request::Poll(list), bindings) {
+        let indexes = match resources.native_io(Request::Poll(list), bindings) {
             Ok(Response::ReadyIndexes(indexes)) => indexes,
             other => panic!("a poll returned {other:?}"),
         };
         resources
-            .apply(
+            .native_io(
                 Request::Drop {
                     handle: ready,
                     kind: ResourceKind::Pollable,
@@ -691,14 +691,14 @@ mod timer_tests {
         );
         let bindings = context.bindings();
         let futures = context.test_runtime().futures().clone();
-        let resources = NativeResources::new(
+        let resources = GuestResourceTable::new(
             bindings.instance(),
             ResourceLimits {
                 handles: ResourceCount(4),
             },
         );
         resources.begin_slice(tokio::time::Instant::now());
-        let timer = |milliseconds: u64| match resources.apply(
+        let timer = |milliseconds: u64| match resources.native_io(
             Request::Timer(DurationNanos(milliseconds * 1_000_000)),
             &bindings,
         ) {
@@ -768,7 +768,7 @@ mod timer_tests {
         let (context, _woken) = reactor_bindings_with(egress, capped(1));
         let bindings = context.bindings();
         let futures = context.test_runtime().futures().clone();
-        let resources = NativeResources::new(
+        let resources = GuestResourceTable::new(
             bindings.instance(),
             ResourceLimits {
                 handles: ResourceCount(6),
@@ -776,21 +776,21 @@ mod timer_tests {
         );
         resources.begin_slice(tokio::time::Instant::now());
         let Ok(Response::Handle(timer)) =
-            resources.apply(Request::Timer(DurationNanos(10_000_000)), &bindings)
+            resources.native_io(Request::Timer(DurationNanos(10_000_000)), &bindings)
         else {
             panic!("a 10 ms timer must be created")
         };
-        let Ok(Response::Handle(network)) = resources.apply(Request::Network, &bindings) else {
+        let Ok(Response::Handle(network)) = resources.native_io(Request::Network, &bindings) else {
             panic!("the network handle must be created")
         };
         let Ok(Response::Handle(socket)) =
-            resources.apply(Request::CreateTcp(AddressFamily::V4), &bindings)
+            resources.native_io(Request::CreateTcp(AddressFamily::V4), &bindings)
         else {
             panic!("a socket must be created")
         };
         assert!(
             matches!(
-                resources.apply(
+                resources.native_io(
                     Request::Connect {
                         socket,
                         network,
@@ -809,13 +809,13 @@ mod timer_tests {
         );
         assert!(
             matches!(
-                resources.apply(Request::FinishConnect(socket), &bindings),
+                resources.native_io(Request::FinishConnect(socket), &bindings),
                 Err(Error::WouldBlock)
             ),
             "step 1: a deferred connect is in progress from the guest's side"
         );
         let Ok(Response::Handle(subscription)) =
-            resources.apply(Request::Subscribe(socket), &bindings)
+            resources.native_io(Request::Subscribe(socket), &bindings)
         else {
             panic!("the socket must be subscribable")
         };
@@ -844,7 +844,7 @@ mod timer_tests {
         tokio::task::yield_now().await;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            match resources.apply(Request::FinishConnect(socket), &bindings) {
+            match resources.native_io(Request::FinishConnect(socket), &bindings) {
                 Ok(Response::Streams { .. }) => break,
                 Err(Error::WouldBlock) => {
                     assert!(
@@ -860,9 +860,13 @@ mod timer_tests {
 
     /// Checks `handle` from a new slice, as a guest re-entered after time
     /// passed would.
-    fn ready(resources: &NativeResources, handle: ResourceHandle, bindings: &LivePlatform) -> bool {
+    fn ready(
+        resources: &GuestResourceTable,
+        handle: ResourceHandle,
+        bindings: &LivePlatform,
+    ) -> bool {
         resources.begin_slice(tokio::time::Instant::now());
-        match resources.apply(Request::Ready(handle), bindings) {
+        match resources.native_io(Request::Ready(handle), bindings) {
             Ok(Response::Ready(ready)) => ready,
             other => panic!("a readiness check returned {other:?}"),
         }
@@ -872,7 +876,7 @@ mod timer_tests {
     async fn a_sub_millisecond_timer_is_rounded_up_to_the_clock_quantum() {
         let (context, _woken) = reactor_bindings();
         let bindings = context.bindings();
-        let resources = NativeResources::new(
+        let resources = GuestResourceTable::new(
             bindings.instance(),
             ResourceLimits {
                 handles: ResourceCount(1),
@@ -880,7 +884,7 @@ mod timer_tests {
         );
         resources.begin_slice(tokio::time::Instant::now());
         let Ok(Response::Handle(timer)) =
-            resources.apply(Request::Timer(DurationNanos(1)), &bindings)
+            resources.native_io(Request::Timer(DurationNanos(1)), &bindings)
         else {
             panic!("a 1 ns timer must be created")
         };
@@ -901,13 +905,13 @@ mod timer_tests {
         let (context, woken) = reactor_bindings();
         let bindings = context.bindings();
         let futures = context.test_runtime().futures().clone();
-        let resources = NativeResources::new(
+        let resources = GuestResourceTable::new(
             bindings.instance(),
             ResourceLimits {
                 handles: ResourceCount(2),
             },
         );
-        let timer = |milliseconds: u64| match resources.apply(
+        let timer = |milliseconds: u64| match resources.native_io(
             Request::Timer(DurationNanos(milliseconds * 1_000_000)),
             &bindings,
         ) {
@@ -962,14 +966,14 @@ mod timer_tests {
         let bindings = context.bindings();
         let futures = context.test_runtime().futures().clone();
 
-        let resources = NativeResources::new(
+        let resources = GuestResourceTable::new(
             bindings.instance(),
             ResourceLimits {
                 handles: ResourceCount(1),
             },
         );
         let Ok(Response::Handle(_)) =
-            resources.apply(Request::Timer(DurationNanos(10_000_000)), &bindings)
+            resources.native_io(Request::Timer(DurationNanos(10_000_000)), &bindings)
         else {
             panic!("a 10 ms timer must be created")
         };
@@ -1086,13 +1090,13 @@ mod timer_tests {
         let handle = created(&resources, &bindings);
         assert!(
             matches!(
-                resources.apply(Request::Timer(DurationNanos(0)), &bindings),
+                resources.native_io(Request::Timer(DurationNanos(0)), &bindings),
                 Err(Error::ResourceLimit)
             ),
             "a second pollable must exceed the instance's one-handle budget"
         );
         resources
-            .apply(
+            .native_io(
                 Request::Drop {
                     handle,
                     kind: ResourceKind::Pollable,
@@ -1113,22 +1117,22 @@ mod timer_tests {
         let handle = created(&first, &bindings);
         let (second, second_bindings) = resources(1);
         assert!(
-            matches!(second.apply(Request::Ready(handle), &second_bindings), Err(Error::InvalidHandle(received)) if received == handle),
+            matches!(second.native_io(Request::Ready(handle), &second_bindings), Err(Error::InvalidHandle(received)) if received == handle),
             "another instance's pollable must not resolve in this instance"
         );
     }
 
     /// A subscription to a socket not yet connecting: unready, and needing no
     /// reactor to stay so.
-    fn unready(resources: &NativeResources, bindings: &LivePlatform) -> ResourceHandle {
-        let socket = match resources.apply(
+    fn unready(resources: &GuestResourceTable, bindings: &LivePlatform) -> ResourceHandle {
+        let socket = match resources.native_io(
             Request::CreateTcp(isoplane_contracts::guest::native_io::AddressFamily::V4),
             bindings,
         ) {
             Ok(Response::Handle(handle)) => handle,
             other => panic!("creating a socket returned {other:?}"),
         };
-        match resources.apply(Request::Subscribe(socket), bindings) {
+        match resources.native_io(Request::Subscribe(socket), bindings) {
             Ok(Response::Handle(handle)) => handle,
             other => panic!("subscribing to a socket returned {other:?}"),
         }
@@ -1140,7 +1144,7 @@ mod timer_tests {
         let handle = unready(&resources, &bindings);
         assert!(
             matches!(
-                resources.apply(Request::Poll(vec![handle]), &bindings),
+                resources.native_io(Request::Poll(vec![handle]), &bindings),
                 Err(Error::Unsupported(_))
             ),
             "a poll with no ready resource must refuse synchronous waiting"
@@ -1153,7 +1157,7 @@ mod timer_tests {
         let pending = unready(&resources, &bindings);
         let ready = created(&resources, &bindings);
         let Response::ReadyIndexes(indexes) = resources
-            .apply(Request::Poll(vec![pending, ready]), &bindings)
+            .native_io(Request::Poll(vec![pending, ready]), &bindings)
             .expect("polling with a ready resource must return")
         else {
             panic!("polling must return ready indexes")
@@ -1335,7 +1339,7 @@ mod readiness {
         let (connected, mut peer, context, _) = connected().await;
         let bindings = context.bindings();
         let owner = context.instance();
-        let resources = NativeResources::new(
+        let resources = GuestResourceTable::new(
             owner,
             ResourceLimits {
                 handles: ResourceCount(6),
@@ -1345,28 +1349,28 @@ mod readiness {
             .install_tcp(&resources, AddressFamily::V4)
             .expect("socket");
         let Ok(Response::Streams { input, output }) =
-            resources.apply(Request::FinishConnect(tcp), &bindings)
+            resources.native_io(Request::FinishConnect(tcp), &bindings)
         else {
             panic!("connected socket should yield both streams");
         };
         let mut polls = Vec::new();
         for source in [tcp, input, output] {
             let Ok(Response::Handle(handle)) =
-                resources.apply(Request::Subscribe(source), &bindings)
+                resources.native_io(Request::Subscribe(source), &bindings)
             else {
                 panic!("each source allows a subscription");
             };
             polls.push(handle);
         }
         assert!(matches!(
-            resources.apply(Request::Poll(vec![polls[1]]), &bindings),
+            resources.native_io(Request::Poll(vec![polls[1]]), &bindings),
             Err(Error::Unsupported(_))
         ));
         let runtime = context.test_runtime();
         assert_eq!(runtime.futures().pending_total(owner), 1);
         assert_eq!(runtime.services().instance_connections(owner), 1);
         resources
-            .apply(
+            .native_io(
                 Request::Drop {
                     handle: tcp,
                     kind: ResourceKind::Tcp,
@@ -1386,22 +1390,22 @@ mod readiness {
         );
         for handle in polls {
             assert!(matches!(
-                resources.apply(Request::Ready(handle), &bindings),
+                resources.native_io(Request::Ready(handle), &bindings),
                 Err(Error::InvalidHandle(dead)) if dead == handle
             ));
         }
         assert!(
-            matches!(resources.apply(Request::Read {stream:input,length:ByteCount(1)},&bindings),
+            matches!(resources.native_io(Request::Read {stream:input,length:ByteCount(1)},&bindings),
             Err(Error::InvalidHandle(dead)) if dead==input)
         );
         assert!(
-            matches!(resources.apply(Request::Subscribe(output),&bindings),
+            matches!(resources.native_io(Request::Subscribe(output),&bindings),
             Err(Error::InvalidHandle(dead)) if dead==output)
         );
         assert!(resources.idle_timers().is_none());
         for _ in 0..6 {
             resources
-                .apply(Request::CreateTcp(AddressFamily::V4), &bindings)
+                .native_io(Request::CreateTcp(AddressFamily::V4), &bindings)
                 .expect("every retired slot must be free");
         }
         let mut byte = [0];
@@ -1418,14 +1422,14 @@ mod readiness {
         let (state, _peer, context, _) = connected().await;
         let bindings = context.bindings();
         let owner = context.instance();
-        let resources = NativeResources::new(owner, ResourceLimits::default());
+        let resources = GuestResourceTable::new(owner, ResourceLimits::default());
         let input = state.install_input(&resources).expect("input");
         let Ok(Response::Handle(subscription)) =
-            resources.apply(Request::Subscribe(input), &bindings)
+            resources.native_io(Request::Subscribe(input), &bindings)
         else {
             panic!("subscribe");
         };
-        let result = resources.apply(Request::Poll(vec![subscription, input]), &bindings);
+        let result = resources.native_io(Request::Poll(vec![subscription, input]), &bindings);
         assert!(matches!(result, Err(Error::InvalidHandle(invalid)) if invalid == input));
         assert_eq!(
             context.test_runtime().futures().pending_total(owner),
@@ -1438,7 +1442,7 @@ mod readiness {
     async fn polling_an_unreadable_input_arms_the_wake_a_blocked_read_would() {
         let (state, mut peer, context, wake) = connected().await;
         let bindings = context.bindings();
-        let resources = NativeResources::new(
+        let resources = GuestResourceTable::new(
             context.instance(),
             ResourceLimits {
                 handles: ResourceCount(4),
@@ -1448,13 +1452,13 @@ mod readiness {
             .install_input(&resources)
             .expect("the test input must fit its resource budget");
         let Ok(Response::Handle(subscription)) =
-            resources.apply(Request::Subscribe(input), &bindings)
+            resources.native_io(Request::Subscribe(input), &bindings)
         else {
             panic!("subscribing to an input must return its pollable")
         };
         assert!(
             matches!(
-                resources.apply(Request::Poll(vec![subscription]), &bindings),
+                resources.native_io(Request::Poll(vec![subscription]), &bindings),
                 Err(Error::Unsupported(_))
             ),
             "a poll finding nothing ready still refuses to wait synchronously"
@@ -1467,7 +1471,7 @@ mod readiness {
         );
         assert!(
             matches!(
-                resources.apply(Request::Poll(vec![subscription]), &bindings),
+                resources.native_io(Request::Poll(vec![subscription]), &bindings),
                 Err(Error::Unsupported(_))
             ) && runtime.futures().pending_total(context.instance()) == 1,
             "polling again while the wake is armed must not arm a second one"
@@ -1484,7 +1488,7 @@ mod readiness {
         );
         assert!(
             matches!(
-                resources.apply(Request::Poll(vec![subscription]), &bindings),
+                resources.native_io(Request::Poll(vec![subscription]), &bindings),
                 Ok(Response::ReadyIndexes(indexes)) if indexes == vec![0]
             ),
             "the input reads as ready once the bytes arrived"
@@ -1800,27 +1804,27 @@ fn colliding_numbers_do_not_authorize_foreign_or_retired_handles() {
     let b =
         crate::fakes::instance_ctx(InstanceId(2), isoplane_contracts::config::Limits::default())
             .bindings();
-    let table = NativeResources::new(a.instance(), ResourceLimits::default());
-    let second = NativeResources::new(b.instance(), ResourceLimits::default());
+    let table = GuestResourceTable::new(a.instance(), ResourceLimits::default());
+    let second = GuestResourceTable::new(b.instance(), ResourceLimits::default());
     let make = || Request::Timer(DurationNanos(0));
-    let Ok(Response::Handle(id)) = table.apply(make(), &a) else {
+    let Ok(Response::Handle(id)) = table.native_io(make(), &a) else {
         panic!("first allocation")
     };
-    assert!(matches!(second.apply(make(),&b),Ok(Response::Handle(other)) if other==id));
+    assert!(matches!(second.native_io(make(),&b),Ok(Response::Handle(other)) if other==id));
     assert!(
-        matches!(table.apply(Request::Drop{handle:id,kind:ResourceKind::Pollable},&b),Err(Error::InvalidHandle(other)) if other==id)
+        matches!(table.native_io(Request::Drop{handle:id,kind:ResourceKind::Pollable},&b),Err(Error::InvalidHandle(other)) if other==id)
     );
     assert!(matches!(
-        table.apply(Request::Ready(id), &a),
+        table.native_io(Request::Ready(id), &a),
         Ok(Response::Ready(true))
     ));
     table.revoke();
-    assert!(table.apply(make(), &a).is_err());
+    assert!(table.native_io(make(), &a).is_err());
     assert!(table
         .restore_prepared(&PreparedResources::default(), tokio::time::Instant::now())
         .is_err());
     assert!(matches!(
-        second.apply(Request::Ready(id), &b),
+        second.native_io(Request::Ready(id), &b),
         Ok(Response::Ready(true))
     ));
 }
@@ -1830,13 +1834,13 @@ async fn next_address_preserves_an_answer_when_its_provenance_charge_is_refused(
     let (context, _) = super::tests::reactor_bindings();
     let instance = context.instance();
     let bindings = context.bindings();
-    let resources = NativeResources::new(
+    let resources = GuestResourceTable::new(
         instance,
         ResourceLimits {
             handles: ResourceCount(3),
         },
     );
-    let apply = |request| resources.apply(request, &bindings);
+    let apply = |request| resources.native_io(request, &bindings);
     let Ok(Response::Handle(network)) = apply(Request::Network) else {
         panic!("network capability")
     };
@@ -1918,10 +1922,10 @@ async fn a_cancelled_dispatch_stops_its_own_lookup_before_instance_teardown() {
     let (context, _) = super::tests::reactor_bindings_with(service, Default::default());
     let bindings = context.bindings();
     let resources = context.test_platform().native_resources();
-    let Ok(Response::Handle(network)) = resources.apply(Request::Network, &bindings) else {
+    let Ok(Response::Handle(network)) = resources.native_io(Request::Network, &bindings) else {
         panic!("network capability")
     };
-    let Ok(Response::Handle(lookup)) = resources.apply(
+    let Ok(Response::Handle(lookup)) = resources.native_io(
         Request::Resolve {
             network,
             name: "held.test".into(),
@@ -1941,7 +1945,7 @@ async fn a_cancelled_dispatch_stops_its_own_lookup_before_instance_teardown() {
         .await
         .expect("cancellation must stop the active lookup");
     assert!(matches!(
-        resources.apply(Request::NextAddress(lookup), &bindings),
+        resources.native_io(Request::NextAddress(lookup), &bindings),
         Err(Error::Connection {
             kind: std::io::ErrorKind::ConnectionAborted,
             ..

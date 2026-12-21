@@ -1,14 +1,13 @@
 //! The preparation PAL owns the guest's native handles, platform clock
 //! and network bindings. The execution host supplies a callback scoped to
 //! this attempt and collects its reactor usage.
-use super::NativeResources;
 use crate::wasm_sandbox::{
     api::{
         task::OperationScope, CaptureError, OperationContext, PreparationCompletion,
         PreparationConnections, PreparationId, PreparationNetwork, ResourceOwner,
     },
     network::{ConnectionOwner, ConnectionSettings, NetworkLifetime},
-    resources::{ResourceCount, ResourceLimits},
+    resources::{GuestResourceTable, ResourceCount, ResourceLimits},
 };
 use isoplane_contracts::guest::native_io::{Error, PreparedResources, Request, Response};
 use std::sync::Arc;
@@ -16,7 +15,7 @@ use std::sync::Arc;
 pub struct PreparationOperations {
     id: PreparationId,
     owner: ConnectionOwner,
-    resources: NativeResources,
+    resources: GuestResourceTable,
     runtime: OperationContext,
     completion: Arc<dyn PreparationCompletion>,
 }
@@ -37,7 +36,7 @@ impl PreparationOperations {
             .with_allowlist(policy.allowlist.clone());
         let connections = ConnectionSettings::for_preparation(policy, create, lifetime)?;
         let runtime = OperationContext::for_preparation(connections, completion.clone(), usage);
-        let resources = NativeResources::new(
+        let resources = GuestResourceTable::new(
             id.instance(),
             ResourceLimits {
                 handles: ResourceCount(policy.native_handles),
@@ -61,7 +60,7 @@ impl PreparationOperations {
     }
 
     pub(super) fn call(&self, request: Request) -> Result<Response, Error> {
-        self.resources.apply(request, self)
+        super::native::apply(&self.resources, request, self)
     }
 
     pub(super) fn finish(&self) -> Result<PreparedResources, Error> {

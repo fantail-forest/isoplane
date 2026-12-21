@@ -16,8 +16,8 @@ pub use super::{
         BackingFault, MemoryLayer, ReloadedTemplateDiffers, TemplateImage, IMAGE_PAGE_BYTES,
     },
     network::{ConnectAttempt, TcpConnector},
-    platform::{ApplicationPolicy, NativeResources, ServingPlatform},
-    resources::{ResourceCount, ResourceLimits},
+    platform::{ApplicationPolicy, ServingPlatform},
+    resources::{GuestResourceTable, ResourceCount, ResourceLimits},
     store::{
         reservation::ReservedMapping, ActivationImage, InstanceSource, PrivateStore, StoreBackend,
     },

@@ -2,14 +2,13 @@ use super::{OutboundBody, OutboundResponse};
 use crate::wasm_sandbox::{
     api::{
         FetchError, Operation, OperationError, OperationResult, OperationValue, ReadReservation,
-        ResourceOwner, ResponseBody, ResultDelivery,
+        ResponseBody, ResultDelivery,
     },
     network::{ConnectionOwner, DenyReason, NetworkError},
     resources::{BodyClaim, BodyHandle, GuestResourceTable, ResourceError},
     streams::PendingFetch,
 };
 use isoplane_contracts::guest::result::{BodyChunk, FetchResponse};
-use parking_lot::Mutex;
 
 impl From<FetchError> for OperationError {
     fn from(error: FetchError) -> Self {
@@ -68,21 +67,21 @@ impl<T: serde::Serialize> Delivery<T> {
 }
 
 pub(in crate::wasm_sandbox) struct OutboundHttp<'a> {
-    owner: &'a dyn ResourceOwner,
-    resources: &'a Mutex<GuestResourceTable>,
+    owner: &'a ConnectionOwner,
+    resources: &'a GuestResourceTable,
 }
 
 impl<'a> OutboundHttp<'a> {
     pub(in crate::wasm_sandbox) fn new(
-        owner: &'a dyn ResourceOwner,
-        resources: &'a Mutex<GuestResourceTable>,
+        owner: &'a ConnectionOwner,
+        resources: &'a GuestResourceTable,
     ) -> Self {
         Self { owner, resources }
     }
 
     pub(in crate::wasm_sandbox) fn fetch(&self, operation: Operation, pending: PendingFetch) {
-        let owner = self.owner.connection_owner().clone();
-        let reserved = self.resources.lock().reserve_body(self.owner.instance());
+        let owner = self.owner.clone();
+        let reserved = self.resources.reserve_body(self.owner.instance());
         let claim = match reserved {
             Ok(claim) => claim,
             Err(error) => return operation.settle(Err(FetchError::from(error).into())),
@@ -137,11 +136,8 @@ impl<'a> OutboundHttp<'a> {
         })
     }
 
-    pub(in crate::wasm_sandbox) fn read(&self, operation: Operation, handle: u32, max: u32) {
-        let borrowed = self
-            .resources
-            .lock()
-            .read_body(self.owner.instance(), BodyHandle(handle));
+    pub(in crate::wasm_sandbox) fn read(&self, operation: Operation, handle: BodyHandle, max: u32) {
+        let borrowed = self.resources.read_body(self.owner.instance(), handle);
         let (claim, body) = match borrowed {
             Ok(read) => read,
             Err(error) => return operation.settle(Err(FetchError::from(error).into())),

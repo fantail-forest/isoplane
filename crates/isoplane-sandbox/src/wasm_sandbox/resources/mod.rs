@@ -16,11 +16,14 @@ pub use timers::reactor_now_on;
 use timers::{arm_timer, quantized, Timer};
 
 use crate::wasm_sandbox::api::ResourceOwner;
+use isoplane_contracts::guest::native_io::PreparedResources;
 use isoplane_contracts::{
     guest::native_io::{DurationNanos, Error, ResourceHandle, ResourceKind, Response},
     identity::InstanceId,
 };
+use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
+use tokio::time::Instant;
 
 /// Table errors are translated by the operation that requested the handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +67,7 @@ struct StreamFailure {
 
 /// A single instance's resources survive store eviction. Handle numbers are
 /// monotonic within that instance and a revoked table can never reopen.
-pub(super) struct GuestResourceTable {
+struct Generation {
     instance: InstanceId,
     revoked: bool,
     next: u32,
@@ -89,12 +92,116 @@ pub struct IdleTimers {
     pub earliest_deadline: Option<tokio::time::Instant>,
 }
 
+/// Coordinates the lifetime of one instance's guest handles. Only the
+/// table can borrow the current generation, synchronously and by owner.
+pub struct GuestResourceTable {
+    generation: Mutex<Generation>,
+}
+
 impl GuestResourceTable {
-    #[cfg(feature = "rust-guests")]
-    pub(super) fn slice_start(&self) -> Option<tokio::time::Instant> {
-        self.slice
+    pub fn new(instance: InstanceId, limits: ResourceLimits) -> Self {
+        Self {
+            generation: Mutex::new(Generation {
+                instance,
+                revoked: false,
+                next: 1,
+                slice: None,
+                prepared: None,
+                limits,
+                entries: BTreeMap::new(),
+                #[cfg(feature = "rust-guests")]
+                bodies: bodies::BodySlots::default(),
+                network: None,
+                resolved: BTreeSet::new(),
+            }),
+        }
     }
 
+    /// Fix the time observed by timers for this slice.
+    pub fn begin_slice(&self, now: Instant) {
+        self.generation.lock().slice = Some(now);
+    }
+
+    pub fn prepared(&self, now: Instant) -> Result<PreparedResources, Error> {
+        self.generation.lock().prepared(now)
+    }
+
+    pub fn restore_prepared(
+        &self,
+        prepared: &PreparedResources,
+        now: Instant,
+    ) -> Result<(), Error> {
+        self.generation.lock().restore_prepared(prepared, now)
+    }
+
+    pub fn revoke(&self) {
+        self.generation.lock().revoke();
+    }
+
+    pub fn idle_timers(&self) -> Option<IdleTimers> {
+        self.generation.lock().idle_timers()
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub(super) fn timer_start(
+        &self,
+        owner: &dyn ResourceOwner,
+    ) -> Result<Instant, crate::wasm_sandbox::api::OperationError> {
+        let resources = self.generation.lock();
+        // Includes the operation registered by the caller.
+        if resources.timers(owner) > isoplane_contracts::guest::native_io::MAX_TIMERS {
+            return Err(crate::wasm_sandbox::api::OperationError::Denied(format!(
+                "an instance holds at most {} timers",
+                isoplane_contracts::guest::native_io::MAX_TIMERS
+            )));
+        }
+        Ok(resources.slice.unwrap_or_else(Instant::now))
+    }
+
+    pub(super) fn apply(
+        &self,
+        request: HandleRequest,
+        owner: &dyn ResourceOwner,
+    ) -> Result<Response, Error> {
+        self.with_handles(owner.instance(), request.target(), |access| {
+            access.0.apply(request, owner)
+        })
+    }
+
+    /// Check the generation before exposing any socket backing. No table
+    /// borrow can escape in a response or on a reactor task.
+    pub(super) fn with_handles(
+        &self,
+        owner: InstanceId,
+        target: Option<ResourceHandle>,
+        operation: impl FnOnce(HandleAccess<'_>) -> Result<Response, Error>,
+    ) -> Result<Response, Error> {
+        let mut live = self.generation.lock();
+        live.check_owner(owner).map_err(|_| {
+            target.map_or(
+                Error::InvalidState("no live resource owner"),
+                Error::InvalidHandle,
+            )
+        })?;
+        operation(HandleAccess(&mut live))
+    }
+}
+
+impl HandleRequest {
+    fn target(&self) -> Option<ResourceHandle> {
+        match self {
+            Self::Network | Self::Timer(_) => None,
+            Self::Poll(handles) => handles.first().copied(),
+            Self::ErrorMessage(handle)
+            | Self::ErrorCode(handle)
+            | Self::Subscribe(handle)
+            | Self::Ready(handle)
+            | Self::Drop { handle, .. } => Some(*handle),
+        }
+    }
+}
+
+impl Generation {
     /// The timers the instance holds against
     /// [`isoplane_contracts::guest::native_io::MAX_TIMERS`]: its native timers and, for a
     /// Rust guest, its pending `clock_deadline_in` futures.
@@ -102,7 +209,7 @@ impl GuestResourceTable {
         not(feature = "rust-guests"),
         expect(unused_variables, reason = "only a Rust guest holds deadline futures")
     )]
-    pub(super) fn timers(&self, bindings: &dyn ResourceOwner) -> usize {
+    fn timers(&self, bindings: &dyn ResourceOwner) -> usize {
         let timers = self
             .entries
             .values()
@@ -116,11 +223,6 @@ impl GuestResourceTable {
         timers
     }
 
-    /// Fixes what the guest observes of timers for the slice beginning `now`.
-    pub(super) fn begin_slice(&mut self, now: tokio::time::Instant) {
-        self.slice = Some(now);
-    }
-
     /// The current slice's start. A caller that never began one, such as a
     /// test driving resources directly, gets a slice that begins now.
     fn slice(&mut self, bindings: &dyn ResourceOwner) -> tokio::time::Instant {
@@ -130,7 +232,7 @@ impl GuestResourceTable {
         })
     }
 
-    pub(super) fn idle_timers(&self) -> Option<IdleTimers> {
+    fn idle_timers(&self) -> Option<IdleTimers> {
         // A timer the guest already saw as ready has been handled or ignored.
         let earliest_deadline = self
             .entries
@@ -156,7 +258,7 @@ impl GuestResourceTable {
     }
 
     /// Revoke authority before dropping any operation registrations or backing.
-    pub(super) fn revoke(&mut self) {
+    fn revoke(&mut self) {
         self.revoked = true;
         #[cfg(feature = "rust-guests")]
         self.bodies.revoke();
@@ -165,22 +267,6 @@ impl GuestResourceTable {
         self.prepared = None;
         self.network = None;
         self.resolved.clear();
-    }
-
-    pub(super) fn new(instance: InstanceId, limits: ResourceLimits) -> Self {
-        Self {
-            instance,
-            revoked: false,
-            next: 1,
-            slice: None,
-            prepared: None,
-            limits,
-            entries: BTreeMap::new(),
-            #[cfg(feature = "rust-guests")]
-            bodies: bodies::BodySlots::default(),
-            network: None,
-            resolved: BTreeSet::new(),
-        }
     }
 
     fn check_owner(&self, instance: InstanceId) -> Result<(), ResourceError> {
@@ -219,14 +305,11 @@ impl GuestResourceTable {
         Ok(handle)
     }
 
-    pub(super) fn apply(
+    fn apply(
         &mut self,
         request: HandleRequest,
         bindings: &dyn ResourceOwner,
     ) -> Result<Response, Error> {
-        if self.check_owner(bindings.instance()).is_err() {
-            return Err(Error::InvalidState("resource owner closed"));
-        }
         match request {
             HandleRequest::Network => {
                 if let Some(handle) = self.network {

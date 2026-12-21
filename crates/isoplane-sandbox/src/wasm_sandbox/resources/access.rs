@@ -1,4 +1,4 @@
-use super::{GuestResourceTable, Resource, ResourceCount, ResourceError, StreamFailure};
+use super::{Generation, Resource, ResourceCount, ResourceError, StreamFailure};
 use crate::wasm_sandbox::api::ResourceOwner;
 use isoplane_contracts::guest::native_io::{Error, ResourceHandle, ResourceKind, Response};
 use std::any::Any;
@@ -31,17 +31,7 @@ impl Resource {
     }
 }
 
-impl GuestResourceTable {
-    /// Issue a borrow for this owner and generation only. Revocation or
-    /// restoration cannot interleave with the caller's nonblocking operation.
-    pub(in crate::wasm_sandbox) fn access(
-        &mut self,
-        owner: &dyn ResourceOwner,
-    ) -> Result<HandleAccess<'_>, ResourceError> {
-        self.check_owner(owner.instance())?;
-        Ok(HandleAccess(self))
-    }
-
+impl Generation {
     pub(super) fn release(
         &mut self,
         handle: ResourceHandle,
@@ -85,7 +75,7 @@ impl GuestResourceTable {
 
 /// Only outbound operations can borrow live sources. Handle ancestry,
 /// provenance, counters and the allocation frontier stay in the table.
-pub(in crate::wasm_sandbox) struct HandleAccess<'a>(pub(super) &'a mut GuestResourceTable);
+pub(in crate::wasm_sandbox) struct HandleAccess<'a>(pub(super) &'a mut Generation);
 impl HandleAccess<'_> {
     pub(in crate::wasm_sandbox) fn require_network(&self, id: ResourceHandle) -> Result<(), Error> {
         if self.0.network == Some(id) {
@@ -95,7 +85,7 @@ impl HandleAccess<'_> {
         }
     }
 
-    pub(in crate::wasm_sandbox) fn limit(&self) -> ResourceCount {
+    fn limit(&self) -> ResourceCount {
         self.0.limits.handles
     }
 
@@ -109,10 +99,7 @@ impl HandleAccess<'_> {
         self.insert(source)
     }
 
-    pub(in crate::wasm_sandbox) fn insert(
-        &mut self,
-        source: impl Readiness,
-    ) -> Result<ResourceHandle, Error> {
+    fn insert(&mut self, source: impl Readiness) -> Result<ResourceHandle, Error> {
         self.0.insert(Resource::Source {
             source: Box::new(source),
             parent: None,
@@ -205,13 +192,14 @@ impl HandleAccess<'_> {
 }
 
 #[cfg(feature = "test-util")]
-impl GuestResourceTable {
+impl super::GuestResourceTable {
     pub(in crate::wasm_sandbox) fn fixture(
-        &mut self,
+        &self,
         source: impl Readiness,
     ) -> Result<ResourceHandle, Error> {
-        self.check_owner(self.instance)
+        let mut live = self.generation.lock();
+        live.check_owner(live.instance)
             .map_err(|_| Error::InvalidState("resource owner closed"))?;
-        HandleAccess(self).insert(source)
+        HandleAccess(&mut live).insert(source)
     }
 }
