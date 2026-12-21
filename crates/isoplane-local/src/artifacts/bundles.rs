@@ -5,8 +5,8 @@ use isoplane_contracts::{
     config::AppManifest,
     identity::{Revision, RuntimeVersion},
 };
-use isoplane_sandbox::wasm_sandbox::{AdmissionError, WasmSandbox};
-use parking_lot::Mutex;
+use isoplane_sandbox::wasm_sandbox::{AdmissionError, ModuleHash, WasmSandbox};
+use std::sync::OnceLock;
 
 /// Why the producer could not bind the submitted files to the requested revision.
 #[derive(Debug, thiserror::Error)]
@@ -37,22 +37,30 @@ impl BundleInput {
         &self.package.runtime
     }
 
-    /// Check the portable source before the producer can reserve this slot.
-    /// This path never receives settings, a compiler or a live sandbox.
-    fn admit(self, revision: &Revision) -> Result<BundleLease, BundleError> {
+    /// Check the authority and limits before measuring or binding any content.
+    fn admit(&self, revision: &Revision) -> Result<Binding, BundleError> {
         let package = &self.package;
-        let manifest = &self.policy;
         let shared = package.runtime.shared_runtime_sdk_version().is_some();
-        if !shared && !cfg!(feature = "rust-guests") {
+        if revision.app != self.policy.name
+            || revision.version.as_str().trim().is_empty()
+            || (!shared && !cfg!(feature = "rust-guests"))
+        {
             return Err(BundleError::Denied);
         }
-        let report = WasmSandbox::check_application(&package.module, &package.runtime, manifest)?;
+        let limits = ArchiveLimits::of(&self.policy);
+        if !package.files.within_limits(limits.files, limits.bytes) {
+            return Err(BundleError::Invalid);
+        }
+        let report =
+            WasmSandbox::check_application(&package.module, &package.runtime, &self.policy)?;
         if shared && !report.supports_shared_initialization() {
             return Err(BundleError::Invalid);
         }
-        Ok(BundleLease {
+        Ok(Binding {
             revision: revision.clone(),
-            input: self,
+            runtime: package.runtime.clone(),
+            module: package.module.digest(),
+            files: package.files.content_digest(),
         })
     }
 }
@@ -77,12 +85,12 @@ impl BundleLease {
 struct Binding {
     revision: Revision,
     runtime: RuntimeVersion,
-    module: [u8; 32],
+    module: ModuleHash,
     files: [u8; 32],
 }
 
 #[derive(Default)]
-pub(crate) struct BundleStaging(Mutex<Option<Binding>>);
+pub(crate) struct BundleStaging(OnceLock<Binding>);
 
 impl BundleStaging {
     pub(crate) fn stage(
@@ -90,44 +98,17 @@ impl BundleStaging {
         revision: &Revision,
         input: BundleInput,
     ) -> Result<BundleLease, BundleError> {
-        let BundleInput {
-            policy: manifest,
-            package,
-        } = &input;
-        if revision.app != manifest.name || revision.version.as_str().trim().is_empty() {
-            return Err(BundleError::Denied);
+        let binding = input.admit(revision)?;
+        // Only an admitted input can reserve the producer's binding. An
+        // identical repeat keeps the same immutable tree identity.
+        if let Err(requested) = self.0.set(binding) {
+            if self.0.get() != Some(&requested) {
+                return Err(BundleError::Conflict);
+            }
         }
-        let limits = ArchiveLimits::of(manifest);
-        let files = package.files.files();
-        if files.len() > limits.files as usize {
-            return Err(BundleError::Invalid);
-        }
-        let mut remaining = limits.bytes;
-        for file in files {
-            remaining = remaining
-                .checked_sub(file.bytes.len() as u64)
-                .ok_or(BundleError::Invalid)?;
-        }
-        let binding = Binding {
+        Ok(BundleLease {
             revision: revision.clone(),
-            runtime: package.runtime.clone(),
-            module: package.module.digest().0,
-            files: package.files.content_digest(),
-        };
-        if self
-            .0
-            .lock()
-            .as_ref()
-            .is_some_and(|current| current != &binding)
-        {
-            return Err(BundleError::Conflict);
-        }
-        let lease = input.admit(revision)?;
-        let mut staged = self.0.lock();
-        if staged.as_ref().is_some_and(|previous| previous != &binding) {
-            return Err(BundleError::Conflict);
-        }
-        *staged = Some(binding);
-        Ok(lease)
+            input,
+        })
     }
 }

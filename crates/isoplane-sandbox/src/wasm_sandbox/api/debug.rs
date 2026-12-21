@@ -127,9 +127,7 @@ impl DebugModule {
         if !self
             .runtime
             .platform_files()
-            .files()
-            .iter()
-            .any(|file| file.path == DEBUG_AGENT_PATH && file.bytes.as_ref() == address.as_bytes())
+            .contains_exact(DEBUG_AGENT_PATH, address.as_bytes())
         {
             return Err(DebugFault::Denied);
         }

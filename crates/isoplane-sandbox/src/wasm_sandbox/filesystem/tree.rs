@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// One read-only regular file served from host memory.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -106,6 +106,8 @@ struct Directory {
 #[derive(Debug, Default)]
 struct Tree {
     files: Vec<GuestFile>,
+    /// Shared by staging, preparation and publication, never serialized.
+    digest: OnceLock<[u8; 32]>,
     /// Parallel to `files`.
     file_parents: Vec<Node>,
     directories: Vec<Directory>,
@@ -121,7 +123,7 @@ pub struct GuestFiles(Arc<Tree>);
 
 impl serde::Serialize for GuestFiles {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.files().serialize(serializer)
+        self.0.files.serialize(serializer)
     }
 }
 
@@ -135,13 +137,13 @@ impl<'de> serde::Deserialize<'de> for GuestFiles {
 impl GuestFiles {
     /// Combine disjoint read-only namespaces, refusing duplicate paths and directory conflicts.
     pub fn merge(&self, other: &Self) -> Result<Self, FileSystemError> {
-        if other.files().is_empty() {
+        if other.is_empty() {
             return Ok(self.clone());
         }
-        if self.files().is_empty() {
+        if self.is_empty() {
             return Ok(other.clone());
         }
-        Self::new(self.files().iter().chain(other.files()).cloned().collect())
+        Self::new(self.0.files.iter().chain(&other.0.files).cloned().collect())
     }
 
     /// Validate and index the set. Fails on a relative path, an empty, `.`
@@ -229,6 +231,7 @@ impl GuestFiles {
         let file_parents = files.iter().map(|file| parent_of(&file.path)).collect();
         Ok(Self(Arc::new(Tree {
             files,
+            digest: OnceLock::new(),
             file_parents,
             directories,
             root,
@@ -236,7 +239,34 @@ impl GuestFiles {
         })))
     }
 
-    /// The declared files in path order.
+    /// Whether this tree contributes any mounted file.
+    pub fn is_empty(&self) -> bool {
+        self.0.files.is_empty()
+    }
+
+    /// The served content is counted independently of any archive headers.
+    pub fn within_limits(&self, max_files: u32, max_bytes: u64) -> bool {
+        self.0.files.len() <= max_files as usize
+            && self
+                .0
+                .files
+                .iter()
+                .try_fold(max_bytes, |remaining, file| {
+                    remaining.checked_sub(file.bytes.len() as u64)
+                })
+                .is_some()
+    }
+
+    #[cfg(feature = "local-debug")]
+    pub(in crate::wasm_sandbox) fn contains_exact(&self, path: &str, bytes: &[u8]) -> bool {
+        let files = &self.0.files;
+        files
+            .binary_search_by(|file| file.path.as_str().cmp(path))
+            .is_ok_and(|index| files[index].bytes.as_ref() == bytes)
+    }
+
+    /// The declared files in path order, for inspecting mounted test data.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn files(&self) -> &[GuestFile] {
         &self.0.files
     }
@@ -245,16 +275,18 @@ impl GuestFiles {
     /// A file's time is left out, so two sets with the same content are the
     /// same set whenever their files were written.
     pub fn content_digest(&self) -> [u8; 32] {
-        let mut hash = blake3::Hasher::new();
-        hash.update(b"isoplane.platform-files.content.v1\0");
-        hash.update(&(self.0.files.len() as u64).to_le_bytes());
-        for file in &self.0.files {
-            for part in [file.path.as_bytes(), &file.bytes[..]] {
-                hash.update(&(part.len() as u64).to_le_bytes());
-                hash.update(part);
+        *self.0.digest.get_or_init(|| {
+            let mut hash = blake3::Hasher::new();
+            hash.update(b"isoplane.platform-files.content.v1\0");
+            hash.update(&(self.0.files.len() as u64).to_le_bytes());
+            for file in &self.0.files {
+                for part in [file.path.as_bytes(), &file.bytes[..]] {
+                    hash.update(&(part.len() as u64).to_le_bytes());
+                    hash.update(part);
+                }
             }
-        }
-        *hash.finalize().as_bytes()
+            *hash.finalize().as_bytes()
+        })
     }
 }
 
@@ -301,7 +333,7 @@ impl GuestFileSystem {
     }
 
     pub(in crate::wasm_sandbox) fn has_application(&self) -> bool {
-        !self.application.files().is_empty()
+        !self.application.is_empty()
     }
 
     /// The node a record word names, or `None` for a word outside this set.

@@ -233,7 +233,7 @@ impl TemplateImage {
     /// unchanged: the result is a new template sharing its code and memory.
     /// Fails on host-path collisions or if the template already has application files.
     pub fn with_application_files(self, files: crate::wasm_sandbox::GuestFiles) -> Result<Self> {
-        if files.files().is_empty() {
+        if files.is_empty() {
             return Ok(self);
         }
         let filesystem = self.inner.filesystem.with_application(&files)?;

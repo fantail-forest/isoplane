@@ -249,7 +249,7 @@ impl Package {
                 package.runtime.requires_host().to_string(),
             ));
         }
-        if package.files.files().is_empty() {
+        if package.files.is_empty() {
             return Err(BuildError::Input("the application package is empty"));
         }
         let runtime = package.runtime.profile();
