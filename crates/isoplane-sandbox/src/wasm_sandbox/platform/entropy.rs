@@ -1,3 +1,5 @@
+use super::BindingError;
+use isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES;
 use std::cell::RefCell;
 use std::io;
 
@@ -8,7 +10,7 @@ const RESEED_STREAM_BYTES: usize = 64 * 1024;
 
 /// A secure entropy draw failed before its output could be returned to the guest.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum EntropyError {
+enum EntropyError {
     /// The operating system refused initial seeding or reseeding.
     #[error("seeding host entropy from the operating system: {0}")]
     OperatingSystem(#[source] io::Error),
@@ -33,7 +35,12 @@ thread_local! {
 /// Stream consumption includes bytes discarded by partial-word draws.
 /// Generator state is never serialized or included in guest captures. On error,
 /// the caller must discard the buffer; an earlier portion may have been filled.
-pub(super) fn fill(output: &mut [u8]) -> Result<(), EntropyError> {
+pub(super) fn fill(output: &mut [u8]) -> Result<i64, BindingError> {
+    if output.len() > MAX_OUT_BUFFER_BYTES {
+        return Err(BindingError::InvalidRequest(
+            "entropy draw exceeds the output-buffer cap",
+        ));
+    }
     GENERATOR
         .try_with(|generator| {
             let mut generator = generator
@@ -43,7 +50,9 @@ pub(super) fn fill(output: &mut [u8]) -> Result<(), EntropyError> {
                 .fill(std::process::id(), output, &mut os_seed)
                 .map_err(EntropyError::OperatingSystem)
         })
-        .map_err(|_| EntropyError::Unavailable)?
+        .unwrap_or(Err(EntropyError::Unavailable))
+        .map_err(|error| BindingError::Entropy(io::Error::other(error)))?;
+    Ok(output.len() as i64)
 }
 
 fn os_seed() -> io::Result<[u8; 32]> {

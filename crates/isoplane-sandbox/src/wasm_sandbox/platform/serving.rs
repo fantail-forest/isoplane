@@ -8,7 +8,7 @@ use super::{BindingError, GuestImport};
 #[cfg(feature = "rust-guests")]
 use crate::wasm_sandbox::{outbound_http::OutboundHttp, resources::BodyHandle};
 use crate::wasm_sandbox::{RequestStreams, ResponseHandle};
-use isoplane_contracts::guest::imports::{self, HostImport, ImportKind};
+use isoplane_contracts::guest::imports::{HostImport, ImportKind};
 use isoplane_contracts::guest::status::TrapCode;
 
 use crate::wasm_sandbox::api::{
@@ -316,17 +316,7 @@ impl ServingPlatform {
         out: &mut [u8],
     ) -> Result<i64, BindingError> {
         match call.import {
-            HostImport::EntropyFill => {
-                if out.len() > imports::MAX_OUT_BUFFER_BYTES {
-                    return Err(BindingError::InvalidRequest(
-                        "entropy draw exceeds the output-buffer cap",
-                    ));
-                }
-                crate::wasm_sandbox::platform::entropy::fill(out)
-                    .map_err(|error| BindingError::Entropy(std::io::Error::other(error)))?;
-
-                Ok(out.len() as i64)
-            }
+            HostImport::EntropyFill => super::entropy::fill(out),
             HostImport::RuntimeConfigGet => Ok(self.platform.runtime_config_get(out)),
             other => {
                 tracing::error!(import = other.name(), "fill import with no route");

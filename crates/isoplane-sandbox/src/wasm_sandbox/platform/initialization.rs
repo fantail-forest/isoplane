@@ -109,11 +109,7 @@ impl InitializationPlatform {
     ) -> Result<i64, BindingError> {
         match call.import {
             HostImport::RuntimeConfigGet => Ok(self.settings.fill(output)),
-            HostImport::EntropyFill if self.permits_entropy => {
-                crate::wasm_sandbox::platform::entropy::fill(output)
-                    .map_err(|error| BindingError::Entropy(std::io::Error::other(error)))?;
-                Ok(output.len() as i64)
-            }
+            HostImport::EntropyFill if self.permits_entropy => super::entropy::fill(output),
             _ => Err(BindingError::Unsupported(call.import.name())),
         }
     }
