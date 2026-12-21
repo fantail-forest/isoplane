@@ -8,7 +8,9 @@ use super::{
     NativeLoad, PreparedError, PreparedIdentity, PreparedTemplate, PreparedTemplateData, ReadAhead,
     Result,
 };
-use crate::wasm_sandbox::{GuestFiles, RestoredImage, TemplateImage, WasmSandbox};
+#[cfg(any(test, feature = "test-util"))]
+use crate::wasm_sandbox::WasmSandbox;
+use crate::wasm_sandbox::{GuestFiles, RestoredImage, TemplateImage};
 use std::path::Path;
 
 /// The evidence supplied by the provider holding this directory. Only an
@@ -90,49 +92,27 @@ pub(in crate::wasm_sandbox) struct ImageReader<'a> {
     natives: &'a native::NativeIndex,
 }
 
-impl WasmSandbox {
-    pub(in crate::wasm_sandbox) fn image_reader(&self) -> ImageReader<'_> {
-        ImageReader {
-            target: self.image_target(),
-            platform: self.platform_files(),
-            natives: self.native_images(),
+impl<'a> ImageReader<'a> {
+    pub(in crate::wasm_sandbox) fn new(
+        compiler: &'a str,
+        memory_limit: u64,
+        platform: &'a GuestFiles,
+        natives: &'a native::NativeIndex,
+    ) -> Self {
+        Self {
+            target: ImageTarget {
+                compiler,
+                memory_limit,
+            },
+            platform,
+            natives,
         }
     }
 
-    /// Checks a published manifest and returns its content digest for local selection.
-    pub fn prepared_manifest_sha256(&self, directory: &Path) -> Result<[u8; 32]> {
+    pub(in crate::wasm_sandbox) fn manifest_sha256(&self, directory: &Path) -> Result<[u8; 32]> {
         let (manifest, digest) = files::read_manifest_receipt(directory, None)?;
-        manifest.check(self.image_target(), manifest.identity)?;
+        manifest.check(self.target, manifest.identity)?;
         Ok(digest)
-    }
-
-    /// Check the selected manifest and retain the verified sparse baseline.
-    /// Load native code from a private verified copy. When sharing is
-    /// allowed the same engine can reuse a module with the recorded digest.
-    ///
-    /// Decode state from the bytes collected during verification. Linux
-    /// watches the mapped baseline and stops activating a failed template
-    /// until its provider reloads it. Other platforms share verified sparse
-    /// bytes across instances of the same template.
-    ///
-    /// # Safety
-    /// Native bytes must originate from the controlled local compiler and remain in trusted
-    /// operator-owned storage. Checksums do not establish compiler origin.
-    /// Keep state and readable baseline bytes unchanged for every returned template and
-    /// instance. Read-only permissions alone cannot guarantee this.
-    /// On Linux, loss of whole baseline backing pages is a supported failure only through
-    /// watched reads, which mark the template storage-failed. Such data is invalid and must
-    /// not be used for capture or further activation. Partial-page truncation and byte
-    /// overwrites remain forbidden, as do native-code and state-file mutation.
-    #[tracing::instrument(name = "template_load", skip_all)]
-    pub unsafe fn restore_image(
-        &self,
-        directory: &Path,
-        selection: ImageSelection<'_>,
-        prefetch: &[ReadAhead],
-    ) -> Result<RestoredImage> {
-        // SAFETY: the caller supplies the compiler and storage guarantees for this mapping.
-        unsafe { self.image_reader().restore(directory, selection, prefetch) }
     }
 }
 
@@ -190,7 +170,7 @@ impl ImageReader<'_> {
 
     /// # Safety
     /// Only the controlled host compiler may produce these immutable bytes.
-    pub(in crate::wasm_sandbox::image) unsafe fn decode(
+    pub(in crate::wasm_sandbox) unsafe fn decode(
         &self,
         bytes: &[u8],
         expected: PreparedIdentity,
@@ -283,7 +263,7 @@ impl ImageReader<'_> {
     /// # Safety
     /// Requires the compiler provenance and immutable storage of
     /// WasmSandbox::restore_image for every mapped file.
-    unsafe fn restore(
+    pub(in crate::wasm_sandbox) unsafe fn restore(
         &self,
         directory: &Path,
         selection: ImageSelection<'_>,

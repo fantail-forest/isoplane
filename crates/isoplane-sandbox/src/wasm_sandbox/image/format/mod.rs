@@ -5,13 +5,15 @@ pub(crate) mod native;
 pub(crate) mod prefetch;
 mod residency;
 mod restore;
-pub(super) use restore::ImageReader;
+pub(in crate::wasm_sandbox) use restore::ImageReader;
 pub use restore::ImageSelection;
 mod state;
 
 use serde::{Deserialize, Serialize};
 
-use crate::wasm_sandbox::{RestoredImage, TemplateImage, WasmSandbox};
+#[cfg(any(test, feature = "test-util"))]
+use crate::wasm_sandbox::WasmSandbox;
+use crate::wasm_sandbox::{RestoredImage, TemplateImage};
 
 pub use files::{PreparedPayload, ReadAhead};
 
@@ -187,15 +189,8 @@ pub(super) struct ImageTarget<'a> {
     memory_limit: u64,
 }
 
+#[cfg(any(test, feature = "test-util"))]
 impl WasmSandbox {
-    pub(super) fn image_target(&self) -> ImageTarget<'_> {
-        ImageTarget {
-            compiler: self.compiler_fingerprint(),
-            memory_limit: self.memory_ceiling(),
-        }
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
     /// Compiles a module and captures the baseline it instantiates to, without running an
     /// initializer, with immutable application files recorded in the artifact.
     pub fn prepare_template_with_files(
@@ -205,7 +200,7 @@ impl WasmSandbox {
         application_files: crate::wasm_sandbox::GuestFiles,
     ) -> Result<PreparedTemplate> {
         let filesystem = crate::wasm_sandbox::filesystem::GuestFileSystem::mount(
-            self.platform_files(),
+            self.stores().platform_files(),
             &application_files,
         )
         .map_err(|error| PreparedError::Engine(error.into()))?;
@@ -223,7 +218,7 @@ impl WasmSandbox {
             .load_template(template_wasm)
             .and_then(|template| template.bind_filesystem(filesystem))
             .map_err(PreparedError::Engine)?;
-        template.encode_unchanged(self.image_target(), identity)
+        template.encode_unchanged(self.image_reader().target(), identity)
     }
 }
 

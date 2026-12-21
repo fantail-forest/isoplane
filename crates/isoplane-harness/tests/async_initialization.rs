@@ -137,8 +137,8 @@ async fn layered_preparation_captures_the_completed_async_initializer() {
         .prepare(&build, &tokio_util::sync::CancellationToken::new()).await.expect(
         "layered capture and fresh-instance state verification must succeed after the timer wake",
     );
-    let artifact = product
-        .decode(&engine, build.identity().unwrap(), None)
+    let artifact = engine
+        .decode_capture(&product, build.identity().unwrap(), None)
         .unwrap();
     let prepared = engine
         .restore_capture(&artifact, None, &std::env::temp_dir())

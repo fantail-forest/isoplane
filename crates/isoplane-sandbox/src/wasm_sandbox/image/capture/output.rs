@@ -29,30 +29,13 @@ pub struct CaptureOutput {
 }
 
 impl CaptureOutput {
-    /// Verify the encoded capture for its target and exact baseline. No
-    /// caller can substitute uploaded bytes for this private transport.
-    pub fn decode(
-        &self,
-        engine: &crate::wasm_sandbox::WasmSandbox,
-        expected: super::PreparedIdentity,
-        baseline: Option<&RestoredImage>,
-    ) -> Result<super::PreparedTemplate, crate::wasm_sandbox::image::format::PreparedError> {
-        // SAFETY: only VerifiedCapture::encode can construct this immutable
-        // buffer. Its native bytes come from the sandbox's compiled module.
-        unsafe {
-            engine
-                .image_reader()
-                .decode(&self.prepared, expected, baseline)
-        }
-    }
-
     /// The digest of the verified manifest, including native and state
     /// payload hashes. Only capture can supply this identity.
     pub fn manifest_sha256(&self) -> [u8; 32] {
         self.manifest_sha256
     }
 
-    /// Native and explicit-state transport for the matching engine's trusted decoder.
+    /// Encoded native module and explicit state for a matching sandbox.
     pub fn prepared_bytes(&self) -> &[u8] {
         &self.prepared
     }

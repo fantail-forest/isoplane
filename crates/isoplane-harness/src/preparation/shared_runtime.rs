@@ -74,8 +74,9 @@ impl Baseline {
                 });
             let identity = request.source.identity().expect("the baseline's identity");
             let product = prepared
-                .product
-                .decode(prepared.baseline.engine(), identity, None)
+                .baseline
+                .engine()
+                .decode_capture(&prepared.product, identity, None)
                 .expect("the runtime baseline must decode");
             Self(Arc::new(PreparedBaseline {
                 product,
@@ -104,8 +105,8 @@ impl Baseline {
             let application = request.over(&runtime, captured.path())?;
             let identity = request.identity().expect("the application's identity");
             let (output, _) = application.into_parts();
-            let layer = output
-                .decode(&engine, identity, Some(runtime.restored()))
+            let layer = engine
+                .decode_capture(&output, identity, Some(runtime.restored()))
                 .expect("the application's layer must decode over its baseline");
             Ok(Application {
                 initialized: Arc::new(output.initialized),

@@ -24,6 +24,7 @@ pub use source::{BaselineImage, BaselineRequest, RuntimeImage, RuntimeSource};
 mod baseline;
 pub use baseline::{RuntimeCode, RuntimeInitialization};
 mod compilation;
+mod images;
 mod profile;
 pub use compilation::{
     CompiledModule, CompilerInput, NativeArtifact, NativeInputError, PrecompiledTemplate,
@@ -162,14 +163,7 @@ impl WasmSandbox {
         &self.stores
     }
 
-    pub(super) fn platform_files(&self) -> &GuestFiles {
-        self.stores.platform_files()
-    }
-
-    pub(super) fn memory_ceiling(&self) -> u64 {
-        self.stores.profile.max_memory_bytes
-    }
-
+    #[cfg(any(test, feature = "test-util"))]
     pub(super) fn native_images(&self) -> &NativeIndex {
         &self.natives
     }

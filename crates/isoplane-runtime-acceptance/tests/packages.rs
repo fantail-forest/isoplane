@@ -1513,8 +1513,8 @@ async fn whole_and_layered_preparation_preserve_the_same_initialized_application
     .await
     .expect("beta must prepare whole");
     let identity = request.identity().expect("the preparation identity");
-    let whole = whole
-        .decode(&engine, identity, None)
+    let whole = engine
+        .decode_capture(&whole, identity, None)
         .expect("the whole template must decode");
     let whole_reactor =
         isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::issue().unwrap());

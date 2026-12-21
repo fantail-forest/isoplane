@@ -105,8 +105,8 @@ impl ExecutableLoader<ApplicationPlan> {
         let baseline = self.source.baseline().cloned();
         let identity = template.prepared_identity();
         tokio::task::spawn_blocking(move || {
-            let product = output
-                .decode(&engine, identity, baseline.as_ref())
+            let product = engine
+                .decode_capture(&output, identity, baseline.as_ref())
                 .map_err(read_error)?;
             let digest = product.manifest_sha256().map_err(read_error)?;
             Ok(VerifiedOutput {

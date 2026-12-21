@@ -295,9 +295,9 @@ impl LocalBaselineCache {
             return Err(ArtifactError::Corrupt.into());
         }
         let compiled = built.product.initialized.compiled;
-        let product = built
-            .product
-            .decode(&self.engine, identity, None)
+        let product = self
+            .engine
+            .decode_capture(&built.product, identity, None)
             .map_err(read_error)?;
         drop(built);
         drop(compiler);

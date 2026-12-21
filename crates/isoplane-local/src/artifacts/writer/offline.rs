@@ -60,9 +60,8 @@ impl ArtifactWriter<ReleaseAuthority> {
         if engine.baseline_profile(identity) != *expected {
             return Err(ArtifactError::Incompatible);
         }
-        let product = image
-            .product
-            .decode(engine, identity, None)
+        let product = engine
+            .decode_capture(&image.product, identity, None)
             .map_err(read_error)?;
         if product.manifest_sha256().map_err(read_error)? != manifest.output() {
             return Err(ArtifactError::Corrupt);

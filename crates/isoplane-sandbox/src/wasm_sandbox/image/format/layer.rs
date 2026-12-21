@@ -33,7 +33,7 @@ impl WasmSandbox {
     ) -> Result<PreparedTemplate> {
         template
             .encode_layer(
-                self.image_target(),
+                self.image_reader().target(),
                 instance.completed_mapping()?,
                 identity,
                 resources,
@@ -54,7 +54,7 @@ impl WasmSandbox {
     ) -> Result<PreparedTemplate> {
         template
             .encode_layer(
-                self.image_target(),
+                self.image_reader().target(),
                 instance.completed_mapping()?,
                 identity,
                 resources,
@@ -75,7 +75,7 @@ impl WasmSandbox {
         resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
         base.encode_layer(
-            self.image_target(),
+            self.image_reader().target(),
             instance.completed_mapping()?,
             identity,
             resources,

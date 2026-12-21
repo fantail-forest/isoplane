@@ -80,8 +80,8 @@ async fn preserves_application_state(provider: &FixtureCompiler) {
         .await
         .expect("the selected provider must satisfy the shared preparation contract");
     let identity = request.identity().expect("input identity");
-    let prepared = product
-        .decode(&engine, identity, None)
+    let prepared = engine
+        .decode_capture(&product, identity, None)
         .expect("trusted prepared output");
     let root = tempfile::tempdir().expect("publication");
     let path = root.path().join("prepared");
@@ -149,8 +149,8 @@ async fn layered_preparation_accepts_a_guest_without_an_initializer() {
         .await
         .expect("a guest without an initializer needs no initialized capture boundary");
     let identity = request.identity().expect("identity");
-    let prepared = product
-        .decode(&engine, identity, None)
+    let prepared = engine
+        .decode_capture(&product, identity, None)
         .expect("decode prepared output");
     let template = engine
         .restore_capture(&prepared, None, &std::env::temp_dir())

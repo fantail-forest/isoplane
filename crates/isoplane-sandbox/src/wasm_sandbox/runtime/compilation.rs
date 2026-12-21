@@ -90,7 +90,7 @@ impl WasmSandbox {
         let (wasm, digest) = admitted.compiler_code();
         Some(CompilerInput {
             runtime: self.stores(),
-            natives: self.native_images(),
+            natives: &self.natives,
             fingerprint: self.compiler_fingerprint(),
             wasm,
             digest,
@@ -106,7 +106,7 @@ impl WasmSandbox {
         let exports = CaptureExports::fixture(wasm)?;
         Ok(CompilerInput {
             runtime: self.stores(),
-            natives: self.native_images(),
+            natives: &self.natives,
             fingerprint: self.compiler_fingerprint(),
             wasm,
             digest: ModuleHash::of(wasm),

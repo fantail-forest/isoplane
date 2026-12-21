@@ -96,8 +96,8 @@ async fn compiled_input_is_reused_while_each_initialization_draws_fresh_entropy_
         let engine = common::engine();
         let mut expected = request.clone();
         expected.initialization.runtime_config = config.to_vec();
-        let prepared = product
-            .decode(&engine, expected.identity().unwrap(), None)
+        let prepared = engine
+            .decode_capture(&product, expected.identity().unwrap(), None)
             .unwrap();
         let template = engine
             .restore_capture(&prepared, None, &std::env::temp_dir())

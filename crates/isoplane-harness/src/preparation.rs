@@ -234,8 +234,8 @@ pub unsafe fn load_in(
     base: Option<&RestoredImage>,
     directory: &std::path::Path,
 ) -> RestoredImage {
-    let prepared = product
-        .decode(engine, identity, base)
+    let prepared = engine
+        .decode_capture(product, identity, base)
         .expect("the prepared output must decode");
     prepared
         .publish(directory)
