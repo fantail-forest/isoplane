@@ -3,7 +3,8 @@
 use super::{GuestInterface, LiveMapping, MappedMemory, MappedState, StoreState, TemplateImage};
 use crate::wasm_sandbox::image::state::CapturedState;
 #[cfg(target_os = "linux")]
-use anyhow::{Context, Result};
+use anyhow::Context;
+use anyhow::Result;
 use wasmtime::{Memory, Store};
 
 impl LiveMapping {
