@@ -2,8 +2,11 @@
 //! policy. A caller cannot substitute either the input or the target after
 //! validation.
 use isoplane_sandbox::wasm_sandbox::{
-    AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, ModulePurpose, WasmSandbox,
+    AdmissionFault, AdmittedModule, CompiledModule, CompilerInput, ModuleInput, ModuleProfile,
+    ModulePurpose, RuntimeCode, WasmSandbox,
 };
+#[cfg(feature = "local-debug")]
+use isoplane_sandbox::wasm_sandbox::{DebugModule, ModuleHash};
 use std::sync::Arc;
 
 /// This compiler targets the active sandbox's native platform. The engine
@@ -25,12 +28,31 @@ pub(crate) struct ValidatedRuntime {
     engine: Arc<WasmSandbox>,
 }
 
+// Keep the issuer and its admission together. The cache can compile the
+// exact input and bind the result, but cannot request a different module.
 impl ValidatedRuntime {
-    pub(crate) fn admitted(&self) -> &AdmittedModule {
-        &self.input
+    pub(crate) fn baseline_input(&self) -> Option<CompilerInput<'_>> {
+        self.engine
+            .compilation(&self.input, ModulePurpose::Baseline)
     }
-    pub(crate) fn engine(&self) -> &Arc<WasmSandbox> {
-        &self.engine
+
+    pub(crate) fn bind_baseline(&self, code: CompiledModule) -> Option<RuntimeCode> {
+        self.engine.runtime_code(&self.input, code)
+    }
+
+    /// Retention keys use the original portable digest. The compiler key
+    /// covers the exact bytes after any admission instrumentation.
+    #[cfg(feature = "local-debug")]
+    pub(crate) fn debug_input(&self) -> Option<(ModuleHash, CompilerInput<'_>)> {
+        let input = self.engine.compilation(&self.input, ModulePurpose::Debug)?;
+        Some((self.input.source_digest(), input))
+    }
+
+    #[cfg(feature = "local-debug")]
+    pub(crate) fn bind_debug(self, code: CompiledModule) -> Result<DebugModule, ValidationError> {
+        self.engine
+            .debug_module(&self.input, code)
+            .map_err(|_| ValidationError::UnauthorizedProfile)
     }
 }
 

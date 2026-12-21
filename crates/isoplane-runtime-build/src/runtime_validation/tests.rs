@@ -34,7 +34,7 @@ fn validation_respects_the_approved_profile_and_reports_the_first_rejected_stage
         Err(ValidationError::MemoryCeiling(_))
     ));
     let runtime = check.validate(portable("")).unwrap();
-    assert!(runtime.admitted().report().has_initialize());
+    assert!(runtime.input.report().has_initialize());
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn partial_native_entries_complete_only_for_identical_content() {
     let paths = |runtime: &ValidatedRuntime| {
         ArtifactPaths::new(
             compiler.directory(),
-            &NativeStorage::key(&profile.engine, runtime.admitted().compiler_input()),
+            &NativeStorage::key(&profile.engine, runtime.input.compiler_input()),
         )
     };
     let cache = CompilationCache::native(&compiler);
@@ -204,16 +204,17 @@ fn native_code_requires_the_exact_issuing_sandbox_and_admitted_role() {
     let profile = baseline();
     let engine = &profile.engine;
     let admit = |input: RuntimeInput| engine.admit_module(input, &profile.module).unwrap();
-    let first = admit(portable(""));
+    let source = portable("");
+    let first = admit(source.clone());
     let other = admit(portable("i32.const 17 drop"));
     let code = compiler.load(engine, first.compiler_input()).unwrap().code;
     let sibling = baseline().engine;
     let identical = sibling
-        .admit_module(first.source().clone(), &profile.module)
+        .admit_module(source.clone(), &profile.module)
         .unwrap();
     let application = engine
         .admit_module(
-            first.source().clone(),
+            source,
             &ModuleProfile {
                 purpose: ModulePurpose::Application,
                 ..profile.module.clone()
@@ -248,9 +249,10 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
     let compiler =
         unsafe { NativeStorage::from_trusted_directory(directory.path().join("cache")) }.unwrap();
     let profile = baseline();
+    let source = portable("unreachable");
     let admission = RuntimeValidation::baseline(profile.clone())
         .unwrap()
-        .validate(portable("unreachable"))
+        .validate(source.clone())
         .unwrap();
     let code = CompilationCache::native(&compiler)
         .get_or_compile(&admission)
@@ -260,7 +262,7 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
         let reservation = compiler.initialization_slot().try_reserve().unwrap();
         let request = BaselineRequest {
             source: RuntimeSource {
-                module: admission.admitted().source().clone(),
+                module: source.clone(),
                 engine: profile.engine.configuration(),
                 policy: profile.module.clone(),
             },

@@ -4,7 +4,7 @@
 use anyhow::{bail, Context, Result};
 use isoplane_contracts::capacity::InitializationSlot;
 use isoplane_sandbox::wasm_sandbox::{
-    CompiledModule, CompilerInput, ModuleHash, ModulePurpose, NativeInputError, RuntimeCode,
+    CompiledModule, CompilerInput, ModuleHash, NativeInputError, RuntimeCode,
 };
 
 #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
@@ -239,11 +239,8 @@ impl CompilationCache<HostLibrary> {
         &self,
         runtime: &crate::runtime_validation::ValidatedRuntime,
     ) -> Result<CompilationOutput, CacheError> {
-        let input = runtime
-            .engine()
-            .compilation(runtime.admitted(), ModulePurpose::Debug)
-            .ok_or(CacheError::Incompatible)?;
-        let lease = self.lease(&runtime.admitted().source().digest().0)?;
+        let (source, input) = runtime.debug_input().ok_or(CacheError::Incompatible)?;
+        let lease = self.lease(&source.0)?;
         // SAFETY: the authorization for this compiler covers all entries
         // under its root. The code lease retains the verified entry.
         let compiler = unsafe { NativeStorage::from_lease(lease) }?;
@@ -347,6 +344,7 @@ impl NativeStorage {
         engine: &WasmSandbox,
         admitted: &isoplane_sandbox::wasm_sandbox::AdmittedModule,
     ) -> Result<CompilationOutput, CacheError> {
+        use isoplane_sandbox::wasm_sandbox::ModulePurpose;
         let input = engine
             .compilation(admitted, ModulePurpose::Application)
             .ok_or(CacheError::Incompatible)?;
@@ -388,13 +386,10 @@ impl CompilationCache<NativeStorage> {
         &self,
         runtime: &crate::runtime_validation::ValidatedRuntime,
     ) -> Result<CodeLease, CacheError> {
-        let engine = runtime.engine();
-        let input = engine
-            .compilation(runtime.admitted(), ModulePurpose::Baseline)
-            .ok_or(CacheError::Incompatible)?;
+        let input = runtime.baseline_input().ok_or(CacheError::Incompatible)?;
         let image = self.lookup(input)?;
-        let code = engine
-            .runtime_code(runtime.admitted(), image.code)
+        let code = runtime
+            .bind_baseline(image.code)
             .ok_or(CacheError::Incompatible)?;
         Ok(CodeLease {
             code,

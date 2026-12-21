@@ -81,7 +81,7 @@ impl WasmSandbox {
         Some(RuntimeCode {
             engine: self.clone(),
             template,
-            input: admission.source().digest(),
+            input: admission.source_digest(),
             profile,
         })
     }

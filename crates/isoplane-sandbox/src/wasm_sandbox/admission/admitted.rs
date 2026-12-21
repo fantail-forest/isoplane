@@ -57,9 +57,9 @@ impl AdmittedModule {
         (digest == self.compiler_code().1).then_some(&self.policy)
     }
 
-    /// The exact portable input supplied before any instrumentation.
-    pub fn source(&self) -> &ModuleInput {
-        &self.source
+    /// Identity of the portable input before any instrumentation.
+    pub fn source_digest(&self) -> ModuleHash {
+        self.source.digest()
     }
 
     /// Structural and memory measurements of the final executable module.
