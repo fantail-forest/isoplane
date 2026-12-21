@@ -103,9 +103,7 @@ impl StoreBackend for PrivateStore {
     /// A guest that busy-waits never returns, so its frame never leaves the
     /// stack and it is never a capture candidate; it dies at its occupancy budget.
     fn is_parked(&self) -> bool {
-        self.discarded.is_none()
-            && self.mapping.pages.store.data().idle()
-            && self.last == Some(Completion::Parked)
+        self.mapping.pages.store.data().idle() && self.last == Some(Completion::Parked)
     }
 
     fn is_capture_eligible(&self) -> bool {
@@ -152,7 +150,7 @@ impl StoreBackend for PrivateStore {
     }
 
     fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()> {
-        if self.discarded.is_some() {
+        if self.discard_reason().is_some() {
             anyhow::bail!("refusing to restore into a discarded instance");
         }
         self.mapping.pages.restore_mutable_state(img)

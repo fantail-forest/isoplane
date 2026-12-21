@@ -2,7 +2,7 @@
 mod imports;
 mod status;
 use crate::wasm_sandbox::abi::{AbiFault, MemoryExports};
-use status::GuestStatus;
+pub(super) use status::GuestStatus;
 
 use crate::wasm_sandbox::entry::Entry;
 use crate::wasm_sandbox::store::{context::StoreState, CallGuard};

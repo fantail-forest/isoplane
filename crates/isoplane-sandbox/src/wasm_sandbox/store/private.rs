@@ -40,10 +40,8 @@ pub(in crate::wasm_sandbox) struct MappedMemory {
 pub struct PrivateStore {
     mapping: LiveMapping,
     runtime: Arc<StoreRuntime>,
-    /// Set when a call ended in a way [`Completion::instance_survives`] says leaves
-    /// the instance inconsistent. wasmtime does not poison a store after a
-    /// trap, so every entry point checks this and refuses.
-    discarded: Option<&'static str>,
+    /// A terminal trap or kill is sticky. Successful collection preserves
+    /// the last guest boundary for both capture and resumption.
     last: Option<Completion>,
     last_violation: Option<&'static str>,
 }
@@ -56,9 +54,16 @@ impl PrivateStore {
         Self {
             mapping,
             runtime: runtime.clone(),
-            discarded: None,
             last: None,
             last_violation: None,
+        }
+    }
+
+    fn discard_reason(&self) -> Option<&'static str> {
+        match self.last? {
+            completion if completion.instance_survives() => None,
+            Completion::BudgetKill => Some("it was still executing at the B+G hard deadline and was terminated without unwinding"),
+            _ => Some("it trapped; traps are never retried on the same memory"),
         }
     }
 
@@ -81,7 +86,7 @@ impl PrivateStore {
         mut self,
     ) -> std::result::Result<(MappedMemory, InitializationRecord), CaptureError> {
         // A self-contained module without an initializer has no guest turn.
-        if self.discarded.is_some()
+        if self.discard_reason().is_some()
             || !self.mapping.pages.store.data().idle()
             || (self.mapping.pages.template().has_initialize()
                 && self.last != Some(Completion::Done))
@@ -168,9 +173,7 @@ impl PrivateStore {
 #[cfg(any(test, feature = "test-util"))]
 impl PrivateStore {
     pub(in crate::wasm_sandbox) fn is_capture_eligible(&self) -> bool {
-        self.discarded.is_none()
-            && self.mapping.pages.store.data().idle()
-            && self.last.is_some_and(|c| c.instance_survives())
+        self.mapping.pages.store.data().idle() && self.last.is_some_and(|c| c.instance_survives())
     }
 
     pub(in crate::wasm_sandbox) fn memory(&mut self) -> &mut [u8] {
@@ -178,7 +181,7 @@ impl PrivateStore {
     }
 
     pub(in crate::wasm_sandbox) fn capture_mutable_state(&mut self) -> Result<CapturedState> {
-        if let Some(why) = self.discarded {
+        if let Some(why) = self.discard_reason() {
             anyhow::bail!("refusing to capture a discarded instance ({why}); its memory is a state no execution produced");
         }
         self.mapping.pages.capture_mutable_state()

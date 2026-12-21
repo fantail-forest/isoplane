@@ -13,7 +13,10 @@ use crate::wasm_sandbox::api::{
     BudgetEnd, CaptureError, Completion, EntryError, ExecutionLimit, GuestFailure, GuestTrap,
     InitializationStep, Metering, RemainingBudget, SliceEntry, SliceReport,
 };
-use crate::wasm_sandbox::store::{InstanceStore, PrivateStore, StoreGuard};
+use crate::wasm_sandbox::{
+    guest::GuestStatus,
+    store::{CallEvidence, InstanceStore, PrivateStore, StoreGuard},
+};
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::guest::status::PollStatus;
 use isoplane_contracts::guest::{exports, invocation::GuestDispatch};
@@ -76,6 +79,13 @@ impl SlicePermit<'_> {
 }
 
 pub(super) struct SliceExecutor;
+
+/// The store applies this decision before the caller can see the report.
+pub(super) struct ClassifiedSlice {
+    pub(super) report: SliceReport,
+    pub(super) request_grace: bool,
+    pub(super) collecting: bool,
+}
 
 impl SliceExecutor {
     pub(super) fn claim(store: &InstanceStore) -> Result<SlicePermit<'_>, EntryError> {
@@ -164,17 +174,24 @@ impl SliceExecutor {
         budget: RemainingBudget,
         occupancy_start_ns: u64,
     ) -> SliceReport {
-        let is_gc_hint = matches!(entry, Entry::GcHint(_));
-        let (returned, evidence) = match store.with_call(
-            entry.export_name(),
-            occupancy_start_ns,
-            budget,
-            |guest, guard| guest.enter(guard, entry),
-        ) {
-            Ok(outcome) => outcome,
-            Err(error) => return Self::refuse(error.kind, error.message),
-        };
+        let collecting = matches!(entry, Entry::GcHint(_));
+        store
+            .with_call(
+                entry.export_name(),
+                occupancy_start_ns,
+                budget,
+                |guest, guard| guest.enter(guard, entry),
+                |returned, evidence| Self::classify(returned, evidence, budget, collecting),
+            )
+            .unwrap_or_else(|error| Self::refuse(error.kind, error.message))
+    }
 
+    fn classify(
+        returned: GuestStatus,
+        evidence: CallEvidence,
+        budget: RemainingBudget,
+        collecting: bool,
+    ) -> ClassifiedSlice {
         let (occupancy_ns, occupancy_measurement) = match evidence.timing.occupancy_ns {
             Some(occupancy_ns) => (occupancy_ns, Metering::Complete),
             None => (0, Metering::Incomplete),
@@ -232,11 +249,10 @@ impl SliceExecutor {
             overage_ns,
         };
         // A return can cross the budget between epoch checks.
-        store.end_call(
-            &report,
-            is_gc_hint,
-            in_grace && !evidence.timing.entered_grace && !hard_kill,
-        );
-        report
+        ClassifiedSlice {
+            report,
+            collecting,
+            request_grace: in_grace && !evidence.timing.entered_grace && !hard_kill,
+        }
     }
 }

@@ -4,9 +4,9 @@ use super::{PrivateStore, StoreState};
 use crate::wasm_sandbox::{
     abi::{self, GuestFailure, GuestTrap},
     api::RemainingBudget,
-    entry::{SliceMeter, SliceTiming},
-    guest::GuestInterface,
-    Completion, SliceReport,
+    entry::{ClassifiedSlice, SliceMeter, SliceTiming},
+    guest::{GuestInterface, GuestStatus},
+    SliceReport,
 };
 use wasmtime::{Memory, Store, TypedFunc, WasmParams, WasmResults};
 
@@ -52,14 +52,17 @@ pub(in crate::wasm_sandbox) struct CallEvidence {
 impl PrivateStore {
     /// Only the scoped invocation borrows the exports and memory window.
     /// Never lend an unarmed guard or let the caller control epoch deadlines.
-    pub(in crate::wasm_sandbox) fn with_call<T>(
+    /// Classify the return outside the metered interval,
+    /// then close the platform scope before releasing this store or its report.
+    pub(in crate::wasm_sandbox) fn with_call(
         &mut self,
         export: &'static str,
         start_ns: u64,
         budget: RemainingBudget,
-        enter: impl FnOnce(&GuestInterface, CallGuard<'_>) -> T,
-    ) -> Result<(T, CallEvidence), GuestFailure> {
-        if let Some(why) = self.discarded {
+        enter: impl FnOnce(&GuestInterface, CallGuard<'_>) -> GuestStatus,
+        classify: impl FnOnce(GuestStatus, CallEvidence) -> ClassifiedSlice,
+    ) -> Result<SliceReport, GuestFailure> {
+        if let Some(why) = self.discard_reason() {
             return Err(GuestFailure {
                 kind: GuestTrap::Discarded,
                 message: format!(
@@ -69,7 +72,7 @@ impl PrivateStore {
         }
         let pages = &mut self.mapping.pages;
         let clock_ms = pages.store.data_mut().begin_call()?;
-        let _hot = self.runtime.watchdog().enter();
+        let hot = self.runtime.watchdog().enter();
         let meter = SliceMeter::new(start_ns, budget);
         pages.store.data_mut().begin_slice(clock_ms, meter);
         pages.store.set_epoch_deadline(1);
@@ -79,7 +82,12 @@ impl PrivateStore {
         );
         let (timing, growth_refused) = pages.store.data_mut().disarm();
         pages.store.set_epoch_deadline(u64::MAX / 2);
-        Ok((
+        drop(hot);
+        let ClassifiedSlice {
+            report,
+            collecting,
+            request_grace,
+        } = classify(
             returned,
             CallEvidence {
                 timing,
@@ -87,7 +95,19 @@ impl PrivateStore {
                 memory_bytes: pages.memory_len() as u64,
                 storage_failed: pages.state.faulted(),
             },
-        ))
+        );
+        if report
+            .trap
+            .as_ref()
+            .is_some_and(|trap| trap.kind == GuestTrap::StorageFault)
+        {
+            pages.template.report_storage_failure();
+        }
+        self.last_violation = pages.store.data_mut().end_call(request_grace);
+        if !collecting || !report.completion.instance_survives() {
+            self.last = Some(report.completion);
+        }
+        Ok(report)
     }
 
     #[cfg(test)]
@@ -97,37 +117,6 @@ impl PrivateStore {
         self.runtime.watchdog().shared().clone()
     }
 
-    pub(in crate::wasm_sandbox) fn end_call(
-        &mut self,
-        report: &SliceReport,
-        collecting: bool,
-        request_grace: bool,
-    ) {
-        let completion = report.completion;
-        let pages = &mut self.mapping.pages;
-        if report
-            .trap
-            .as_ref()
-            .is_some_and(|trap| trap.kind == GuestTrap::StorageFault)
-        {
-            pages.template.report_storage_failure();
-        }
-        self.last_violation = pages.store.data_mut().end_call(request_grace);
-        // A successful GC hint preserves the last resumable boundary.
-        let survives = completion.instance_survives();
-        if !collecting || !survives {
-            self.last = Some(completion);
-        }
-        if !survives {
-            self.discarded = Some(match completion {
-                Completion::BudgetKill => {
-                    "it was still executing at the B+G hard deadline and was terminated without unwinding"
-                }
-                _ => "it trapped; traps are never retried on the same memory",
-            });
-        }
-    }
-
     #[cfg(test)]
     pub(in crate::wasm_sandbox) fn epoch_driver(&self) -> wasmtime::Engine {
         self.mapping.pages.store.engine().clone()
@@ -135,6 +124,6 @@ impl PrivateStore {
 
     #[cfg(test)]
     pub(in crate::wasm_sandbox) fn discarded(&self) -> bool {
-        self.discarded.is_some()
+        self.discard_reason().is_some()
     }
 }
