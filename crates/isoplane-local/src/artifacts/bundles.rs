@@ -28,15 +28,11 @@ pub enum BundleError {
 
 /// Only portable content and the manifest's admission policy reach staging.
 pub(crate) struct BundleInput {
-    pub(super) policy: AppManifest,
-    pub(super) package: AdmittedPackage,
+    pub(crate) policy: AppManifest,
+    pub(crate) package: AdmittedPackage,
 }
 
 impl BundleInput {
-    pub(crate) fn runtime(&self) -> &RuntimeVersion {
-        &self.package.runtime
-    }
-
     /// Check the authority and limits before measuring or binding any content.
     fn admit(&self, revision: &Revision) -> Result<Binding, BundleError> {
         let package = &self.package;

@@ -11,10 +11,9 @@ use isoplane_contracts::{
     lifecycle::{ApplicationLifecycle, PreparationReport, TemplateScope},
 };
 use isoplane_execution::execution_engine::ExecutionEngine;
-use isoplane_local::artifacts::InstallationRequest;
 use isoplane_local::catalog::{
     self, AdmittedPackage, DeploymentInstallation, InstallationError, InstallationLease,
-    OfflineSelection, ServingCatalog, StagedRevision,
+    InstallationRequest, OfflineSelection, ServingCatalog, StagedRevision,
 };
 use isoplane_providers::application_metadata_source::LookupError;
 use isoplane_providers::artifact_manager::{ArtifactError, Executable};

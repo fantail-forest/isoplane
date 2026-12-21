@@ -51,15 +51,12 @@ pub use baseline::ProjectBaselines;
 
 #[cfg(feature = "development")]
 mod project;
-#[cfg(unix)]
-pub(crate) use store::production::InstallationPreparation;
 #[cfg(any(unix, feature = "development"))]
 pub use store::production::PreparationArtifacts;
 #[cfg(feature = "development")]
 pub use store::production::{project, ProjectPreparation, ProjectPublication};
-
 #[cfg(unix)]
-pub use store::production::InstallationRequest;
+pub(crate) use store::production::{InstallationPreparation, InstallationTarget};
 
 #[cfg(unix)]
 mod bundles;

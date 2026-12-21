@@ -4,8 +4,7 @@ use isoplane_contracts::{
     capacity::ExecutionCapacity, config::AppManifest, lifecycle::ApplicationLifecycle,
 };
 use isoplane_execution::execution_engine::ExecutionEngine;
-use isoplane_local::artifacts::InstallationRequest;
-use isoplane_local::catalog::{testing::DeploymentPin, AdmittedPackage};
+use isoplane_local::catalog::{testing::DeploymentPin, AdmittedPackage, InstallationRequest};
 use isoplane_providers::application_secret_source::SettingsSnapshot;
 use std::sync::Arc;
 

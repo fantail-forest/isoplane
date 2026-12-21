@@ -22,9 +22,7 @@ pub use project::{project, ProjectPreparation, ProjectPublication};
 #[cfg(unix)]
 mod installation;
 #[cfg(unix)]
-pub(crate) use installation::InstallationPreparation;
-#[cfg(unix)]
-pub use installation::InstallationRequest;
+pub(crate) use installation::{InstallationPreparation, InstallationTarget};
 
 type Product = Executable<Image, ApplicationPlan>;
 

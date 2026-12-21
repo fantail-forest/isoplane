@@ -1,23 +1,25 @@
 //! Deployment-only authority. The lock spans package staging, publication
 //! readback and either selection or the complete live exchange.
 use super::{
-    AdmittedPackage, DeploymentInstallation, InstallationError, InstallationStorage,
-    UnconfirmedWrite,
+    AdmittedPackage, DeploymentInstallation, InstallationError, InstallationRequest,
+    InstallationStorage, UnconfirmedWrite,
 };
 use crate::{
     artifacts::{
-        BundleStaging, DeploymentPin, DeploymentReceipt, InstallationPreparation,
-        InstallationRequest, LocalArtifactStore, PreparationArtifacts,
+        BundleInput, BundleStaging, DeploymentPin, DeploymentReceipt, InstallationPreparation,
+        InstallationTarget, LocalArtifactStore, PreparationArtifacts,
     },
     catalog::{DeploymentRecords, RecordError},
 };
 use isoplane_contracts::{
+    config::AppManifest,
     identity::{Revision, RuntimeVersion},
     lifecycle::{TemplateReference, TemplateScope},
 };
 use isoplane_providers::{
     application_metadata_source::Descriptor, application_secret_source::SettingsSnapshot,
 };
+use isoplane_sandbox::wasm_sandbox::{NetworkAuthority, PreparationNetwork};
 use std::{path::Path, sync::Arc};
 
 /// The command keeps this lease through its last handoff attempt.
@@ -190,13 +192,22 @@ impl DeploymentInstallation {
         let active = lease.active.clone();
         let owner = self.capture.owner().to_owned();
         tokio::task::spawn_blocking(move || {
-            let target = request.open(&active.producer, package)?;
-            let settings = freeze(&active.records, target.application())?;
-            let (input, target) = target.authorize(&owner, settings)?;
-            let revision = target.revision().clone();
-            let runtime = input.runtime().clone();
-            let bundle = active.packages.stage(&revision, input)?;
-            let inputs = target.bind(bundle, |policy, condition| {
+            let InstallationRequest {
+                policy,
+                engine,
+                release,
+                network,
+                limits,
+            } = request;
+            let target = InstallationTarget::open(&active.producer, engine, release, limits)?;
+            let settings = freeze(&active.records, &policy.name)?;
+            let network = Self::authorize_network(&owner, &policy, &settings, network)?;
+            let revision = settings.revision().clone();
+            let runtime = package.runtime.clone();
+            let bundle = active
+                .packages
+                .stage(&revision, BundleInput { policy, package })?;
+            let provider = target.bind(bundle, settings, network, |policy, condition| {
                 let descriptor = Descriptor {
                     owner,
                     policy,
@@ -208,12 +219,37 @@ impl DeploymentInstallation {
             Ok(StagedRevision {
                 revision,
                 runtime,
-                provider: InstallationPreparation::new(inputs),
+                provider,
                 producer: active.producer.clone(),
             })
         })
         .await
         .map_err(|_| InstallationStorage::Worker)?
+    }
+
+    /// Only the installation may bind the operator's destinations to
+    /// the frozen settings. The package stager never receives either.
+    fn authorize_network(
+        owner: &str,
+        policy: &AppManifest,
+        settings: &SettingsSnapshot,
+        mut network: PreparationNetwork,
+    ) -> Result<PreparationNetwork, InstallationError> {
+        let grant = settings
+            .authorize(owner, settings.revision())
+            .map_err(|_| InstallationError::Denied)?;
+        if network.tenant != owner || network.allowlist != policy.bindings.fetch_allowlist {
+            return Err(InstallationError::Denied);
+        }
+        let NetworkAuthority::Public { exceptions, .. } = &mut network.destinations else {
+            return Err(InstallationError::Denied);
+        };
+        let destinations = grant.destinations();
+        if !exceptions.is_empty() && exceptions.as_slice() != destinations.as_ref() {
+            return Err(InstallationError::Denied);
+        }
+        *exceptions = destinations.to_vec();
+        Ok(network)
     }
 
     /// A busy daemon lock is the only live path. Release this publication

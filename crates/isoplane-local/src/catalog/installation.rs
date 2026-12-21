@@ -1,6 +1,9 @@
 #[cfg(any(test, feature = "test-util"))]
 use crate::settings::SourceError;
 use crate::settings::{SettingsCapture, ValidatedSources};
+use isoplane_contracts::{capacity::InitializationLimits, config::AppManifest};
+use isoplane_providers::artifact_manager::ReleaseAuthority;
+use isoplane_sandbox::wasm_sandbox::{PreparationNetwork, WasmSandbox};
 use std::sync::Arc;
 
 /// The producer freezes only the deployment being installed, before initialization.
@@ -32,6 +35,22 @@ impl DeploymentInstallation {
             isoplane_contracts::lifecycle::TemplateScope::Installation,
         ))
     }
+}
+
+/// Operator policy for one admitted package. The caller supplies no path
+/// or compiler. A pinned release excludes access to local compilation.
+pub struct InstallationRequest {
+    /// Admitted application identity and resource limits.
+    pub policy: AppManifest,
+    /// Host that verifies the runtime and restores the captured application for readback.
+    pub engine: Arc<WasmSandbox>,
+    /// Require this installed release. Omitting it requests the local builder and fails
+    /// when local builds are disabled.
+    pub release: Option<ReleaseAuthority>,
+    /// Network policy and services available during application initialization.
+    pub network: PreparationNetwork,
+    /// Wall time, occupancy and diagnostic limits for initialization.
+    pub limits: InitializationLimits,
 }
 
 /// Admitted content has no authority to publish or select executable bytes.

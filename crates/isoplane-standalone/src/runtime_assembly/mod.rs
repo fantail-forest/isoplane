@@ -23,9 +23,9 @@ use crate::{
 use anyhow::Context;
 use isoplane_contracts::{dispatch::InvocationDispatcher, lifecycle::ApplicationLifecycle};
 use isoplane_ingress::{HTTPServer, IngressMetrics};
-use isoplane_local::artifacts::{ArtifactRetirements, InstallationRequest};
+use isoplane_local::artifacts::ArtifactRetirements;
 use isoplane_local::catalog::{
-    self, AdmittedPackage, RoutePublication, StagedRevision, StartupGuard,
+    self, AdmittedPackage, InstallationRequest, RoutePublication, StagedRevision, StartupGuard,
 };
 use isoplane_sandbox::wasm_sandbox::{
     CaptureError, ConnectionSettings, DestinationPolicy, WasmSandbox,

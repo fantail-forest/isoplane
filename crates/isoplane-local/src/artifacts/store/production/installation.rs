@@ -20,9 +20,9 @@ use isoplane_sandbox::wasm_sandbox::{
 use std::sync::Arc;
 
 mod target;
-pub use target::InstallationRequest;
+pub(crate) use target::InstallationTarget;
 
-pub(crate) struct InstallationInput {
+struct InstallationInput {
     record: StagedRecord,
     engine: Arc<WasmSandbox>,
     provision: RuntimeProvision,
@@ -129,7 +129,7 @@ impl InstallationInput {
 pub(crate) struct InstallationPreparation(Arc<LocalArtifactStore<Production<Installation>>>);
 
 impl InstallationPreparation {
-    pub(crate) fn new(staged: InstallationInput) -> Self {
+    fn new(staged: InstallationInput) -> Self {
         Self(LocalArtifactStore::producer(Installation::Staged(
             Box::new(staged),
         )))
