@@ -25,7 +25,7 @@ use isoplane_runtime_build::{
 };
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBase, ApplicationBundle, ApplicationPlan, CaptureError, GuestFiles, ModuleInput,
-    NetworkAuthority, PreparationNetwork,
+    NetworkAuthority, PreparationNetwork, SandboxProfile,
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -110,7 +110,7 @@ struct Package {
     settings: SettingsSnapshot,
     runtime: RuntimeVersion,
     module: ModuleInput,
-    platform: GuestFiles,
+    profile: SandboxProfile,
     files: GuestFiles,
     cache: CacheAdministration<HostLibrary>,
     storage: PathBuf,
@@ -256,11 +256,7 @@ impl Package {
             return Err(BuildError::Input("the application package is empty"));
         }
         let runtime = package.runtime.profile();
-        use isoplane_local::trust::{GuestTrustStore, TrustInputs};
-        let platform = GuestTrustStore::load(TrustInputs::Development {
-            machine_roots: options.machine_roots,
-        })?
-        .files();
+        let profile = profile(&policy, options.machine_roots)?;
         let settings = GuestSettings::from_values(&options.configuration)?;
         let settings = SettingsSnapshot::freeze(&owner, revision, settings, vec![])?;
         let cache = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?;
@@ -269,7 +265,7 @@ impl Package {
             policy,
             settings,
             runtime,
-            platform,
+            profile,
             files: package.files,
             module: ModuleInput::from(build.wasm),
             cache,
@@ -287,7 +283,7 @@ impl Package {
         DebugRequest {
             endpoint,
             owner: self.owner,
-            profile: profile(&self.policy, self.platform),
+            profile: self.profile,
             policy: self.policy,
             settings: self.settings,
             runtime: self.runtime,
@@ -319,7 +315,7 @@ impl Package {
         };
         let bundle = ApplicationBundle::new(
             self.module,
-            profile(&self.policy, self.platform),
+            self.profile,
             self.runtime.clone(),
             &self.policy,
             self.files,

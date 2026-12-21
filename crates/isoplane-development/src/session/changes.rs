@@ -1,7 +1,7 @@
 //! One synchronization point orders stop, debug exclusion, replacement
 //! and publication. No build, guest call or native callback runs under it.
 use super::{
-    activation::ActiveRevision,
+    activation::{ActiveRevision, EntryPolicy},
     project::{Build, PreparedRevision, Project},
     Events, Failure, SessionEvent,
 };
@@ -23,49 +23,6 @@ struct State {
     started: bool,
     policy: EntryPolicy,
     pending: Option<Change>,
-}
-
-#[derive(Default)]
-pub(super) enum EntryPolicy {
-    #[default]
-    Ordinary,
-    #[cfg(feature = "local-debug")]
-    Debug(crate::debug::DebugControl),
-}
-
-impl EntryPolicy {
-    fn endpoint(&self) -> Option<SocketAddr> {
-        match self {
-            Self::Ordinary => None,
-            #[cfg(feature = "local-debug")]
-            Self::Debug(debug) => Some(debug.endpoint()),
-        }
-    }
-    fn busy(&self) -> bool {
-        match self {
-            Self::Ordinary => false,
-            #[cfg(feature = "local-debug")]
-            Self::Debug(debug) => debug.active(),
-        }
-    }
-    fn pause(&self) {
-        #[cfg(feature = "local-debug")]
-        if let Self::Debug(debug) = self {
-            debug.pause()
-        }
-    }
-    fn resume(&self) {
-        #[cfg(feature = "local-debug")]
-        if let Self::Debug(debug) = self {
-            debug.resume()
-        }
-    }
-    fn stop(&self) {
-        #[cfg(feature = "local-debug")]
-        if let Self::Debug(debug) = self {
-            debug.stop()
-        }
-    }
 }
 
 struct Change {
@@ -227,11 +184,7 @@ impl Changes {
         if self.stopped() {
             return false;
         }
-        state.policy = revision.policy();
-        if state.pending.is_some() {
-            state.policy.pause()
-        }
-        revision.publish(routes);
+        state.policy = revision.publish(routes, state.pending.is_some());
         true
     }
 

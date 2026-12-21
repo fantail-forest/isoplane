@@ -1,7 +1,8 @@
 //! Project runs and explicit cache preparation use the same library
 //! identity, compiler directory and development profile.
+use isoplane_local::trust::{GuestTrustStore, TrustError, TrustInputs};
 use isoplane_runtime_build::administration::CacheAdministration;
-#[cfg(feature = "local-debug")]
+use isoplane_sandbox::wasm_sandbox::SandboxProfile;
 use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
@@ -17,7 +18,7 @@ pub(crate) enum PrimingError {
     Runtime(#[from] isoplane_contracts::identity::SdkError),
     #[cfg(feature = "local-debug")]
     #[error(transparent)]
-    Trust(#[from] isoplane_local::trust::TrustError),
+    Trust(#[from] TrustError),
     #[cfg(feature = "local-debug")]
     #[error(transparent)]
     Worker(#[from] std::io::Error),
@@ -31,8 +32,7 @@ pub(crate) struct Preparation {
     pub(crate) runtime_library: PathBuf,
     pub(crate) runtime_cache_directory: PathBuf,
     pub(crate) machine_roots: Option<PathBuf>,
-    /// The runtime's `runtime.json`, which names its SDK and the runtime module's digest.
-    pub(crate) runtime_identity: String,
+    pub(crate) identity: isoplane_contracts::identity::SdkRuntime,
 }
 
 #[cfg(feature = "local-debug")]
@@ -41,21 +41,14 @@ pub(crate) fn prepare_runtime(
     debug_wasm: &[u8],
     options: Preparation,
 ) -> Result<isoplane_runtime_build::baseline::RuntimePreparation, PrimingError> {
-    use isoplane_contracts::identity::SdkRuntime;
     use isoplane_runtime_build::baseline::RuntimePair;
     use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ModuleInput};
 
     let admin = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?;
-    let identity = SdkRuntime::from_json(options.runtime_identity.as_bytes())?;
-    use isoplane_local::trust::{GuestTrustStore, TrustInputs};
-    let trust = GuestTrustStore::load(TrustInputs::Development {
-        machine_roots: options.machine_roots,
-    })?
-    .files();
     let ordinary = ApplicationBundle::new(
         ModuleInput::new(wasm),
-        profile(&options.manifest, trust),
-        identity.profile(),
+        profile(&options.manifest, options.machine_roots)?,
+        options.identity.profile(),
         &options.manifest,
         Default::default(),
         None,
@@ -63,7 +56,7 @@ pub(crate) fn prepare_runtime(
     )
     .baseline();
     let pair = RuntimePair {
-        identity,
+        identity: options.identity,
         ordinary,
         debug: ModuleInput::new(debug_wasm),
         baselines: isoplane_local::artifacts::ProjectBaselines::default(),
@@ -75,7 +68,7 @@ pub(crate) fn prepare_runtime(
     Ok(runtime.block_on(admin.prepare_runtime(pair))?)
 }
 
-pub(crate) fn developer_cache(
+pub(super) fn developer_cache(
     root: &std::path::Path,
     library: &std::path::Path,
 ) -> Result<
@@ -87,19 +80,20 @@ pub(crate) fn developer_cache(
     unsafe { CacheAdministration::at(root)?.for_development(library) }
 }
 
-pub(crate) fn profile(
+pub(super) fn profile(
     manifest: &isoplane_contracts::config::AppManifest,
-    platform_files: isoplane_sandbox::wasm_sandbox::GuestFiles,
-) -> isoplane_sandbox::wasm_sandbox::SandboxProfile {
-    isoplane_sandbox::wasm_sandbox::SandboxProfile {
+    machine_roots: Option<PathBuf>,
+) -> Result<SandboxProfile, TrustError> {
+    let trust = GuestTrustStore::load(TrustInputs::Development { machine_roots })?;
+    Ok(SandboxProfile {
         // A development session needs no precommitted server pool on Windows.
         pooling: false,
         max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
             manifest.memory_max_bytes(),
         ),
-        platform_files,
+        platform_files: trust.files(),
         ..Default::default()
-    }
+    })
 }
 
 #[cfg(all(test, feature = "local-debug"))]

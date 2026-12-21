@@ -1,7 +1,7 @@
 //! Registration, route and first-restore decision belong to this project.
 //! No local session can issue a durable selection or switch a server route.
 use super::project::{PreparedRevision, RevisionSource};
-use super::{changes::EntryPolicy, Failure};
+use super::Failure;
 use isoplane_contracts::{
     identity::RegistrationTarget,
     lifecycle::{
@@ -16,7 +16,7 @@ use isoplane_sandbox::wasm_sandbox::{
     ConnectionCeilings, ConnectionLimits, ConnectionLimitsError, ConnectionSettings, DnsError,
     LocalDevelopmentDestinations, NetworkLimits,
 };
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 use tokio::task::JoinHandle;
 use {
     isoplane_execution::execution_engine::{ExecutionEngine, ShutdownStatus},
@@ -38,6 +38,49 @@ enum Binding {
     },
     #[cfg(feature = "local-debug")]
     Debug(crate::debug::ActiveDebug),
+}
+
+#[derive(Default)]
+pub(super) enum EntryPolicy {
+    #[default]
+    Ordinary,
+    #[cfg(feature = "local-debug")]
+    Debug(crate::debug::DebugControl),
+}
+
+impl EntryPolicy {
+    pub(super) fn endpoint(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Ordinary => None,
+            #[cfg(feature = "local-debug")]
+            Self::Debug(debug) => Some(debug.endpoint()),
+        }
+    }
+    pub(super) fn busy(&self) -> bool {
+        match self {
+            Self::Ordinary => false,
+            #[cfg(feature = "local-debug")]
+            Self::Debug(debug) => debug.active(),
+        }
+    }
+    pub(super) fn pause(&self) {
+        #[cfg(feature = "local-debug")]
+        if let Self::Debug(debug) = self {
+            debug.pause()
+        }
+    }
+    pub(super) fn resume(&self) {
+        #[cfg(feature = "local-debug")]
+        if let Self::Debug(debug) = self {
+            debug.resume()
+        }
+    }
+    pub(super) fn stop(&self) {
+        #[cfg(feature = "local-debug")]
+        if let Self::Debug(debug) = self {
+            debug.stop()
+        }
+    }
 }
 
 impl Binding {
@@ -137,31 +180,27 @@ impl ActiveRevision {
         }
     }
 
-    pub(super) fn policy(&self) -> EntryPolicy {
-        match &self.binding {
-            Binding::Application { .. } => EntryPolicy::Ordinary,
+    /// Publish the route and return the matching replacement controls.
+    /// If another build is queued, close debug entry before exposure.
+    pub(super) fn publish(&self, routes: &mut RoutePublisher, pending: bool) -> EntryPolicy {
+        let project = |target, admission| {
+            catalog::project(target, self.generation, admission, routes.route_observer())
+        };
+        let (route, policy) = match &self.binding {
+            Binding::Application { target, .. } => {
+                (project(target.clone(), None), EntryPolicy::Ordinary)
+            }
             #[cfg(feature = "local-debug")]
-            Binding::Debug(debug) => EntryPolicy::Debug(debug.control()),
-        }
-    }
-
-    pub(super) fn publish(&self, routes: &mut RoutePublisher) {
-        let route = match &self.binding {
-            Binding::Application { target, .. } => catalog::project(
-                target.clone(),
-                self.generation,
-                None,
-                routes.route_observer(),
-            ),
-            #[cfg(feature = "local-debug")]
-            Binding::Debug(debug) => catalog::project(
-                debug.target(),
-                self.generation,
-                Some(Box::new(debug.admission())),
-                routes.route_observer(),
+            Binding::Debug(debug) => (
+                project(debug.target(), Some(Box::new(debug.admission()))),
+                EntryPolicy::Debug(debug.control()),
             ),
         };
+        if pending {
+            policy.pause();
+        }
         routes.publish(route, self.engine.clone());
+        policy
     }
 
     pub(super) async fn shutdown(self) -> Result<(), Failure> {

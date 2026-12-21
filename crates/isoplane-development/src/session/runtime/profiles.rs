@@ -86,7 +86,7 @@ fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
         let engine = WasmSandbox::new(isoplane_sandbox::wasm_sandbox::SandboxProfile {
             max_instances: 1,
             pooling: false,
-            ..profile(&policy, Default::default())
+            ..profile(&policy, None).unwrap()
         })
         .unwrap();
         let validate = |runtime| {

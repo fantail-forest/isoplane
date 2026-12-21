@@ -67,7 +67,10 @@ impl NativeRuntimeOptions {
                 runtime_library: self.runtime_library.read()?.into(),
                 runtime_cache_directory: self.runtime_cache_directory.read()?.into(),
                 machine_roots: self.machine_roots.optional()?.map(PathBuf::from),
-                runtime_identity: self.runtime_identity.read()?.into(),
+                identity: isoplane_contracts::identity::SdkRuntime::from_json(
+                    self.runtime_identity.read()?.as_bytes(),
+                )
+                .map_err(|cause| Error::RuntimePreparation(cause.into()))?,
             })
         }
     }
