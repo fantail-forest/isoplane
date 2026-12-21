@@ -155,11 +155,7 @@ impl IdleInstances {
             let candidate = first.take().or_else(|| self.pop_idle());
             let Some(slot) = candidate else { break };
             let execution = slot.lock_execution();
-            if slot.state() == isoplane_contracts::config::LifecycleTier::Discarded
-                || slot.is_retiring()
-                || !slot.below_memory_limit()
-                || slot.idle_expired()
-            {
+            if !slot.accepts_another_request() {
                 slot.discard();
                 discard(&slot);
                 continue;
@@ -176,6 +172,10 @@ impl IdleInstances {
         if let Err(refused) = slot.park() {
             slot.discard();
             return Err(refused);
+        }
+        if !slot.accepts_another_request() {
+            slot.discard();
+            return Ok(IdleReturn::Discarded);
         }
         let mut list = self.warm.lock();
         if self.retired.load(Ordering::Acquire) || list.slots.len() + list.claimed >= self.max_idle

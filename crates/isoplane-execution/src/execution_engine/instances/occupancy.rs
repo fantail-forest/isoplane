@@ -224,9 +224,7 @@ impl Occupancy {
             if active.held {
                 return JoinDecision::Held;
             }
-            if (!allow_queued && (runnable || !active.waiting.is_empty()))
-                || !slot.below_memory_limit()
-            {
+            if !allow_queued && (runnable || !active.waiting.is_empty()) {
                 return JoinDecision::Unavailable;
             }
             active.reserved += 1;

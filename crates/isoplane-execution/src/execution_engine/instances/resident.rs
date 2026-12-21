@@ -354,6 +354,16 @@ impl ResidentInstance {
         self.memory_bytes() < self.memory_limit()
     }
 
+    /// A new restore has one exclusive initial start even at equality.
+    /// Every later reservation, including return to the idle pool, needs
+    /// room below the last observed limit and a live idle window.
+    pub(super) fn accepts_another_request(&self) -> bool {
+        self.state().is_resident()
+            && !self.is_retiring()
+            && self.below_memory_limit()
+            && !self.idle_expired()
+    }
+
     /// Retires the instance; true if it was not already retiring.
     pub(super) fn retire(&self) -> bool {
         !self.retiring.swap(true, Ordering::Relaxed)

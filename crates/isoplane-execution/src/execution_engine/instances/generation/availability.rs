@@ -89,7 +89,7 @@ impl<'a> PlacementGuard<'a> {
             if joined.is_some() || matches!(policy, JoinPolicy::Named(id) if id != slot.id()) {
                 return true;
             }
-            if slot.state() == LifecycleTier::Discarded || slot.is_retiring() {
+            if !slot.accepts_another_request() {
                 return false;
             }
             match occupancy.reserve_join(&slot, !matches!(policy, JoinPolicy::Ready)) {

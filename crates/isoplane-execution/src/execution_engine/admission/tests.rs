@@ -1045,6 +1045,43 @@ async fn cancelling_during_slot_reservation_cannot_renew_an_idle_window() {
     assert_eq!(refused.slices, 0);
     assert_eq!(slot.idle_stop_at(), Some(before));
     assert_eq!(engine.idle_instances(&revision), Some(1));
+
+    // At the memory limit only the original fresh start was eligible.
+    // Withdrawing it must return the mapping instead of offering it idle.
+    let full = Revision::new("at-limit", "v1");
+    let page = isoplane_contracts::guest::WASM_PAGE_SIZE;
+    let mut policy = crate::fakes::manifest(&full.app);
+    policy.guest_memory_bytes =
+        Some(isoplane_contracts::config::GuestMemoryBytes::new(page as u64).unwrap());
+    let mut guest = FakeBehaviour::done();
+    guest.memory_bytes = page;
+    engine
+        .register_module(
+            "acme",
+            Arc::new(crate::fakes::FakeActivator::named(full.clone(), guest)),
+            policy,
+        )
+        .unwrap();
+    let cancel = Cancellation::new();
+    *provider.0.lock() = Some(cancel.clone());
+    let start = submit(
+        &engine,
+        target(&engine, &full.app),
+        (),
+        MatchDeadline::None,
+        cancel,
+    )
+    .await
+    .unwrap();
+    run();
+    let cancelled = start.finish().await;
+    assert_eq!(cancelled.reason, TerminalReason::RequestCancelled);
+    assert_eq!(cancelled.slices, 0);
+    assert_eq!(
+        engine.idle_instances(&full),
+        Some(0),
+        "the cancelled restore has no reusable capacity"
+    );
     assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }
 

@@ -228,7 +228,7 @@ impl InstanceManager {
     /// Reservations can outlive the turn that made them eligible. A new
     /// template at its memory limit is permitted exactly one initial start.
     fn admit_start(&self, slot: &ResidentInstance, source: Allocation) -> bool {
-        if source != Allocation::Restored && (!slot.below_memory_limit() || slot.is_retiring()) {
+        if source != Allocation::Restored && !slot.accepts_another_request() {
             slot.retire();
             return false;
         }
