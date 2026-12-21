@@ -312,13 +312,16 @@ fn a_quarantined_mapping_cannot_be_rebound_or_replaced_by_identical_bytes_from_a
     let backing = original.fixture().memory_image_arc();
     let attempts = Arc::new(AtomicUsize::new(0));
     let calls = attempts.clone();
-    let reload: crate::wasm_sandbox::ImageReload = Box::new(move || {
-        if calls.fetch_add(1, Ordering::Relaxed) == 0 {
-            Ok(foreign.clone())
-        } else {
-            Ok(recovered.clone())
-        }
-    });
+    let reload = crate::wasm_sandbox::ImageSource {
+        revalidate: Box::new(|| Ok(())),
+        reload: Box::new(move || {
+            if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                Ok(foreign.clone())
+            } else {
+                Ok(recovered.clone())
+            }
+        }),
+    };
     let lease = Arc::new(
         ServingTemplate::prepared(input(&product, original), sandbox.clone(), Some(reload))
             .unwrap(),

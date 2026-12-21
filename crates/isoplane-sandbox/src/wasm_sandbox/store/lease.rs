@@ -3,7 +3,7 @@
 use super::{reservation::ReservedMapping, PrivateStore, ResidentGuest};
 use crate::wasm_sandbox::{
     api::{ActivationError, ExecutableLease, PlatformServices},
-    image::{ImageReload, PublishedImage, RestoredImage},
+    image::{ImageSource, PublishedImage, RestoredImage},
     runtime::StoreRuntime,
     WasmSandbox,
 };
@@ -96,9 +96,9 @@ impl ServingTemplate {
     pub fn prepared(
         lease: TemplateLease<RestoredImage>,
         engine: Arc<WasmSandbox>,
-        reload: Option<ImageReload>,
+        source: Option<ImageSource>,
     ) -> Result<ExecutableLease, ArtifactError> {
-        let published = PublishedImage::bind(lease, reload)?;
+        let published = PublishedImage::bind(lease, source)?;
         Ok(Self::seal(published, |source| {
             Program::Prepared(ActivationImage {
                 runtime: engine.stores().clone(),

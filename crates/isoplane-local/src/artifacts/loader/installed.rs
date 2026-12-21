@@ -12,7 +12,7 @@ use isoplane_providers::{
     artifact_manager::{ArtifactError, TemplateLease},
 };
 use isoplane_sandbox::wasm_sandbox::{
-    ImageReload, ImageSelection, NativeLoad, RestoredImage, ServingTemplate, WasmSandbox,
+    ImageSelection, ImageSource, NativeLoad, RestoredImage, ServingTemplate, WasmSandbox,
 };
 use parking_lot::Mutex;
 use std::{
@@ -95,15 +95,23 @@ impl ExecutableLoader<Installation> {
             return Err(ArtifactError::Corrupt);
         }
         grant.verify(&self.source.owner, &reference)?;
-        let loader = self.clone();
-        let (image, reload) = tokio::task::spawn_blocking(move || {
-            let template = loader.source.pinned(&pin, || Ok(()))?;
-            let reload: ImageReload =
-                Box::new(move || loader.source.pinned(&pin, &revalidate).map_err(Into::into));
-            Ok::<_, ArtifactError>((template, reload))
-        })
-        .await
-        .map_err(|_| ArtifactError::Unavailable)??;
+        // The initial read and recovery use the same bound loader. A
+        // grant check holds the identical pin without reopening the image.
+        let images = self.clone();
+        let backing = pin.clone();
+        let settings = self.clone();
+        let source = ImageSource {
+            revalidate: Box::new(move || settings.source.pinned(&pin, |_| revalidate())),
+            reload: Box::new(move || {
+                images
+                    .source
+                    .pinned(&backing, |receipt| images.source.restore(receipt))
+            }),
+        };
+        let (image, source) =
+            tokio::task::spawn_blocking(move || (source.reload)().map(|image| (image, source)))
+                .await
+                .map_err(|_| ArtifactError::Unavailable)??;
         ServingTemplate::prepared(
             TemplateLease {
                 reference,
@@ -114,24 +122,21 @@ impl ExecutableLoader<Installation> {
                 image,
             },
             self.source.engine.clone(),
-            Some(reload),
+            Some(source),
         )
     }
 }
 
 impl Installation {
-    /// Both first load and recovery keep the same verified pin across
-    /// the read. Recovery repeats the original grant check as well.
-    fn pinned(
+    fn pinned<T>(
         &self,
         pin: &RegistrationPin,
-        validate: impl FnOnce() -> Result<(), ArtifactError>,
-    ) -> Result<RestoredImage, ArtifactError> {
+        read: impl FnOnce(&DeploymentReceipt) -> Result<T, ArtifactError>,
+    ) -> Result<T, ArtifactError> {
         pin.verify(&self.registry).map_err(private)?;
-        validate()?;
-        let restored = self.restore(pin.receipt())?;
+        let data = read(pin.receipt())?;
         pin.verify(&self.registry).map_err(private)?;
-        Ok(restored)
+        Ok(data)
     }
 
     fn restore(&self, receipt: &DeploymentReceipt) -> Result<RestoredImage, ArtifactError> {

@@ -94,7 +94,14 @@ fn a_reload_that_yields_a_different_template_is_refused() {
         source: PublishedImage::fixture(
             template.into_fixture(),
             Revision::new("reloaded", "v1"),
-            Some(Box::new(move || other.load_template(&guest(2)))),
+            Some(crate::wasm_sandbox::ImageSource {
+                revalidate: Box::new(|| Ok(())),
+                reload: Box::new(move || {
+                    other
+                        .load_template(&guest(2))
+                        .map_err(|_| isoplane_providers::artifact_manager::ArtifactError::Corrupt)
+                }),
+            }),
         ),
     };
     let refused = match activator.activate(Box::new(Unused)) {

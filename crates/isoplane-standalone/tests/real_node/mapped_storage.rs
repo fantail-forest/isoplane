@@ -134,3 +134,24 @@ async fn an_application_serves_again_once_its_failed_storage_reads_back() {
     );
     rig.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn first_restore_requires_the_registered_settings_even_with_a_healthy_image() {
+    let directory = crate::common::private_directory().unwrap();
+    let node = StandaloneFixture::build(config(directory.path())).unwrap();
+    let deployment = deploy(&node, "quotes").await;
+    let envelope = node
+        .settings()
+        .data_dir
+        .join("registry")
+        .join(deployment.prepared.artifact_key.as_str())
+        .join("runtime-settings.json");
+    let rig = serve(node, directory).await;
+    // Registration and image readback are complete. Only the stored
+    // settings are missing when the first request needs a new instance.
+    std::fs::remove_file(envelope).unwrap();
+    let response = get(rig.proxy, "quotes.isoplane.dev", "/").await;
+    rig.shutdown().await;
+    assert_eq!(response.status, 500);
+    assert!(response.body.is_empty());
+}

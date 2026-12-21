@@ -14,15 +14,19 @@ pub struct ReloadedTemplateDiffers {
     pub module: Revision,
 }
 
-/// Loads a module's template again from controlled local compiler output.
-pub type ImageReload = Box<dyn Fn() -> anyhow::Result<RestoredImage> + Send + Sync>;
-
-type Reload = Box<dyn Fn() -> anyhow::Result<TemplateImage> + Send + Sync>;
+/// Storage operations bound to one immutable publication. A provider can
+/// verify the current grant without reopening the executable payload.
+pub struct ImageSource<I = RestoredImage> {
+    /// Check that the pinned settings still authorize this image.
+    pub revalidate: Box<dyn Fn() -> Result<(), ArtifactError> + Send + Sync>,
+    /// Retrieve the same image after a backing failure.
+    pub reload: Box<dyn Fn() -> Result<I, ArtifactError> + Send + Sync>,
+}
 
 pub(in crate::wasm_sandbox) struct PublishedImage {
     revision: Revision,
     backing: RwLock<Arc<TemplateImage>>,
-    reload: Option<Reload>,
+    source: Option<ImageSource<TemplateImage>>,
 }
 
 impl PublishedImage {
@@ -30,7 +34,7 @@ impl PublishedImage {
     /// authority with the backing through verification and every reload.
     pub(in crate::wasm_sandbox) fn bind(
         lease: TemplateLease<RestoredImage>,
-        reload: Option<ImageReload>,
+        source: Option<ImageSource>,
     ) -> Result<TemplateLease<Self>, ArtifactError> {
         let TemplateLease {
             reference,
@@ -53,8 +57,10 @@ impl PublishedImage {
         let image = Self {
             revision: reference.revision.clone(),
             backing: RwLock::new(Arc::new(image.template)),
-            reload: reload
-                .map(|load| -> Reload { Box::new(move || load().map(|image| image.template)) }),
+            source: source.map(|source| ImageSource {
+                revalidate: source.revalidate,
+                reload: Box::new(move || (source.reload)().map(|image| image.template)),
+            }),
         };
         Ok(TemplateLease {
             reference,
@@ -75,6 +81,11 @@ impl PublishedImage {
         runtime: &StoreRuntime,
         memory_limit: u64,
     ) -> Result<(), ActivationError> {
+        // Check outside the mapping lock. This includes a prefetched
+        // reservation, which can be activated long after it was acquired.
+        if let Some(source) = &self.source {
+            (source.revalidate)().map_err(|error| ActivationError::classify(error.into()))?;
+        }
         let template = self.backing.read();
         template.check_engine(runtime)?;
         if template.inner.image.len() as u64 > memory_limit {
@@ -94,14 +105,14 @@ impl PublishedImage {
         runtime: &StoreRuntime,
     ) -> anyhow::Result<Arc<TemplateImage>> {
         let template = self.backing.read().clone();
-        let Some(reload) = self.reload.as_ref().filter(|_| template.storage_failed()) else {
+        let Some(source) = self.source.as_ref().filter(|_| template.storage_failed()) else {
             return Ok(template);
         };
         let mut current = self.backing.write();
         if !current.storage_failed() {
             return Ok(current.clone());
         }
-        let reloaded = Arc::new(reload()?);
+        let reloaded = Arc::new((source.reload)()?);
         if reloaded.hash != current.hash || reloaded.inner.origin != current.inner.origin {
             return Err(ReloadedTemplateDiffers {
                 module: self.revision.clone(),
@@ -121,12 +132,12 @@ impl PublishedImage {
     pub(in crate::wasm_sandbox) fn fixture(
         template: TemplateImage,
         revision: Revision,
-        reload: Option<Reload>,
+        source: Option<ImageSource<TemplateImage>>,
     ) -> Self {
         Self {
             revision,
             backing: RwLock::new(Arc::new(template)),
-            reload,
+            source,
         }
     }
 }

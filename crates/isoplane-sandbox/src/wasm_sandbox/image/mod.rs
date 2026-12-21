@@ -321,5 +321,5 @@ impl TemplateImage {
 
 mod publication;
 pub(super) use publication::PublishedImage;
-pub use publication::{ImageReload, ReloadedTemplateDiffers};
+pub use publication::{ImageSource, ReloadedTemplateDiffers};
 pub(super) mod application;

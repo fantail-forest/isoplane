@@ -54,7 +54,7 @@ pub use image::{
         PreparedPayload, PreparedTemplate, ReadAhead,
     },
     runtime::{BaselineImage, BaselineRequest, RuntimeImage, RuntimeSource},
-    ImageReload, ModuleHash, RestoredImage,
+    ImageSource, ModuleHash, RestoredImage,
 };
 use image::{state::CapturedState, BackingFault, MemoryLayer, TemplateImage};
 
