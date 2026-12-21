@@ -190,7 +190,7 @@ fn a_refused_slot_entry_closes_its_attached_upload_scope() {
     assert_eq!((completed.status, completed.instance), (200, slot.id()));
     assert_eq!(
         retained.can_have_body(),
-        Err(isoplane_contracts::guest::result::FutureError::Cancelled)
+        Err(isoplane_sandbox::wasm_sandbox::OperationError::Cancelled)
     );
 
     let entered = reserve();
@@ -208,7 +208,7 @@ fn a_refused_slot_entry_closes_its_attached_upload_scope() {
     assert!(
         matches!(
             upload.can_have_body(),
-            Err(isoplane_contracts::guest::result::FutureError::Cancelled)
+            Err(isoplane_sandbox::wasm_sandbox::OperationError::Cancelled)
         ),
         "entry refusal must close the attached upload even while its context is retained"
     );

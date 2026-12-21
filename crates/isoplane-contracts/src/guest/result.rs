@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 /// result, and the dispatch whose slice the wake begins. The slice runs only
 /// that dispatch, and the status it returns is that dispatch's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeRecord {
+pub struct WakeRecord<R = ResultRecord> {
     pub dispatch: u64,
-    pub result: ResultRecord,
+    pub result: R,
 }
 
 /// How a host future completes. The payload is opaque here; the guest SDK

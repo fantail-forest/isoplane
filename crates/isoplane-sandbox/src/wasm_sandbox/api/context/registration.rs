@@ -2,10 +2,9 @@
 //! before its handle is attached. Both notifications use the same binding.
 use super::{OperationContext, OperationExecutor};
 use crate::wasm_sandbox::api::{
-    OperationCompletion, OperationError, OperationKind, OperationResult, OperationTicket,
-    OperationValue, ReadReservation,
+    OperationCompletion, OperationError, OperationId, OperationKind, OperationResult,
+    OperationTicket, OperationValue, ReadReservation,
 };
-use isoplane_contracts::guest::result::{FutureError, ResultRecord};
 use std::{future::Future, sync::Arc};
 use tokio::task::AbortHandle;
 
@@ -45,7 +44,6 @@ impl Registration {
 
 /// A launch consumes the supplied context. The resulting operation can
 /// report only against its own registration.
-#[derive(Clone)]
 pub(in crate::wasm_sandbox) struct Operation {
     registration: Registration,
     executor: OperationExecutor,
@@ -71,35 +69,29 @@ impl Operation {
         })
     }
 
-    pub(in crate::wasm_sandbox) fn id(&self) -> u64 {
-        self.registration.ticket.id.0
+    pub(in crate::wasm_sandbox) fn id(&self) -> OperationId {
+        self.registration.ticket.id
     }
 
-    pub(in crate::wasm_sandbox) fn complete(&self, result: ResultRecord) -> u64 {
-        self.settle(OperationValue::from_record(result))
-    }
-
-    pub(in crate::wasm_sandbox) fn settle(&self, result: OperationResult) -> u64 {
+    pub(in crate::wasm_sandbox) fn settle(self, result: OperationResult) {
         self.registration.ready(result);
-        self.id()
     }
 
-    pub(in crate::wasm_sandbox) fn spawn(
-        &self,
-        task: impl Future<Output = ()> + Send + 'static,
+    pub(in crate::wasm_sandbox) fn spawn<F: Future<Output = ()> + Send + 'static>(
+        self,
+        start: impl FnOnce(Self) -> F,
     ) -> AbortHandle {
-        self.registration.spawn(&self.executor, task)
+        let registration = self.registration.clone();
+        let executor = self.executor.clone();
+        registration.spawn(&executor, start(self))
     }
 
     pub(in crate::wasm_sandbox) async fn reserve_read(
         &self,
         available: usize,
-    ) -> Result<Box<dyn ReadReservation>, FutureError> {
+    ) -> Result<Box<dyn ReadReservation>, OperationError> {
         let Registration { receiver, ticket } = &self.registration;
-        receiver
-            .reserve_read(*ticket, available)
-            .await
-            .map_err(FutureError::from)
+        receiver.reserve_read(*ticket, available).await
     }
 
     #[cfg(feature = "rust-guests")]
@@ -140,10 +132,7 @@ impl ReactorWork {
         let completion = registration.clone();
         let task = registration.spawn(&runtime.executor, async move {
             if completion.pending() && work.await {
-                completion.ready(Ok(OperationValue {
-                    bytes: Vec::new(),
-                    delivery: None,
-                }));
+                completion.ready(Ok(OperationValue::default()));
             }
         });
         Ok(Some(Self { registration, task }))

@@ -31,14 +31,14 @@ mod tests {
                 .alloc(owner, 1, "req_body_read", 1)
                 .expect("allocation");
             let mut read = scope.begin_read().expect("retry reader");
-            read.prepare(2).await.expect("input");
+            read.available(2).await.expect("input");
             let bytes = read.consume(2).expect("read");
             assert_eq!(bytes, b"AB");
             table.complete_with_delivery(future, ResultRecord::Ok(bytes), Some(Box::new(read)));
             assert!(table.cancel_owned(owner, future.into()));
         }
         let mut retry = scope.begin_read().expect("retry");
-        retry.prepare(4).await.expect("input");
+        retry.available(4).await.expect("input");
         assert_eq!(retry.consume(4).unwrap(), b"ABCD");
     }
 

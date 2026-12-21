@@ -1,6 +1,7 @@
 use super::*;
+use crate::wasm_sandbox::api::FetchError;
 use crate::wasm_sandbox::resources::ResourceLimits;
-use isoplane_contracts::guest::result::{BodyChunk, FutureError};
+use isoplane_contracts::guest::result::BodyChunk;
 use std::sync::atomic::AtomicBool;
 
 const OWNER: InstanceId = InstanceId(1);
@@ -26,12 +27,12 @@ impl Drop for GatedBody {
 
 #[async_trait::async_trait]
 impl ResponseBody for GatedBody {
-    async fn available(&mut self) -> Result<usize, FutureError> {
+    async fn available(&mut self) -> Result<usize, FetchError> {
         self.gate.notified().await;
         Ok(4)
     }
 
-    async fn read(&mut self, _: usize) -> Result<BodyChunk, FutureError> {
+    async fn read(&mut self, _: usize) -> Result<BodyChunk, FetchError> {
         Ok(BodyChunk {
             data: b"late".to_vec(),
             eof: true,

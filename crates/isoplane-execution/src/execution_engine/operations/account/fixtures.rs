@@ -4,9 +4,9 @@
 use super::*;
 use crate::execution_engine::state::scope::ReadySignal;
 use isoplane_contracts::guest::invocation::INSTANCE_WORK;
-#[cfg(test)]
-use isoplane_contracts::guest::result::FutureError;
 use isoplane_contracts::identity::DispatchId;
+#[cfg(test)]
+use isoplane_sandbox::wasm_sandbox::OperationError;
 use isoplane_sandbox::wasm_sandbox::{CompletionStatus, OperationKind};
 
 impl PendingOperations {
@@ -158,8 +158,8 @@ impl PendingOperations {
         &self,
         id: OperationId,
         available: usize,
-    ) -> Result<ReadSpace, FutureError> {
-        let (account, key) = self.locate(id).ok_or(FutureError::Cancelled)?;
+    ) -> Result<ReadSpace, OperationError> {
+        let (account, key) = self.locate(id).ok_or(OperationError::Cancelled)?;
         account.reserve_read(key, available).await
     }
 

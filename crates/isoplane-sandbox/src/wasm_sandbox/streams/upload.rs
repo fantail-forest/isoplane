@@ -2,7 +2,7 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use isoplane_contracts::guest::result::FutureError;
+use crate::wasm_sandbox::api::OperationError;
 use isoplane_contracts::streams::BodyReader;
 use parking_lot::Mutex;
 
@@ -13,7 +13,7 @@ struct Reader {
 }
 
 impl Reader {
-    async fn fill(&mut self) -> Result<bool, FutureError> {
+    async fn fill(&mut self) -> Result<bool, OperationError> {
         while self.offset == self.remaining.len() {
             self.remaining = Vec::new();
             self.offset = 0;
@@ -23,7 +23,9 @@ impl Reader {
                     self.offset = 0;
                 }
                 Ok(None) => return Ok(false),
-                Err(error) => return Err(FutureError::Io(format!("request upload: {error}"))),
+                Err(error) => {
+                    return Err(OperationError::Stream(format!("request upload: {error}")))
+                }
             }
         }
         Ok(true)
@@ -83,21 +85,24 @@ impl UploadReader {
             .is_some_and(|state| state.reader.is_some() || state.reading)
     }
 
-    pub fn can_have_body(&self) -> Result<bool, FutureError> {
-        self.state.lock().as_ref().ok_or(FutureError::Cancelled)?;
+    pub fn can_have_body(&self) -> Result<bool, OperationError> {
+        self.state
+            .lock()
+            .as_ref()
+            .ok_or(OperationError::Cancelled)?;
         Ok(self.can_have_body)
     }
 
-    pub fn begin_read(self: &Arc<Self>) -> Result<RequestRead, FutureError> {
+    pub fn begin_read(self: &Arc<Self>) -> Result<PendingRead, OperationError> {
         let mut guard = self.state.lock();
-        let state = guard.as_mut().ok_or(FutureError::Cancelled)?;
+        let state = guard.as_mut().ok_or(OperationError::Cancelled)?;
         if state.reading {
-            return Err(FutureError::Denied(
+            return Err(OperationError::Denied(
                 "a request body read is already pending".into(),
             ));
         }
         state.reading = true;
-        Ok(RequestRead {
+        Ok(PendingRead {
             scope: self.clone(),
             reader: state.reader.take(),
             delivered: false,
@@ -117,14 +122,14 @@ impl UploadReader {
     }
 }
 
-pub struct RequestRead {
+pub struct PendingRead {
     scope: Arc<UploadReader>,
     reader: Option<Reader>,
     delivered: bool,
     consumed: usize,
 }
-impl RequestRead {
-    pub async fn prepare(&mut self, max_bytes: usize) -> Result<usize, FutureError> {
+impl PendingRead {
+    pub async fn available(&mut self, max_bytes: usize) -> Result<usize, OperationError> {
         let result = match &mut self.reader {
             Some(reader) => reader.fill().await,
             None => Ok(false),
@@ -145,39 +150,39 @@ impl RequestRead {
         }))
     }
 
-    pub fn consume(&mut self, max_bytes: usize) -> Result<Vec<u8>, FutureError> {
+    pub fn consume(&mut self, max_bytes: usize) -> Result<Vec<u8>, OperationError> {
         let bytes = self
             .reader
             .as_mut()
             .map_or_else(Vec::new, |reader| reader.read(max_bytes));
         self.consumed = bytes.len();
         if self.scope.state.lock().is_none() {
-            return Err(FutureError::Cancelled);
+            return Err(OperationError::Cancelled);
         }
         Ok(bytes)
     }
 
     #[cfg(test)]
-    async fn read_pending(&mut self, max_bytes: usize) -> Result<Vec<u8>, FutureError> {
-        self.prepare(max_bytes).await?;
+    async fn read_pending(&mut self, max_bytes: usize) -> Result<Vec<u8>, OperationError> {
+        self.available(max_bytes).await?;
         self.consume(max_bytes)
     }
 
     #[cfg(test)]
-    pub async fn read(mut self, max_bytes: NonZeroU32) -> Result<Vec<u8>, FutureError> {
+    pub async fn read(mut self, max_bytes: NonZeroU32) -> Result<Vec<u8>, OperationError> {
         let bytes = self.read_pending(max_bytes.get() as usize).await?;
         self.delivered = true;
         Ok(bytes)
     }
 }
 
-impl crate::wasm_sandbox::api::ResultDelivery for RequestRead {
+impl crate::wasm_sandbox::api::ResultDelivery for PendingRead {
     fn delivered(&mut self) {
         self.delivered = true;
     }
 }
 
-impl Drop for RequestRead {
+impl Drop for PendingRead {
     fn drop(&mut self) {
         if !self.delivered {
             if let Some(reader) = &mut self.reader {
@@ -277,13 +282,13 @@ mod tests {
             "the upload must stay active while a read is pending"
         );
         assert!(
-            matches!(scope.begin_read(), Err(FutureError::Denied(_))),
+            matches!(scope.begin_read(), Err(OperationError::Denied(_))),
             "a second reader must not steal an in-flight source"
         );
         scope.close();
         gate.notify_one();
         assert!(
-            matches!(read.await, Err(FutureError::Cancelled)),
+            matches!(read.await, Err(OperationError::Cancelled)),
             "late completion must not revive a previous request"
         );
         assert!(
@@ -346,7 +351,7 @@ mod tests {
             .read(NonZeroU32::new(1).expect("positive read"))
             .await;
         assert!(
-            matches!(result, Err(FutureError::Io(_))),
+            matches!(result, Err(OperationError::Stream(_))),
             "a broken upload must produce an I/O failure instead of silently returning EOF"
         );
         assert!(
@@ -358,7 +363,7 @@ mod tests {
             "a failed upload must release the transport"
         );
         assert!(
-            matches!(source.begin_read(), Err(FutureError::Cancelled)),
+            matches!(source.begin_read(), Err(OperationError::Cancelled)),
             "a failed source cannot be revived by a later read"
         );
     }

@@ -65,16 +65,14 @@ impl NativeResources {
     pub(super) fn timer_start(
         &self,
         owner: &dyn ResourceOwner,
-    ) -> Result<Instant, isoplane_contracts::guest::result::FutureError> {
+    ) -> Result<Instant, crate::wasm_sandbox::api::OperationError> {
         let resources = self.table.lock();
         // Includes the operation registered by the caller.
         if resources.timers(owner) > isoplane_contracts::guest::native_io::MAX_TIMERS {
-            return Err(isoplane_contracts::guest::result::FutureError::Denied(
-                format!(
-                    "an instance holds at most {} timers",
-                    isoplane_contracts::guest::native_io::MAX_TIMERS
-                ),
-            ));
+            return Err(crate::wasm_sandbox::api::OperationError::Denied(format!(
+                "an instance holds at most {} timers",
+                isoplane_contracts::guest::native_io::MAX_TIMERS
+            )));
         }
         Ok(resources.slice_start().unwrap_or_else(Instant::now))
     }

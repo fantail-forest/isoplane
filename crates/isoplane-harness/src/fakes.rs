@@ -710,7 +710,10 @@ impl isoplane_sandbox::wasm_sandbox::HttpTransport for FakeFetcher {
         &self,
         connection: PinnedConnection,
         _req: isoplane_sandbox::wasm_sandbox::OutboundRequest,
-    ) -> Result<isoplane_sandbox::wasm_sandbox::OutboundResponse, FutureError> {
+    ) -> Result<
+        isoplane_sandbox::wasm_sandbox::OutboundResponse,
+        isoplane_sandbox::wasm_sandbox::FetchError,
+    > {
         self.connected_to.lock().push(connection.address());
         Ok(isoplane_sandbox::wasm_sandbox::OutboundResponse {
             status: 200,

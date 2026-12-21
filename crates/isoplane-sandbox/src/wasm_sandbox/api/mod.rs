@@ -204,20 +204,17 @@ pub use slice::{
 pub trait ResponseBody: Send + 'static {
     /// Wait for data or terminal status before reserving result bytes.
     /// This does not consume a byte of the response.
-    async fn available(&mut self) -> Result<usize, isoplane_contracts::guest::result::FutureError>;
+    async fn available(&mut self) -> Result<usize, FetchError>;
 
     /// Reads at most `max_len` bytes, or the next available chunk when zero.
     /// EOF and transport errors end the body.
     async fn read(
         &mut self,
         max_len: usize,
-    ) -> Result<
-        isoplane_contracts::guest::result::BodyChunk,
-        isoplane_contracts::guest::result::FutureError,
-    >;
+    ) -> Result<isoplane_contracts::guest::result::BodyChunk, FetchError>;
 }
 
 #[cfg(feature = "rust-guests")]
 mod http;
 #[cfg(feature = "rust-guests")]
-pub use http::{HttpTransport, OutboundBody, OutboundRequest, OutboundResponse};
+pub use http::{FetchError, HttpTransport, OutboundBody, OutboundRequest, OutboundResponse};

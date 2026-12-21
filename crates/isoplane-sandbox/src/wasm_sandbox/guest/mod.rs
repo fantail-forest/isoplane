@@ -141,7 +141,7 @@ impl GuestInterface {
             Entry::Wake(dispatch, future, res) => {
                 let record = isoplane_contracts::guest::result::WakeRecord {
                     dispatch: dispatch.number(),
-                    result: res.clone(),
+                    result: res,
                 };
                 use wasmtime::error::Context;
                 let bytes = postcard::to_allocvec(&record)

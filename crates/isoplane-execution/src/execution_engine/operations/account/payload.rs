@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 use isoplane_contracts::guest::result::{FutureError, ResultRecord};
-use isoplane_sandbox::wasm_sandbox::ResultDelivery;
+use isoplane_sandbox::wasm_sandbox::{OperationError, ResultDelivery};
 use tokio::sync::Notify;
 
 use super::{OperationAccount, OperationKey};
@@ -98,7 +98,7 @@ impl OperationAccount {
         self: &Arc<Self>,
         key: OperationKey,
         available: usize,
-    ) -> Result<ReadSpace, FutureError> {
+    ) -> Result<ReadSpace, OperationError> {
         let bytes = available.min(self.budget.limit);
         let mut charge = self.budget.empty();
         loop {
@@ -108,10 +108,10 @@ impl OperationAccount {
             {
                 let state = self.inner.lock();
                 if !state.pending(key) {
-                    return Err(FutureError::Cancelled);
+                    return Err(OperationError::Cancelled);
                 }
                 if bytes == 0 {
-                    return Err(FutureError::BufferLimit);
+                    return Err(OperationError::BufferLimit);
                 }
                 if charge.resize(bytes) {
                     return Ok(ReadSpace {

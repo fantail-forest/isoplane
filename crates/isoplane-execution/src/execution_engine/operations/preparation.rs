@@ -327,7 +327,6 @@ mod tests {
     use isoplane_contracts::guest::native_io::{
         AddressFamily, DurationNanos, ResourceHandle, ResourceKind,
     };
-    use isoplane_contracts::guest::result::ResultRecord;
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     use tokio::io::AsyncReadExt;
 
@@ -659,9 +658,7 @@ mod tests {
             .unwrap();
         completion.ready(
             ticket,
-            isoplane_sandbox::wasm_sandbox::OperationValue::from_record(ResultRecord::Ok(
-                Vec::new(),
-            )),
+            Ok(isoplane_sandbox::wasm_sandbox::OperationValue::default()),
         );
         assert!(
             io.platform.prepared().is_err(),

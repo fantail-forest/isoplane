@@ -7,7 +7,7 @@ use isoplane_sandbox::wasm_sandbox::{
     DnsError, Resolver,
 };
 use isoplane_sandbox::wasm_sandbox::{
-    HttpTransport, OperationServices, OutboundBody, ResponseBody,
+    FetchError, HttpTransport, OperationServices, OutboundBody, ResponseBody,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -191,10 +191,7 @@ async fn http_refuses_a_connection_provider_that_returns_a_different_peer() {
     .await
     .expect("a substituted connection must be refused before the test deadline");
     assert!(
-        matches!(
-            result,
-            Err(isoplane_contracts::guest::result::FutureError::Io(_))
-        ),
+        matches!(result, Err(FetchError::Transport(_))),
         "a provider cannot substitute an unchecked HTTP peer"
     );
     let (mut peer, _) = listener
@@ -231,10 +228,7 @@ async fn http_denies_a_private_destination_before_invoking_the_connection_provid
         )
         .await;
     assert!(
-        matches!(
-            result,
-            Err(isoplane_contracts::guest::result::FutureError::Denied(_))
-        ),
+        matches!(result, Err(FetchError::Denied(_))),
         "the factory boundary must reject forbidden addresses before opening sockets"
     );
     assert!(

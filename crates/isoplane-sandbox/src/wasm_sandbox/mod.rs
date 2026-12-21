@@ -65,7 +65,9 @@ pub use api::{
     PublicDestinations, Resolver,
 };
 #[cfg(feature = "rust-guests")]
-pub use api::{HttpTransport, OutboundBody, OutboundRequest, OutboundResponse, ResponseBody};
+pub use api::{
+    FetchError, HttpTransport, OutboundBody, OutboundRequest, OutboundResponse, ResponseBody,
+};
 #[cfg(feature = "rust-guests")]
 pub use network::PinnedConnection;
 pub use network::{

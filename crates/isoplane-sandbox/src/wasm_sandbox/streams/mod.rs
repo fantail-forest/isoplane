@@ -14,9 +14,8 @@ mod upload;
 pub use reply::{ReplySettlement, ReplyStream};
 pub use upload::UploadReader;
 
-use super::api::{Operation, OperationContext, OperationValue};
+use super::api::{Operation, OperationContext, OperationError, OperationResult, OperationValue};
 use handles::ReplyHandles;
-use isoplane_contracts::guest::result::{FutureError, ResultRecord};
 use isoplane_contracts::identity::{DispatchId, InvocationId};
 use parking_lot::Mutex;
 use std::sync::{Arc, OnceLock};
@@ -113,10 +112,10 @@ impl Exchange {
         self.reply.lock().take()
     }
 
-    pub fn can_have_body(&self) -> Result<bool, FutureError> {
+    pub fn can_have_body(&self) -> Result<bool, OperationError> {
         self.upload
             .get()
-            .ok_or(FutureError::Cancelled)?
+            .ok_or(OperationError::Cancelled)?
             .can_have_body()
     }
 }
@@ -168,35 +167,34 @@ impl RequestStreams {
         self.replies.lock().finish(*handle)
     }
 
-    pub(super) fn begin_read(exchange: &Exchange, operation: Operation, requested: i32) -> u64 {
+    pub(super) fn begin_read(exchange: &Exchange, operation: Operation, requested: i32) {
         let Some(max) = requested
             .try_into()
             .ok()
             .and_then(std::num::NonZeroU32::new)
         else {
-            return operation.complete(ResultRecord::Err(FutureError::Denied(
+            return operation.settle(Err(OperationError::Denied(
                 "request body read size must be positive".into(),
             )));
         };
         let Some(source) = exchange.upload.get() else {
-            return operation.complete(ResultRecord::Err(FutureError::Denied(
+            return operation.settle(Err(OperationError::Denied(
                 "request body reads require an HTTP dispatch".into(),
             )));
         };
         let mut read = match source.begin_read() {
             Ok(read) => read,
-            Err(error) => return operation.complete(ResultRecord::Err(error)),
+            Err(error) => return operation.settle(Err(error)),
         };
-        let completion = operation.clone();
-        let task = operation.spawn(async move {
-            let available = match read.prepare(max.get() as usize).await {
+        let task = operation.spawn(move |completion| async move {
+            let available = match read.available(max.get() as usize).await {
                 Ok(0) => {
-                    completion.complete(ResultRecord::Ok(Vec::new()));
+                    completion.settle(Ok(OperationValue::default()));
                     return;
                 }
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    completion.settle(OperationValue::stream(ResultRecord::Err(error)));
+                    completion.settle(Err(error));
                     return;
                 }
             };
@@ -204,21 +202,17 @@ impl RequestStreams {
             let grant = match completion.reserve_read(available).await {
                 Ok(grant) => grant,
                 Err(error) => {
-                    completion.complete(ResultRecord::Err(error));
+                    completion.settle(Err(error));
                     return;
                 }
             };
-            let value = read
-                .consume(grant.bytes())
-                .map(|bytes| OperationValue {
-                    bytes,
-                    delivery: Some(Box::new(read)),
-                })
-                .map_err(Into::into);
+            let value = read.consume(grant.bytes()).map(|bytes| OperationValue {
+                bytes,
+                delivery: Some(Box::new(read)),
+            });
             grant.complete(value);
         });
         source.attach_task(task);
-        operation.id()
     }
 
     pub(super) fn write(
@@ -227,13 +221,14 @@ impl RequestStreams {
         operation: Operation,
         handle: &ResponseHandle,
         payload: &[u8],
-    ) -> u64 {
+    ) {
         let mut table = self.replies.lock();
         let Some(record) = table
             .get(*handle)
             .filter(|reply| reply.dispatch == exchange.dispatch)
         else {
-            return operation.complete(ResultRecord::Err(FutureError::Cancelled));
+            drop(table);
+            return operation.settle(Err(OperationError::Cancelled));
         };
         if let Some(stream) = exchange
             .reply()
@@ -242,23 +237,21 @@ impl RequestStreams {
             let bytes = table.copy_stream_payload(payload);
             drop(table);
             let Some(bytes) = bytes else {
-                return operation.complete(ResultRecord::Err(FutureError::BufferLimit));
+                return operation.settle(Err(OperationError::BufferLimit));
             };
             let write = stream.prepare(bytes);
-            let completion = operation.clone();
-            operation.spawn(async move {
-                let result = write.send().await.map(|count| count as u32);
-                completion.settle(OperationValue::stream(encode(result)));
+            operation.spawn(move |completion| async move {
+                completion.settle(write.send().await.and_then(written));
             });
-            return operation.id();
+            return;
         }
         let result = match table.write(*handle, payload) {
-            Ok(n) => encode(Ok(n as u32)),
-            Err(ResponseError::BufferLimit) => ResultRecord::Err(FutureError::BufferLimit),
-            Err(error) => ResultRecord::Err(FutureError::Io(format!("resp_write: {error}"))),
+            Ok(n) => written(n),
+            Err(ResponseError::BufferLimit) => Err(OperationError::BufferLimit),
+            Err(error) => Err(OperationError::Stream(format!("resp_write: {error}"))),
         };
         drop(table);
-        operation.settle(OperationValue::stream(result))
+        operation.settle(result);
     }
 
     /// Admit the bounded head in the handle table before publishing any bytes.
@@ -289,7 +282,7 @@ impl RequestStreams {
                         }
                     }
                     // The requester left before the guest could observe cancellation.
-                    Err(FutureError::Cancelled) => {}
+                    Err(OperationError::Cancelled) => {}
                     Err(error) => {
                         responses.take(handle);
                         tracing::warn!(
@@ -337,10 +330,11 @@ impl RequestStreams {
     }
 }
 
-pub(crate) fn encode<T: serde::Serialize>(result: Result<T, FutureError>) -> ResultRecord {
-    match result {
-        Ok(value) => ResultRecord::ok(&value)
-            .unwrap_or_else(|error| ResultRecord::Err(FutureError::Io(format!("encode: {error}")))),
-        Err(error) => ResultRecord::Err(error),
-    }
+fn written(count: usize) -> OperationResult {
+    let bytes = postcard::to_allocvec(&(count as u32))
+        .map_err(|error| OperationError::HostFailure(format!("encode: {error}")))?;
+    Ok(OperationValue {
+        bytes,
+        delivery: None,
+    })
 }

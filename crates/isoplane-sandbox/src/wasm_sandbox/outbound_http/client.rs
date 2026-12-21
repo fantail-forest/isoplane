@@ -7,7 +7,8 @@ use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 
 use super::OutboundRequest;
-use isoplane_contracts::guest::result::{BodyChunk, FutureError};
+use crate::wasm_sandbox::api::FetchError;
+use isoplane_contracts::guest::result::BodyChunk;
 
 use super::{HttpTransport, OutboundBody, OutboundResponse, ResponseBody};
 
@@ -26,17 +27,17 @@ impl PlainHttp {
         &self,
         connection: PinnedConnection,
         req: Request<Full<Bytes>>,
-    ) -> Result<(Response<Incoming>, ConnectionTask), FutureError> {
+    ) -> Result<(Response<Incoming>, ConnectionTask), FetchError> {
         let addr = connection.address();
         let (stream, established) = connection.open().await.map_err(|error| match error {
             crate::wasm_sandbox::network::NetworkError::Denied(reason) => {
-                FutureError::Denied(reason.to_string())
+                FetchError::Denied(reason)
             }
-            failure => FutureError::Io(format!("connect {addr}: {failure}")),
+            failure => FetchError::Transport(format!("connect {addr}: {failure}")),
         })?;
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
-            .map_err(|e| FutureError::Io(format!("handshake: {e}")))?;
+            .map_err(|e| FetchError::Transport(format!("handshake: {e}")))?;
         let task = tokio::spawn(crate::wasm_sandbox::api::task::inherit(async move {
             if let Err(e) = conn.await {
                 tracing::debug!(error = %e, "egress connection closed");
@@ -48,7 +49,7 @@ impl PlainHttp {
         let response = sender
             .send_request(req)
             .await
-            .map_err(|e| FutureError::Io(format!("request: {e}")))?;
+            .map_err(|e| FetchError::Transport(format!("request: {e}")))?;
         // In progress until the response headers arrive, which is now.
         Ok((
             response,
@@ -66,11 +67,11 @@ impl HttpTransport for PlainHttp {
         &self,
         connection: PinnedConnection,
         req: OutboundRequest,
-    ) -> Result<OutboundResponse, FutureError> {
+    ) -> Result<OutboundResponse, FetchError> {
         let parsed = super::destination::parse_url(&req.url)
-            .map_err(|e| FutureError::Denied(e.to_string()))?;
+            .map_err(|e| FetchError::InvalidRequest(e.to_string()))?;
         if parsed.scheme() == "https" {
-            return Err(FutureError::Io(
+            return Err(FetchError::Transport(
                 "legacy http_fetch does not support HTTPS; use guest TLS over sockets".into(),
             ));
         }
@@ -85,7 +86,7 @@ impl HttpTransport for PlainHttp {
         }
         let request = builder
             .body(Full::new(req.body))
-            .map_err(|e| FutureError::Denied(format!("bad request: {e}")))?;
+            .map_err(|e| FetchError::InvalidRequest(format!("bad request: {e}")))?;
 
         let (resp, connection) = self.exchange(connection, request).await?;
         let status = resp.status().as_u16();
@@ -111,7 +112,7 @@ impl HttpTransport for PlainHttp {
             let collected = body
                 .collect()
                 .await
-                .map_err(|e| FutureError::Io(format!("body: {e}")))?
+                .map_err(|e| FetchError::Transport(format!("body: {e}")))?
                 .to_bytes();
             return Ok(OutboundResponse {
                 status,
@@ -154,12 +155,12 @@ struct IncomingBody {
 
 #[async_trait::async_trait]
 impl ResponseBody for IncomingBody {
-    async fn available(&mut self) -> Result<usize, FutureError> {
+    async fn available(&mut self) -> Result<usize, FetchError> {
         while self.unread.is_empty() {
             let Some(frame) = self.incoming.frame().await else {
                 return Ok(0);
             };
-            let frame = frame.map_err(|error| FutureError::Io(format!("body: {error}")))?;
+            let frame = frame.map_err(|error| FetchError::Transport(format!("body: {error}")))?;
             if let Ok(data) = frame.into_data() {
                 self.unread = data;
             }
@@ -167,7 +168,7 @@ impl ResponseBody for IncomingBody {
         Ok(self.unread.len())
     }
 
-    async fn read(&mut self, max_len: usize) -> Result<BodyChunk, FutureError> {
+    async fn read(&mut self, max_len: usize) -> Result<BodyChunk, FetchError> {
         if self.available().await? == 0 {
             return Ok(BodyChunk {
                 data: Vec::new(),
@@ -258,7 +259,7 @@ mod tests {
             )
             .await;
         assert!(
-            matches!(result, Err(FutureError::Io(_))),
+            matches!(result, Err(FetchError::Transport(_))),
             "legacy fetch must refuse HTTPS; TLS belongs to the guest socket path"
         );
     }
@@ -320,7 +321,7 @@ mod tests {
                 )
                 .await?;
             peer.await.expect("the peer task completes cleanly");
-            Ok::<_, FutureError>(response)
+            Ok::<_, FetchError>(response)
         })
         .await
         .expect("the fetch completes before the test deadline")

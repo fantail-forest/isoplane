@@ -1,6 +1,7 @@
 use super::*;
 use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 use isoplane_contracts::guest::result::FutureError;
+use isoplane_sandbox::wasm_sandbox::OperationError;
 
 #[tokio::test]
 async fn reads_wait_for_space_and_release_it_on_delivery_or_cancellation() {
@@ -53,7 +54,7 @@ async fn reads_wait_for_space_and_release_it_on_delivery_or_cancellation() {
     tokio::pin!(waiting);
     assert!(futures::poll!(&mut waiting).is_pending());
     table.release_instance(owner);
-    assert!(matches!(waiting.await, Err(FutureError::Cancelled)));
+    assert!(matches!(waiting.await, Err(OperationError::Cancelled)));
     drop(space);
     let denied = PendingOperations::new(0);
     let id = denied
@@ -61,7 +62,7 @@ async fn reads_wait_for_space_and_release_it_on_delivery_or_cancellation() {
         .expect("read entry");
     assert!(matches!(
         denied.reserve_read(id.into(), 8).await,
-        Err(FutureError::BufferLimit)
+        Err(OperationError::BufferLimit)
     ));
 }
 

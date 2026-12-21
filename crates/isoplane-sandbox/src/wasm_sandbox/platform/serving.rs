@@ -1,12 +1,15 @@
 use super::{DispatchScope, InstancePlatform};
 use std::sync::Arc;
 
+#[cfg(feature = "rust-guests")]
+use crate::wasm_sandbox::api::OperationValue;
 use crate::wasm_sandbox::{GuestImport, PlatformServices, RequestStreams, ResponseHandle};
 use isoplane_contracts::guest::imports::{self, HostImport, ImportKind};
-use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::TrapCode;
 
-use crate::wasm_sandbox::api::{ControlSignal, Operation, OperationKind, SignalResult};
+use crate::wasm_sandbox::api::{
+    ControlSignal, Operation, OperationError, OperationKind, SignalResult,
+};
 use crate::wasm_sandbox::api::{OperationContext, ResourceOwner};
 use isoplane_contracts::guest::invocation::INVALID_FUTURE;
 use isoplane_contracts::identity::{DispatchId, InstanceId};
@@ -63,7 +66,7 @@ impl ServingPlatform {
         &self,
         owner: Option<Arc<DispatchScope>>,
         kind: OperationKind,
-        start: impl FnOnce(Operation, &DispatchScope) -> u64,
+        start: impl FnOnce(Operation, &DispatchScope),
     ) -> u64 {
         let Some(owner) = owner else {
             return INVALID_FUTURE;
@@ -81,10 +84,13 @@ impl ServingPlatform {
             );
             return INVALID_FUTURE;
         };
+        let id = operation.id();
         if self.work_cancelled(&owner) {
-            return operation.complete(ResultRecord::Err(FutureError::Cancelled));
+            operation.settle(Err(OperationError::Cancelled));
+        } else {
+            start(operation, &owner);
         }
-        start(operation, &owner)
+        id.0
     }
 
     #[cfg(feature = "rust-guests")]
@@ -193,21 +199,18 @@ impl PlatformServices for ServingPlatform {
                 |operation, _| {
                     let now = match self.platform.resources.timer_start(self) {
                         Ok(start) => start,
-                        Err(error) => return operation.complete(ResultRecord::Err(error)),
+                        Err(error) => return operation.settle(Err(error)),
                     };
                     let Some(deadline) =
                         now.checked_add(std::time::Duration::from_millis(call.scalars[0]))
                     else {
-                        return operation.complete(ResultRecord::Err(FutureError::Denied(
-                            "invalid deadline".into(),
-                        )));
+                        return operation
+                            .settle(Err(OperationError::Denied("invalid deadline".into())));
                     };
-                    let completion = operation.clone();
-                    operation.spawn(async move {
+                    operation.spawn(move |completion| async move {
                         tokio::time::sleep_until(deadline).await;
-                        completion.complete(ResultRecord::Ok(Vec::new()));
+                        completion.settle(Ok(OperationValue::default()));
                     });
-                    operation.id()
                 },
             ),
             #[cfg(feature = "rust-guests")]
@@ -218,12 +221,12 @@ impl PlatformServices for ServingPlatform {
                     let Some(req) =
                         self.decode::<isoplane_contracts::guest::calls::FetchRequest>(call.payload)
                     else {
-                        return operation.complete(ResultRecord::Err(FutureError::Denied(
+                        return operation.settle(Err(OperationError::Denied(
                             "malformed fetch request".into(),
                         )));
                     };
                     let Some(pending) = self.platform.streams().retain_fetch(req) else {
-                        return operation.complete(ResultRecord::Err(FutureError::BufferLimit));
+                        return operation.settle(Err(OperationError::BufferLimit));
                     };
                     self.platform.resources.http(self).fetch(operation, pending)
                 },

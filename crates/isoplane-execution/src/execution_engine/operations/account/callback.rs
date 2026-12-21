@@ -271,19 +271,7 @@ impl OperationAuthority {
         if !self.accepts(ticket) {
             return Err(OperationError::Cancelled);
         }
-        let space = self
-            .account
-            .reserve_read(ticket.into(), max_bytes)
-            .await
-            .map_err(|error| match error {
-                FutureError::BufferLimit => OperationError::BufferLimit,
-                FutureError::Cancelled => OperationError::Cancelled,
-                // A byte reservation performs no guest or transport operation.
-                other => {
-                    tracing::error!(?other, "unexpected read allowance error");
-                    OperationError::Cancelled
-                }
-            })?;
+        let space = self.account.reserve_read(ticket.into(), max_bytes).await?;
         Ok(Box::new(Grant { space, receiver }))
     }
 
@@ -335,6 +323,13 @@ mod tests {
             crate::execution_engine::state::ScheduleResult::Queued
         }
     }
+    fn value() -> OperationValue {
+        OperationValue {
+            bytes: vec![12],
+            delivery: None,
+        }
+    }
+
     fn result() -> ResultRecord {
         ResultRecord::Ok(vec![12])
     }
@@ -455,10 +450,7 @@ mod tests {
         let other = table
             .bind(OperationOwner::Retained(instance), 1, signals.clone())
             .unwrap();
-        assert_eq!(
-            other.ready(ticket, OperationValue::from_record(result())),
-            Stale
-        );
+        assert_eq!(other.ready(ticket, Ok(value())), Stale);
         for invalid in [
             OperationTicket {
                 kind: SocketPoll,
@@ -473,31 +465,19 @@ mod tests {
                 ..ticket
             },
         ] {
-            assert_eq!(
-                port.ready(invalid, OperationValue::from_record(result())),
-                Stale
-            );
+            assert_eq!(port.ready(invalid, Ok(value())), Stale);
             assert_eq!(port.discard(invalid), Stale);
         }
         assert!(port.pending(ticket));
+        assert_eq!(port.ready(ticket, Ok(value())), Accepted);
         assert_eq!(
-            port.ready(ticket, OperationValue::from_record(result())),
-            Accepted
-        );
-        assert_eq!(
-            port.ready(
-                ticket,
-                OperationValue::from_record(ResultRecord::Err(FutureError::Cancelled))
-            ),
+            port.ready(ticket, Err(OperationError::Cancelled)),
             Duplicate
         );
         assert_eq!(*signals.0.lock(), [instance]);
         assert_eq!(table.take_ready(instance).unwrap().result, result());
         assert_eq!(port.discard(ticket), Stale);
-        assert_eq!(
-            port.ready(ticket, OperationValue::from_record(result())),
-            Stale
-        );
+        assert_eq!(port.ready(ticket, Ok(value())), Stale);
     }
 
     #[test]
@@ -513,10 +493,7 @@ mod tests {
         let ticket = port.register(Socket).unwrap();
         assert_eq!(table.finish_retaining(instance, 2), 1);
         assert_eq!(port.register(Socket), Err(OperationError::Cancelled));
-        assert_eq!(
-            port.ready(ticket, OperationValue::from_record(result())),
-            Accepted
-        );
+        assert_eq!(port.ready(ticket, Ok(value())), Accepted);
         assert!(table.take_ready(instance).is_none());
         assert_eq!(
             table.take_background_ready(instance).unwrap().result,
@@ -525,16 +502,10 @@ mod tests {
         let fresh = table.bind(scope, 1, signals.clone()).unwrap();
         let new = fresh.register(Socket).unwrap();
         assert_ne!(new.generation, ticket.generation);
-        assert_eq!(
-            port.ready(new, OperationValue::from_record(result())),
-            Stale
-        );
+        assert_eq!(port.ready(new, Ok(value())), Stale);
         table.release_instance(instance);
         assert_eq!(fresh.register(Socket), Err(OperationError::Cancelled));
-        assert_eq!(
-            fresh.ready(new, OperationValue::from_record(result())),
-            Stale
-        );
+        assert_eq!(fresh.ready(new, Ok(value())), Stale);
         assert_eq!(*signals.0.lock(), [instance]);
     }
 
@@ -561,10 +532,7 @@ mod tests {
         assert!(table.cancel_owned(instance, OperationId(mislabeled)));
         let ticket = port.register(Socket).unwrap();
         assert_ne!(control, ticket.id.0);
-        assert_eq!(
-            port.ready(ticket, OperationValue::from_record(result())),
-            Accepted
-        );
+        assert_eq!(port.ready(ticket, Ok(value())), Accepted);
         let next = port.register(Socket).unwrap();
         assert_eq!(port.discard(ticket), Accepted);
         assert_eq!(port.discard(next), Accepted);
@@ -583,23 +551,14 @@ mod tests {
         let ticket = port.register(Socket).unwrap();
         let work = tokio::spawn(std::future::pending::<()>());
         assert_eq!(port.attach(ticket, work.abort_handle()), Accepted);
-        assert_eq!(
-            port.ready(
-                ticket,
-                OperationValue::from_record(ResultRecord::Err(FutureError::Cancelled))
-            ),
-            Accepted
-        );
+        assert_eq!(port.ready(ticket, Err(OperationError::Cancelled)), Accepted);
         tokio::task::yield_now().await;
         assert!(
             work.is_finished(),
             "winning cancellation must abort the attached task before take"
         );
         assert!(work.await.unwrap_err().is_cancelled());
-        assert_eq!(
-            port.ready(ticket, OperationValue::from_record(result())),
-            Duplicate
-        );
+        assert_eq!(port.ready(ticket, Ok(value())), Duplicate);
         let late = tokio::spawn(std::future::pending::<()>());
         assert_eq!(port.attach(ticket, late.abort_handle()), Duplicate);
         assert!(late.await.unwrap_err().is_cancelled());
@@ -626,7 +585,10 @@ mod tests {
         let first = port.reserve_read(ticket, 4).await.unwrap();
         assert_eq!(first.bytes(), 2);
         assert_eq!(
-            first.complete(OperationValue::from_record(ResultRecord::Ok(vec![1, 2]))),
+            first.complete(Ok(OperationValue {
+                bytes: vec![1, 2],
+                delivery: None
+            })),
             Accepted
         );
         let next = port.register(UploadRead).unwrap();
@@ -640,10 +602,7 @@ mod tests {
         drop(ready);
         let next_read = waiting.await.unwrap();
         assert_eq!(port.discard(next), Accepted);
-        assert_eq!(
-            next_read.complete(OperationValue::from_record(result())),
-            Stale
-        );
+        assert_eq!(next_read.complete(Ok(value())), Stale);
         assert_eq!(*signals.0.lock(), [instance]);
         let retry = port.register(UploadRead).unwrap();
         assert_eq!(port.reserve_read(retry, 2).await.unwrap().bytes(), 2);
@@ -676,16 +635,10 @@ mod tests {
                 .bind(scope, 2, Arc::new(Reply(ScheduleResult::Coalesced)))
                 .unwrap();
             let first = waiting.register(Socket).unwrap();
-            assert_eq!(
-                waiting.ready(first, OperationValue::from_record(result())),
-                Accepted
-            );
+            assert_eq!(waiting.ready(first, Ok(value())), Accepted);
             let refused = table.bind(scope, 2, Arc::new(Reply(decision))).unwrap();
             let stale = refused.register(Socket).unwrap();
-            assert_eq!(
-                refused.ready(stale, OperationValue::from_record(result())),
-                Stale
-            );
+            assert_eq!(refused.ready(stale, Ok(value())), Stale);
             assert_eq!(refused.discard(stale), Stale);
             let kept = table.take_ready(instance).unwrap();
             assert_eq!(kept.future, first.id.0);

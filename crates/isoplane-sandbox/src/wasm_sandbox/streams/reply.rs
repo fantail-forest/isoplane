@@ -3,9 +3,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use crate::wasm_sandbox::api::OperationError;
 use async_trait::async_trait;
 use isoplane_contracts::guest::invocation::ResponseHead;
-use isoplane_contracts::guest::result::FutureError;
 use isoplane_contracts::streams::{BodyReader, Disposition, Reply, ReplyReader};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
@@ -144,7 +144,7 @@ impl ReplyStream {
         self.state.lock().cancelled
     }
 
-    pub fn start(&self, head: &ResponseHead) -> Result<(), FutureError> {
+    pub fn start(&self, head: &ResponseHead) -> Result<(), OperationError> {
         self.publish(
             ReplyHead {
                 status: head.status,
@@ -160,7 +160,7 @@ impl ReplyStream {
         status: u16,
         headers: Vec<(String, String)>,
         body: bytes::Bytes,
-    ) -> Result<(), FutureError> {
+    ) -> Result<(), OperationError> {
         self.publish(
             ReplyHead { status, headers },
             Some(body.len() as u64),
@@ -173,13 +173,15 @@ impl ReplyStream {
         head: ReplyHead,
         remaining: Option<u64>,
         body: Option<bytes::Bytes>,
-    ) -> Result<(), FutureError> {
+    ) -> Result<(), OperationError> {
         let mut state = self.state.lock();
         if state.cancelled {
-            return Err(FutureError::Cancelled);
+            return Err(OperationError::Cancelled);
         }
         if state.head.is_some() || state.finished {
-            return Err(FutureError::Denied("a response has already started".into()));
+            return Err(OperationError::Denied(
+                "a response has already started".into(),
+            ));
         }
         state.head = Some(head);
         state.remaining_bytes = remaining;
@@ -313,7 +315,7 @@ impl ReplyStream {
         self.state.lock().failure.clone()
     }
 
-    async fn write(self: &Arc<Self>, mut pending: PendingWrite) -> Result<usize, FutureError> {
+    async fn write(self: &Arc<Self>, mut pending: PendingWrite) -> Result<usize, OperationError> {
         let count = pending.bytes.len();
         let mut offset = 0;
         loop {
@@ -323,13 +325,13 @@ impl ReplyStream {
             {
                 let mut state = self.state.lock();
                 if state.cancelled {
-                    return Err(FutureError::Cancelled);
+                    return Err(OperationError::Cancelled);
                 }
                 if state.disposition.is_some() {
                     break;
                 }
                 if state.finished {
-                    return Err(FutureError::Io("response already finished".into()));
+                    return Err(OperationError::Stream("response already finished".into()));
                 }
                 if state.write_turn == pending.ticket && offset == count {
                     break;
@@ -381,7 +383,7 @@ impl PendingWrite {
         }
     }
 
-    pub async fn send(self) -> Result<usize, FutureError> {
+    pub async fn send(self) -> Result<usize, OperationError> {
         let transport = self.transport.clone();
         transport.write(self).await
     }
@@ -899,7 +901,7 @@ mod tests {
         assert!(
             matches!(
                 futures::poll!(&mut write),
-                std::task::Poll::Ready(Err(FutureError::Cancelled))
+                std::task::Poll::Ready(Err(OperationError::Cancelled))
             ),
             "dropping a response must cancel its blocked writer"
         );

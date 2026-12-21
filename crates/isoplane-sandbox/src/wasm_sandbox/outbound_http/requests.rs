@@ -1,25 +1,15 @@
 use super::{OutboundBody, OutboundResponse};
 use crate::wasm_sandbox::{
     api::{
-        Operation, OperationError, OperationResult, OperationValue, ReadReservation, ResourceOwner,
-        ResponseBody, ResultDelivery,
+        FetchError, Operation, OperationError, OperationResult, OperationValue, ReadReservation,
+        ResourceOwner, ResponseBody, ResultDelivery,
     },
     network::{ConnectionOwner, DenyReason, NetworkError, Reach},
     resources::{BodyClaim, BodyHandle, GuestResourceTable, ResourceError},
     streams::PendingFetch,
 };
-use isoplane_contracts::guest::result::{BodyChunk, FetchResponse, FutureError};
+use isoplane_contracts::guest::result::{BodyChunk, FetchResponse};
 use parking_lot::Mutex;
-
-enum FetchError {
-    InvalidRequest(String),
-    Denied(DenyReason),
-    Network(String),
-    NotFound,
-    BufferLimit,
-    Cancelled,
-    Transport(String),
-}
 
 impl From<FetchError> for OperationError {
     fn from(error: FetchError) -> Self {
@@ -40,18 +30,6 @@ impl From<ResourceError> for FetchError {
             ResourceError::InvalidHandle | ResourceError::WrongKind => Self::NotFound,
             ResourceError::Quota => Self::BufferLimit,
             ResourceError::Closed => Self::Cancelled,
-        }
-    }
-}
-
-impl From<FutureError> for FetchError {
-    fn from(error: FutureError) -> Self {
-        match error {
-            FutureError::Cancelled => Self::Cancelled,
-            FutureError::Denied(reason) => Self::InvalidRequest(reason),
-            FutureError::Io(reason) => Self::Transport(reason),
-            FutureError::NotFound => Self::NotFound,
-            FutureError::BufferLimit => Self::BufferLimit,
         }
     }
 }
@@ -102,11 +80,7 @@ impl<'a> OutboundHttp<'a> {
         Self { owner, resources }
     }
 
-    pub(in crate::wasm_sandbox) fn fetch(
-        &self,
-        operation: Operation,
-        pending: PendingFetch,
-    ) -> u64 {
+    pub(in crate::wasm_sandbox) fn fetch(&self, operation: Operation, pending: PendingFetch) {
         let owner = match self.owner.connection_owner() {
             Ok(owner) => owner,
             Err(error) => return operation.settle(Err(OperationError::Network(error.to_string()))),
@@ -118,8 +92,7 @@ impl<'a> OutboundHttp<'a> {
         };
         let allowlist = self.owner.reach().allowlist.map(<[String]>::to_vec);
         let attachment = claim.attachment();
-        let completion = operation.clone();
-        let task = operation.spawn(async move {
+        let task = operation.spawn(move |completion| async move {
             let response =
                 Self::request(&completion, owner, allowlist.as_deref(), pending, claim).await;
             if let Err(FetchError::Denied(reason)) = &response {
@@ -133,7 +106,6 @@ impl<'a> OutboundHttp<'a> {
             );
         });
         attachment.attach(task);
-        operation.id()
     }
 
     async fn request(
@@ -189,7 +161,7 @@ impl<'a> OutboundHttp<'a> {
         })
     }
 
-    pub(in crate::wasm_sandbox) fn read(&self, operation: Operation, handle: u32, max: u32) -> u64 {
+    pub(in crate::wasm_sandbox) fn read(&self, operation: Operation, handle: u32, max: u32) {
         let borrowed = self
             .resources
             .lock()
@@ -199,19 +171,17 @@ impl<'a> OutboundHttp<'a> {
             Err(error) => return operation.settle(Err(FetchError::from(error).into())),
         };
         let attachment = claim.attachment();
-        let completion = operation.clone();
-        let task = operation.spawn(async move {
+        let task = operation.spawn(move |completion| async move {
             match Self::chunk(&completion, claim, body, max as usize).await {
                 Ok((space, chunk)) => {
                     space.complete(chunk.encode());
                 }
                 Err(error) => {
-                    completion.settle(Err(error.into()));
+                    completion.settle(Err(error));
                 }
             }
         });
         attachment.attach(task);
-        operation.id()
     }
 
     async fn chunk(
@@ -219,10 +189,13 @@ impl<'a> OutboundHttp<'a> {
         claim: BodyClaim,
         mut body: Box<dyn ResponseBody>,
         max: usize,
-    ) -> Result<(Box<dyn ReadReservation>, Delivery<BodyChunk>), FetchError> {
+    ) -> Result<(Box<dyn ReadReservation>, Delivery<BodyChunk>), OperationError> {
         // A quiet peer must not monopolize the instance's result budget.
         let lifetime = operation.connections().lifetime();
-        let available = lifetime.guard(body.available()).await??;
+        let available = lifetime
+            .guard(body.available())
+            .await
+            .map_err(FetchError::from)??;
         let wanted = if max == 0 {
             available
         } else {
@@ -230,13 +203,17 @@ impl<'a> OutboundHttp<'a> {
         };
         let space = lifetime
             .guard(operation.reserve_read(encoded_len(wanted.max(1))))
-            .await??;
+            .await
+            .map_err(FetchError::from)??;
         let bound = data_bound(space.bytes()).ok_or(FetchError::BufferLimit)?;
-        let value = lifetime.guard(body.read(bound)).await??;
+        let value = lifetime
+            .guard(body.read(bound))
+            .await
+            .map_err(FetchError::from)??;
         if value.data.len() > bound {
-            return Err(FetchError::BufferLimit);
+            return Err(OperationError::BufferLimit);
         }
-        let claim = claim.stage(body, value.eof)?;
+        let claim = claim.stage(body, value.eof).map_err(FetchError::from)?;
         Ok((
             space,
             Delivery {

@@ -1,10 +1,7 @@
 //! The execution owner injects a callback bound to one live scope.
 //! Guest code sees only the operation number. It cannot construct a ticket.
 use isoplane_contracts::{
-    guest::{
-        imports::HostImport,
-        result::{FutureError, ResultRecord},
-    },
+    guest::{imports::HostImport, result::FutureError},
     identity::{DispatchId, InstanceId},
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -154,19 +151,6 @@ pub enum OperationError {
     NotFound,
 }
 
-impl From<FutureError> for OperationError {
-    fn from(error: FutureError) -> Self {
-        match error {
-            FutureError::Cancelled => Self::Cancelled,
-            FutureError::BufferLimit => Self::BufferLimit,
-            FutureError::Denied(reason) => Self::Denied(reason),
-            FutureError::Io(reason) => Self::HostFailure(reason),
-            #[cfg(feature = "rust-guests")]
-            FutureError::NotFound => Self::NotFound,
-        }
-    }
-}
-
 impl From<OperationError> for FutureError {
     fn from(error: OperationError) -> Self {
         match error {
@@ -231,32 +215,13 @@ pub trait ResultDelivery: Send {
 }
 
 /// The payload and any reversible change made while producing it.
+#[derive(Default)]
 pub struct OperationValue {
     pub bytes: Vec<u8>,
     pub delivery: Option<Box<dyn ResultDelivery>>,
 }
 
 pub type OperationResult = Result<OperationValue, OperationError>;
-
-impl OperationValue {
-    /// Keep the provider cause until execution commits the result to its ABI.
-    pub(in crate::wasm_sandbox) fn stream(record: ResultRecord) -> OperationResult {
-        match record {
-            ResultRecord::Err(FutureError::Io(reason)) => Err(OperationError::Stream(reason)),
-            other => Self::from_record(other),
-        }
-    }
-
-    pub fn from_record(record: ResultRecord) -> OperationResult {
-        match record {
-            ResultRecord::Ok(bytes) => Ok(Self {
-                bytes,
-                delivery: None,
-            }),
-            ResultRecord::Err(error) => Err(error.into()),
-        }
-    }
-}
 
 /// A single byte grant. Completing consumes it, so it cannot be transferred
 /// to a different ticket or used for more than one read.

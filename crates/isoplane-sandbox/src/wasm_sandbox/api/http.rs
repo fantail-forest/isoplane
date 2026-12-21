@@ -1,5 +1,24 @@
+use super::DenyReason;
 use super::ResponseBody;
-use isoplane_contracts::guest::result::FutureError;
+
+/// The origin of a fetch failure survives until the operation reports it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FetchError {
+    #[error("invalid request: {0}")]
+    InvalidRequest(String),
+    #[error("destination denied: {0}")]
+    Denied(DenyReason),
+    #[error("network: {0}")]
+    Network(String),
+    #[error("no such response body")]
+    NotFound,
+    #[error("response exceeds byte allowance")]
+    BufferLimit,
+    #[error("request cancelled")]
+    Cancelled,
+    #[error("transport: {0}")]
+    Transport(String),
+}
 
 /// An outbound HTTP response before its body is assigned a guest handle.
 pub struct OutboundResponse {
@@ -32,5 +51,5 @@ pub trait HttpTransport: Send + Sync + 'static {
         &self,
         connection: crate::wasm_sandbox::network::PinnedConnection,
         req: OutboundRequest,
-    ) -> Result<OutboundResponse, FutureError>;
+    ) -> Result<OutboundResponse, FetchError>;
 }
