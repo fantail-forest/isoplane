@@ -13,6 +13,7 @@ pub(super) type ExportErrors = Arc<[opentelemetry_sdk::error::OTelSdkError]>;
 pub struct OperatorOutput {
     provider: Option<opentelemetry_sdk::logs::SdkLoggerProvider>,
     trace_provider: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
+    trace_timeout: std::time::Duration,
 }
 
 impl OperatorOutput {
@@ -32,11 +33,12 @@ impl OperatorOutput {
             );
         }
         if let Some(provider) = self.trace_provider {
-            errors.extend(
-                [provider.force_flush(), provider.shutdown()]
-                    .into_iter()
-                    .filter_map(Result::err),
-            );
+            // Closing the trace processor drains every admitted batch and
+            // reports prior failures. An extra flush barrier would compete
+            // with the last complete trace for a bounded queue place.
+            if let Err(error) = provider.shutdown_with_timeout(self.trace_timeout) {
+                errors.push(error);
+            }
         }
         if !errors.is_empty() {
             return Err(errors.into());
@@ -164,6 +166,7 @@ where
         OperatorOutput {
             provider,
             trace_provider,
+            trace_timeout: limits.flush_timeout(),
         },
         subscriber,
     ))

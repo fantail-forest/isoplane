@@ -264,7 +264,7 @@ impl RuntimeAssembly {
         observer: Arc<LocalExecutionObserver>,
         signal: impl Future<Output = io::Result<()>>,
     ) -> anyhow::Result<()> {
-        let timeout = verified.inputs().trace_limits.flush_timeout_ms;
+        let timeout = verified.inputs().trace_limits.flush_timeout();
         let (mut bound, public, diagnostics) = match Self::open(verified, observer.clone()).await {
             Ok(bound) => bound,
             Err(primary) => {
@@ -420,10 +420,10 @@ impl RuntimeAssembly {
 
     async fn flush(
         observer: &LocalExecutionObserver,
-        timeout_ms: std::num::NonZeroU64,
+        timeout: Duration,
     ) -> Result<(), ShutdownFailure> {
         let deadline = Instant::now()
-            .checked_add(Duration::from_millis(timeout_ms.get()))
+            .checked_add(timeout)
             .ok_or(ShutdownFailure::Deadline)?;
         observer
             .flush(deadline)
@@ -442,7 +442,7 @@ impl RuntimeAssembly {
                 let workers = self.engine.shutdown().await;
                 self.retirements.finish().await;
                 let flush =
-                    Self::flush(&self.observer, self.settings.trace_limits.flush_timeout_ms).await;
+                    Self::flush(&self.observer, self.settings.trace_limits.flush_timeout()).await;
                 if let Err(error) = &flush {
                     eprintln!("telemetry shutdown failed: {error}");
                 }

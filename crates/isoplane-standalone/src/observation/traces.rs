@@ -28,6 +28,12 @@ pub struct TraceLimits {
     pub flush_timeout_ms: NonZeroU64,
 }
 
+impl TraceLimits {
+    pub(crate) fn flush_timeout(&self) -> Duration {
+        Duration::from_millis(self.flush_timeout_ms.get())
+    }
+}
+
 impl Default for TraceLimits {
     fn default() -> Self {
         Self {
@@ -148,7 +154,7 @@ impl SpanProcessor for TraceProcessor {
             };
             recording.output.barrier()?
         };
-        barrier.wait(Duration::from_millis(self.limits.flush_timeout_ms.get()))
+        barrier.wait(self.limits.flush_timeout())
     }
 
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
