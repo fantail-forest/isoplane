@@ -169,7 +169,7 @@ impl Project {
         &mut self,
         build: Build,
         endpoint: Option<std::net::SocketAddr>,
-        stop: &CancellationToken,
+        stop: CancellationToken,
     ) -> Result<PreparedRevision, BuildError> {
         let debug = build.options.debug_endpoint;
         if build.options.state_directory != self.state
@@ -198,7 +198,7 @@ impl Project {
         let source = match debug {
             #[cfg(feature = "local-debug")]
             Some(endpoint) => {
-                let request = package.debug_request(endpoint, stop.clone());
+                let request = package.debug_request(endpoint, stop);
                 let session = crate::debug::DebugSession::attach(request).await?;
                 RevisionSource::Debug(Box::new(session))
             }
@@ -210,7 +210,7 @@ impl Project {
             }
             None => {
                 package
-                    .prepare(&self.baselines, &config, capacity.clone(), stop)
+                    .prepare(&self.baselines, &config, capacity.clone(), &stop)
                     .await?
             }
         };

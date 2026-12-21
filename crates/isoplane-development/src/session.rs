@@ -7,7 +7,7 @@ mod project;
 mod events;
 pub(crate) mod runtime;
 use activation::ActiveRevision;
-use changes::{Action, Change, Changes};
+use changes::Changes;
 pub(crate) use events::EventOutput;
 use events::Events;
 pub use events::SessionEvent;
@@ -120,7 +120,7 @@ impl DevelopmentSession {
     ) -> Result<(), SessionError> {
         self.changes.begin()?;
         let run = || {
-            if self.changes.cancellation().is_cancelled() {
+            if self.changes.stopped() {
                 return Ok(());
             }
             #[cfg(feature = "local-debug")]
@@ -160,9 +160,10 @@ impl DevelopmentSession {
         let endpoint = initial.options.debug_endpoint;
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         let url = format!("http://{}", socket.local_addr()?);
-        let stop = self.changes.cancellation();
-        let prepared = project.prepare(initial, endpoint, stop).await;
-        if stop.is_cancelled() {
+        let prepared = project
+            .prepare(initial, endpoint, self.changes.stop_signal())
+            .await;
+        if self.changes.stopped() {
             return Ok(());
         }
         let prepared = prepared?;
@@ -214,25 +215,39 @@ impl ProjectHost<'_> {
         connections: IncomingConnections,
         server: HTTPServer,
     ) -> Result<(), Failure> {
-        let active = self.start(prepared).await?;
-        if !self.changes.publish(&active, &mut self.routes) {
-            return active.shutdown().await;
-        }
-        let intake = tokio::spawn(accept(connections, server.clone(), self.changes.clone()));
+        let Some(active) = self.start(prepared).await? else {
+            return Ok(());
+        };
+        let changes = self.changes.clone();
+        let intake = tokio::spawn(accept(
+            connections,
+            server,
+            changes.stop_signal(),
+            move || changes.attached(),
+        ));
         let result = self.publish_revisions(active).await;
         self.changes.stop();
-        server.shutdown();
         let joined = intake.await;
-        server.wait_for_shutdown().await;
         result?;
         joined?;
         Ok(())
     }
 
-    async fn start(&self, prepared: PreparedRevision) -> Result<ActiveRevision, Failure> {
-        ActiveRevision::start(prepared, self.reports.clone(), self.changes.notification())
-            .await
-            .map_err(Failure::Startup)
+    async fn start(
+        &mut self,
+        prepared: PreparedRevision,
+    ) -> Result<Option<ActiveRevision>, Failure> {
+        if self.changes.stopped() {
+            return Ok(None);
+        }
+        let active =
+            ActiveRevision::start(prepared, self.reports.clone(), self.changes.on_idle()).await?;
+        if self.changes.publish(&active, &mut self.routes) {
+            Ok(Some(active))
+        } else {
+            active.shutdown().await?;
+            Ok(None)
+        }
     }
 
     async fn publish_revisions(&mut self, mut active: ActiveRevision) -> Result<(), Failure> {
@@ -241,85 +256,57 @@ impl ProjectHost<'_> {
             url: self.url.clone(),
         });
         loop {
-            let attached = self.changes.endpoint().is_some();
-            let replacement = self.replacement().await;
+            let attached = self.changes.attached();
+            let replacement = self
+                .changes
+                .replacement(&mut self.project, self.events)
+                .await;
             self.routes.withdraw();
             active.shutdown().await?;
             let Some(next) = replacement else {
                 return Ok(());
             };
-            if self.changes.cancellation().is_cancelled() {
+            let Some(started) = self.start(next).await? else {
                 return Ok(());
-            }
-            active = self.start(next).await?;
-            if !self.changes.publish(&active, &mut self.routes) {
-                return active.shutdown().await;
-            }
+            };
+            active = started;
             let app = self.project.name().to_owned();
             let url = self.url.clone();
-            self.events
-                .emit(if attached && self.changes.endpoint().is_none() {
-                    SessionEvent::DebuggerDetached { app, url }
-                } else {
-                    SessionEvent::Reloaded { app, url }
-                });
-        }
-    }
-
-    async fn replacement(&mut self) -> Option<PreparedRevision> {
-        let mut prepared = None;
-        loop {
-            let action = self.changes.next(prepared.is_some()).await;
-            let Change { build, fallback } = match action {
-                Action::Stop => return None,
-                Action::Replace => return prepared,
-                Action::Prepare(change) => *change,
-            };
-            let stop = self.changes.cancellation();
-            let endpoint = self.changes.endpoint();
-            let detaching = endpoint.is_some() && build.options.debug_endpoint.is_none();
-            let result = self.project.prepare(build, endpoint, stop).await;
-            if stop.is_cancelled() {
-                return None;
-            }
-            match result {
-                Ok(next) => {
-                    prepared = Some(next);
-                    if detaching {
-                        self.events.emit(SessionEvent::DebuggerDetachPrepared)
-                    }
-                }
-                Err(error) => {
-                    self.changes.failed(fallback, prepared.is_some());
-                    let detail = error.to_string();
-                    self.events.emit(if detaching {
-                        SessionEvent::DebuggerDetachFailed { detail }
-                    } else {
-                        SessionEvent::ReloadFailed { detail }
-                    });
-                }
-            }
+            self.events.emit(if attached && !self.changes.attached() {
+                SessionEvent::DebuggerDetached { app, url }
+            } else {
+                SessionEvent::Reloaded { app, url }
+            });
         }
     }
 }
 
-async fn accept(connections: IncomingConnections, server: HTTPServer, changes: Arc<Changes>) {
+async fn accept(
+    connections: IncomingConnections,
+    server: HTTPServer,
+    stop: tokio_util::sync::CancellationToken,
+    debugging: impl Fn() -> bool,
+) {
     let mut serving = JoinSet::new();
     loop {
         tokio::select! {
             biased;
-            ()=changes.cancellation().cancelled()=>break,
-            result=serving.join_next(), if !serving.is_empty()=>{
-                if let Some(Err(error))=result{tracing::warn!(%error,"local connection task failed")}
+            () = stop.cancelled() => break,
+            result = serving.join_next(), if !serving.is_empty() => {
+                if let Some(Err(error)) = result {
+                    tracing::warn!(%error, "local connection task failed")
+                }
             }
-            connection=connections.accept()=>{
-                let connection=if changes.endpoint().is_some(){
+            connection = connections.accept() => {
+                let connection = if debugging() {
                     connection.single_request(MatchDeadline::None)
-                }else{connection};
-                let server=server.clone();
-                serving.spawn(async move{
-                    if let Err(error)=server.serve(connection).await{
-                        tracing::debug!(%error,"local connection closed")
+                } else {
+                    connection
+                };
+                let server = server.clone();
+                serving.spawn(async move {
+                    if let Err(error) = server.serve(connection).await {
+                        tracing::debug!(%error, "local connection closed")
                     }
                 });
             }
@@ -331,4 +318,5 @@ async fn accept(connections: IncomingConnections, server: HTTPServer, changes: A
             tracing::warn!(%error,"local connection failed during shutdown")
         }
     }
+    server.wait_for_shutdown().await;
 }

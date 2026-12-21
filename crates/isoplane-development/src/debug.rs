@@ -17,7 +17,6 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     sync::{Arc, Weak},
 };
-use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, thiserror::Error)]
@@ -141,7 +140,7 @@ impl DebugSession {
     pub(crate) fn register(
         self,
         engine: &ExecutionEngine,
-        changed: Arc<Notify>,
+        on_idle: impl Fn() + Send + Sync + 'static,
     ) -> Result<ActiveDebug, DebugError> {
         let registration = engine
             .register_debug(self.capability, self.module)
@@ -153,7 +152,7 @@ impl DebugSession {
         Ok(ActiveDebug {
             endpoint: self.endpoint,
             registration: Arc::new(registration),
-            gate: DebugGate::new(changed),
+            gate: DebugGate::new(on_idle),
         })
     }
 }
@@ -236,14 +235,14 @@ enum Turns {
 /// resumes the same guest, including a request still running.
 struct DebugGate {
     state: Mutex<Turns>,
-    changed: Arc<Notify>,
+    on_idle: Box<dyn Fn() + Send + Sync>,
 }
 
 impl DebugGate {
-    fn new(changed: Arc<Notify>) -> Arc<Self> {
+    fn new(on_idle: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(Turns::Ready),
-            changed,
+            on_idle: Box::new(on_idle),
         })
     }
     fn pause(&self) {
@@ -283,7 +282,8 @@ impl Drop for DebugTurn {
             Turns::Draining => Turns::Paused,
             _ => unreachable!("debug turn ended twice"),
         };
-        self.0.changed.notify_one();
+        drop(state);
+        (self.0.on_idle)();
     }
 }
 
@@ -307,8 +307,9 @@ mod tests {
 
     #[tokio::test]
     async fn replacement_excludes_new_entries_and_waits_for_work_and_delivery() {
-        let changed = Arc::new(Notify::new());
-        let gate = DebugGate::new(changed.clone());
+        let changed = Arc::new(tokio::sync::Notify::new());
+        let signal = changed.clone();
+        let gate = DebugGate::new(move || signal.notify_one());
         let work = gate.try_enter().unwrap();
         let delivery = work.clone();
         assert!(gate.try_enter().is_none());

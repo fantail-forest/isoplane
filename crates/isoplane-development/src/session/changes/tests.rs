@@ -1,5 +1,4 @@
 use super::*;
-use crate::session::project::Project;
 use crate::session::Options;
 
 fn build(sequence: u8, debug: bool) -> Build {
@@ -66,7 +65,7 @@ async fn reload_checks_the_project_and_debugger_identity_before_opening_any_file
     root.options.state_directory.push("elsewhere");
     for update in [app, root, build(4, true)] {
         let result = project
-            .prepare(update, None, &CancellationToken::new())
+            .prepare(update, None, CancellationToken::new())
             .await;
         assert!(result
             .err()

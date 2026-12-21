@@ -1,9 +1,9 @@
 //! One synchronization point orders stop, debug exclusion, replacement
 //! and publication. No build, guest call or native callback runs under it.
 use super::{
-    activation::{ActiveRevision, EntryPolicy},
-    project::Build,
-    Failure,
+    activation::ActiveRevision,
+    project::{Build, PreparedRevision, Project},
+    Events, Failure, SessionEvent,
 };
 use isoplane_ingress::http_server::RoutePublisher;
 use parking_lot::Mutex;
@@ -25,9 +25,52 @@ struct State {
     pending: Option<Change>,
 }
 
-pub(super) struct Change {
-    pub(super) build: Build,
-    pub(super) fallback: Option<Build>,
+#[derive(Default)]
+pub(super) enum EntryPolicy {
+    #[default]
+    Ordinary,
+    #[cfg(feature = "local-debug")]
+    Debug(crate::debug::DebugControl),
+}
+
+impl EntryPolicy {
+    fn endpoint(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Ordinary => None,
+            #[cfg(feature = "local-debug")]
+            Self::Debug(debug) => Some(debug.endpoint()),
+        }
+    }
+    fn busy(&self) -> bool {
+        match self {
+            Self::Ordinary => false,
+            #[cfg(feature = "local-debug")]
+            Self::Debug(debug) => debug.active(),
+        }
+    }
+    fn pause(&self) {
+        #[cfg(feature = "local-debug")]
+        if let Self::Debug(debug) = self {
+            debug.pause()
+        }
+    }
+    fn resume(&self) {
+        #[cfg(feature = "local-debug")]
+        if let Self::Debug(debug) = self {
+            debug.resume()
+        }
+    }
+    fn stop(&self) {
+        #[cfg(feature = "local-debug")]
+        if let Self::Debug(debug) = self {
+            debug.stop()
+        }
+    }
+}
+
+struct Change {
+    build: Build,
+    fallback: Option<Build>,
 }
 
 impl Change {
@@ -47,7 +90,7 @@ impl Change {
     }
 }
 
-pub(super) enum Action {
+enum Action {
     Prepare(Box<Change>),
     Replace,
     Stop,
@@ -62,19 +105,32 @@ impl Changes {
         state.started = true;
         Ok(())
     }
-    pub(super) fn cancellation(&self) -> &CancellationToken {
-        &self.stop
+
+    pub(super) fn stopped(&self) -> bool {
+        self.stop.is_cancelled()
     }
-    pub(super) fn notification(&self) -> Arc<Notify> {
-        self.changed.clone()
+
+    /// A listener or builder may stop its own work, never the session.
+    pub(super) fn stop_signal(&self) -> CancellationToken {
+        self.stop.child_token()
     }
-    pub(super) fn endpoint(&self) -> Option<SocketAddr> {
+
+    pub(super) fn on_idle(&self) -> impl Fn() + Send + Sync + 'static {
+        let changed = self.changed.clone();
+        move || changed.notify_one()
+    }
+
+    pub(super) fn attached(&self) -> bool {
+        self.endpoint().is_some()
+    }
+
+    fn endpoint(&self) -> Option<SocketAddr> {
         self.state.lock().policy.endpoint()
     }
 
     pub(super) fn offer(&self, build: Build) -> Result<(), Failure> {
         let mut state = self.state.lock();
-        if self.stop.is_cancelled() {
+        if self.stopped() {
             return Err(Failure::Stopped);
         }
         state.policy.pause();
@@ -84,9 +140,9 @@ impl Changes {
         Ok(())
     }
 
-    pub(super) fn failed(&self, fallback: Option<Build>, prepared: bool) {
+    fn failed(&self, fallback: Option<Build>, prepared: bool) {
         let mut state = self.state.lock();
-        if self.stop.is_cancelled() {
+        if self.stopped() {
             return;
         }
         if state.pending.is_none() && state.policy.endpoint().is_some() {
@@ -99,7 +155,7 @@ impl Changes {
 
     fn ready(&self, prepared: bool) -> Option<Action> {
         let mut state = self.state.lock();
-        if self.stop.is_cancelled() {
+        if self.stopped() {
             return Some(Action::Stop);
         }
         let busy = state.policy.busy();
@@ -116,7 +172,7 @@ impl Changes {
         (prepared && !busy).then_some(Action::Replace)
     }
 
-    pub(super) async fn next(&self, prepared: bool) -> Action {
+    async fn next(&self, prepared: bool) -> Action {
         loop {
             if let Some(action) = self.ready(prepared) {
                 return action;
@@ -125,9 +181,50 @@ impl Changes {
         }
     }
 
+    /// Prepare only the latest pending change. A failed build can restore
+    /// a queued debug fallback, or leave the current revision serving.
+    pub(super) async fn replacement(
+        &self,
+        project: &mut Project,
+        events: &Events,
+    ) -> Option<PreparedRevision> {
+        let mut prepared = None;
+        loop {
+            let action = self.next(prepared.is_some()).await;
+            let Change { build, fallback } = match action {
+                Action::Stop => return None,
+                Action::Replace => return prepared,
+                Action::Prepare(change) => *change,
+            };
+            let endpoint = self.endpoint();
+            let detaching = endpoint.is_some() && build.options.debug_endpoint.is_none();
+            let result = project.prepare(build, endpoint, self.stop_signal()).await;
+            if self.stopped() {
+                return None;
+            }
+            match result {
+                Ok(next) => {
+                    prepared = Some(next);
+                    if detaching {
+                        events.emit(SessionEvent::DebuggerDetachPrepared)
+                    }
+                }
+                Err(error) => {
+                    self.failed(fallback, prepared.is_some());
+                    let detail = error.to_string();
+                    events.emit(if detaching {
+                        SessionEvent::DebuggerDetachFailed { detail }
+                    } else {
+                        SessionEvent::ReloadFailed { detail }
+                    });
+                }
+            }
+        }
+    }
+
     pub(super) fn publish(&self, revision: &ActiveRevision, routes: &mut RoutePublisher) -> bool {
         let mut state = self.state.lock();
-        if self.stop.is_cancelled() {
+        if self.stopped() {
             return false;
         }
         state.policy = revision.policy();

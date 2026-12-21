@@ -1,10 +1,13 @@
 //! Registration, route and first-restore decision belong to this project.
 //! No local session can issue a durable selection or switch a server route.
 use super::project::{PreparedRevision, RevisionSource};
-use super::Failure;
+use super::{changes::EntryPolicy, Failure};
 use isoplane_contracts::{
     identity::RegistrationTarget,
-    lifecycle::{ApplicationLifecycle, LifecycleError, RegistrationSource, SelectionDecision},
+    lifecycle::{
+        ApplicationLifecycle, LifecycleError, RegistrationSource, RevisionRegistration,
+        SelectionDecision,
+    },
     observation::ExecutionObserver,
 };
 use isoplane_ingress::http_server::RoutePublisher;
@@ -13,55 +16,12 @@ use isoplane_sandbox::wasm_sandbox::{
     ConnectionCeilings, ConnectionLimits, ConnectionLimitsError, ConnectionSettings, DnsError,
     LocalDevelopmentDestinations, NetworkLimits,
 };
-use std::{net::SocketAddr, sync::Arc};
-use tokio::{sync::Notify, task::JoinHandle};
+use std::sync::Arc;
+use tokio::task::JoinHandle;
 use {
     isoplane_execution::execution_engine::{ExecutionEngine, ShutdownStatus},
     isoplane_sandbox::wasm_sandbox::OperationServices,
 };
-
-#[derive(Default)]
-pub(super) enum EntryPolicy {
-    #[default]
-    Ordinary,
-    #[cfg(feature = "local-debug")]
-    Debug(crate::debug::DebugControl),
-}
-
-impl EntryPolicy {
-    pub(super) fn endpoint(&self) -> Option<SocketAddr> {
-        match self {
-            Self::Ordinary => None,
-            #[cfg(feature = "local-debug")]
-            Self::Debug(debug) => Some(debug.endpoint()),
-        }
-    }
-    pub(super) fn busy(&self) -> bool {
-        match self {
-            Self::Ordinary => false,
-            #[cfg(feature = "local-debug")]
-            Self::Debug(debug) => debug.active(),
-        }
-    }
-    pub(super) fn pause(&self) {
-        #[cfg(feature = "local-debug")]
-        if let Self::Debug(debug) = self {
-            debug.pause()
-        }
-    }
-    pub(super) fn resume(&self) {
-        #[cfg(feature = "local-debug")]
-        if let Self::Debug(debug) = self {
-            debug.resume()
-        }
-    }
-    pub(super) fn stop(&self) {
-        #[cfg(feature = "local-debug")]
-        if let Self::Debug(debug) = self {
-            debug.stop()
-        }
-    }
-}
 
 pub(super) struct ActiveRevision {
     engine: Arc<ExecutionEngine>,
@@ -78,6 +38,20 @@ enum Binding {
     },
     #[cfg(feature = "local-debug")]
     Debug(crate::debug::ActiveDebug),
+}
+
+impl Binding {
+    fn candidate(mut registration: RevisionRegistration) -> Self {
+        let target = registration.target().clone();
+        let first_use = tokio::spawn(async move {
+            if registration.first_use().await.is_ok() {
+                if let Err(error) = registration.confirm(SelectionDecision::Selected) {
+                    tracing::error!(%error, "session activation failed");
+                }
+            }
+        });
+        Self::Application { target, first_use }
+    }
 }
 
 /// The previous engine has already been stopped when this can fail.
@@ -111,7 +85,7 @@ impl ActiveRevision {
     pub(super) async fn start(
         prepared: PreparedRevision,
         reports: Arc<dyn ExecutionObserver>,
-        _changed: Arc<Notify>,
+        _on_idle: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, StartupError> {
         let PreparedRevision {
             generation,
@@ -119,58 +93,46 @@ impl ActiveRevision {
             capacity,
             source,
         } = prepared;
-        match source {
+        let services = services()?;
+        let (engine, binding) = match source {
             RevisionSource::Application(published) => {
                 let engine = ExecutionEngine::start(
                     config,
-                    services()?,
+                    services,
                     capacity,
                     reports,
                     published.artifacts(),
                 )?;
-                let result = engine
+                let binding = engine
                     .register(
                         &published.template().revision,
                         published.template().clone(),
                         RegistrationSource::Candidate,
                     )
-                    .await;
-                let mut registration = match result {
-                    Ok(handle) => handle,
-                    Err(error) => {
-                        engine.shutdown().await;
-                        return Err(error.into());
-                    }
-                };
-                let target = registration.target().clone();
-                let first_use = tokio::spawn(async move {
-                    if registration.first_use().await.is_ok() {
-                        if let Err(error) = registration.confirm(SelectionDecision::Selected) {
-                            tracing::error!(%error,"session activation failed");
-                        }
-                    }
-                });
-                Ok(Self {
-                    engine,
-                    generation,
-                    binding: Binding::Application { target, first_use },
-                })
+                    .await
+                    .map(Binding::candidate)
+                    .map_err(StartupError::Registration);
+                (engine, binding)
             }
             #[cfg(feature = "local-debug")]
             RevisionSource::Debug(session) => {
-                let engine = ExecutionEngine::start_debug(config, services()?, capacity, reports)?;
-                let debug = match session.register(&engine, _changed) {
-                    Ok(debug) => debug,
-                    Err(error) => {
-                        engine.shutdown().await;
-                        return Err(error.into());
-                    }
-                };
-                Ok(Self {
-                    engine,
-                    generation,
-                    binding: Binding::Debug(debug),
-                })
+                let engine = ExecutionEngine::start_debug(config, services, capacity, reports)?;
+                let binding = session
+                    .register(&engine, _on_idle)
+                    .map(Binding::Debug)
+                    .map_err(StartupError::Debug);
+                (engine, binding)
+            }
+        };
+        match binding {
+            Ok(binding) => Ok(Self {
+                engine,
+                generation,
+                binding,
+            }),
+            Err(error) => {
+                engine.shutdown().await;
+                Err(error)
             }
         }
     }
