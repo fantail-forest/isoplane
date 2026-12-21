@@ -46,8 +46,10 @@ fn activation_binds_guest_bytes_and_host_exceptions_to_the_same_reference() {
     let length = platform.runtime_config_get(&mut buffer);
     assert_eq!(length, json.len() as i64);
     assert_eq!(&buffer[..json.len()], json);
-    assert_eq!(platform.exceptions(), &[endpoint]);
-    assert_eq!(platform.owned_exceptions().as_ref(), &[endpoint]);
+    assert_eq!(platform.connection_owner().exceptions(), &[endpoint]);
+    let operation = platform.connection_owner().clone();
+    drop(platform);
+    assert_eq!(operation.exceptions(), &[endpoint]);
     assert!(matches!(
         activate("sibling", revision.clone(), &template),
         Err(SettingsError::Denied)

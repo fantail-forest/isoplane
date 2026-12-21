@@ -834,7 +834,7 @@ mod tests {
     async fn preparation_obeys_application_allowlists_even_for_host_admitted_endpoints() {
         let destination = "127.0.0.1:4321".parse().unwrap();
         let io = preparation(PreparationNetwork {
-            allowlist: Some(vec!["example.com".into()]),
+            allowlist: Some(vec!["example.com".into()].into()),
             ..with_endpoint(destination)
         });
         let network = handle(&io, Request::Network);

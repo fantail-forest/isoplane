@@ -395,14 +395,14 @@ fn oversized_records_and_owner_changes_are_refused_without_replacement() {
 #[test]
 fn oversized_replacements_preserve_readable_selections_and_collection() {
     fn sized(mut receipt: DeploymentReceipt, bytes: usize) -> DeploymentReceipt {
-        receipt.manifest.bindings.fetch_allowlist = Some(vec![String::new()]);
+        receipt.manifest.bindings.fetch_allowlist = Some(vec![String::new()].into());
         let overhead = serde_json::to_vec(&Selection {
             owner: "owner".into(),
             receipt: receipt.clone(),
         })
         .unwrap()
         .len();
-        receipt.manifest.bindings.fetch_allowlist = Some(vec!["x".repeat(bytes - overhead)]);
+        receipt.manifest.bindings.fetch_allowlist = Some(vec!["x".repeat(bytes - overhead)].into());
         receipt
     }
 
@@ -520,7 +520,7 @@ fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
         Err(RecordError::Identity(_))
     ));
     let mut changed = receipt;
-    changed.manifest.bindings.fetch_allowlist = Some(vec![]);
+    changed.manifest.bindings.fetch_allowlist = Some(vec![].into());
     assert!(matches!(
         records.confirm_receipt("owner", &changed),
         Err(RecordError::Identity(_))

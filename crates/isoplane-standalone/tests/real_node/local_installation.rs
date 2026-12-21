@@ -219,7 +219,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     occupied_listeners_preserve_removed_applications(&config, "ledger");
     let mut incompatible = config.clone();
     incompatible.apps.pop();
-    incompatible.apps[0].manifest.bindings.fetch_allowlist = Some(Vec::new());
+    incompatible.apps[0].manifest.bindings.fetch_allowlist = Some(Vec::new().into());
     let failed = tokio::task::spawn_blocking(move || StandaloneFixture::build(incompatible))
         .await
         .unwrap()
@@ -299,7 +299,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     isoplane_local::protected::write_new(&source, br#"{"key":"captured-second"}"#).unwrap();
     let mut oversized = config.clone();
     oversized.apps[0].manifest.bindings.fetch_allowlist =
-        Some(vec!["large.example:443".into(); 64 * 1024]);
+        Some(vec!["large.example:443".into(); 64 * 1024].into());
     let error = isoplane_standalone::testing::DeploymentProducer::deploy(
         isoplane_standalone::testing::DeployRequest {
             configuration: oversized,
@@ -623,7 +623,7 @@ async fn publication_replay_checks_the_complete_selection_and_supersession_rolls
     assert_eq!(routes.repeated(&intent), Err(PublicationError::Denied));
     intent.owner = config.owner.clone();
     intent.hosts = config.apps[0].hosts.clone();
-    intent.receipt.manifest.bindings.fetch_allowlist = Some(vec![]);
+    intent.receipt.manifest.bindings.fetch_allowlist = Some(vec![].into());
     assert_eq!(routes.repeated(&intent), Err(PublicationError::Stale));
 
     // The first candidate has no clients. Replacing it must release the

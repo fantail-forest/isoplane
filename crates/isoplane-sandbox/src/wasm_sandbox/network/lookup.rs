@@ -1,4 +1,3 @@
-use super::Reach;
 use crate::wasm_sandbox::{
     api::{OperationKind, ReactorWork, ResourceOwner},
     resources::{Readiness, ResourceCount},
@@ -69,27 +68,18 @@ impl Readiness for Lookup {
             .runtime()
             .ok_or(Error::Unsupported("DNS without reactor"))?;
         let answer = self.answer.clone();
-        let allowlist = owner.reach().allowlist.map(<[String]>::to_vec);
-        let exceptions = owner.reach().exceptions.to_vec();
-        let tenant = owner.tenant().to_owned();
-        let instance = owner.instance();
+        let owner = owner.connection_owner().clone();
         let name = self.name.clone();
         let maximum = self.maximum;
         let context = runtime.connections().clone();
         self.registration = ReactorWork::launch(&runtime, OperationKind::Socket, async move {
             let result = context
-                .resolve_name(
-                    &name,
-                    Reach {
-                        allowlist: allowlist.as_deref(),
-                        exceptions: &exceptions,
-                    },
-                )
+                .resolve_name(&name, &owner)
                 .await
                 .map_err(Error::from)
                 .and_then(|addresses| bounded_answer(addresses, maximum));
             if let Err(error) = &result {
-                tracing::warn!(%tenant,%instance,%error,"outbound DNS failed");
+                tracing::warn!(tenant=%owner.tenant(),instance=%owner.instance(),%error,"outbound DNS failed");
             }
             let mut state = answer.lock();
             if !matches!(*state, Answer::Waiting) {

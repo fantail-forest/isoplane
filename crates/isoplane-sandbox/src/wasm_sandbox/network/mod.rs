@@ -46,7 +46,7 @@ impl PinnedConnection {
 }
 
 pub(super) use super::api::{
-    ConnectionOwner, Connector, DenyReason, DestinationPolicy, DnsError, Reach, Resolver,
+    ConnectionOwner, Connector, DenyReason, DestinationPolicy, DnsError, Resolver,
 };
 
 /// Host input to a single set of guest services. There are no active
@@ -196,31 +196,57 @@ impl OutboundConnections {
         &self.lifetime
     }
 
-    /// Check the name before DNS. Numeric inputs never consult the resolver.
-    async fn lookup(&self, name: &str, reach: Reach<'_>) -> Result<Vec<IpAddr>, NetworkError> {
-        let name = name.to_ascii_lowercase();
-        if !Self::allowlisted(&name, reach.allowlist) {
-            return Err(self.refusal(DenyReason::NotAllowlisted(name)).into());
+    /// A normalized DNS name is checked before the resolver sees it.
+    async fn lookup(
+        &self,
+        name: &str,
+        owner: &ConnectionOwner,
+    ) -> Result<Vec<IpAddr>, NetworkError> {
+        if owner
+            .allowlist()
+            .is_some_and(|list| !list.contains_name(name))
+        {
+            return Err(self
+                .refusal(DenyReason::NotAllowlisted(name.to_owned()))
+                .into());
         }
-        match name.parse::<IpAddr>() {
-            Ok(ip) => Ok(vec![ip]),
-            Err(_) => Ok(self.shared.settings.resolver.resolve(&name).await?),
+        Ok(self.shared.settings.resolver.resolve(name).await?)
+    }
+
+    fn check_literal(&self, ip: IpAddr, owner: &ConnectionOwner) -> Result<(), DenyReason> {
+        if owner
+            .allowlist()
+            .is_some_and(|list| !list.contains_address(ip))
+        {
+            return Err(self.refusal(DenyReason::NotAllowlisted(ip.to_string())));
         }
+        Ok(())
     }
 
     /// Native DNS has no port. Only an authorized answer may be enumerated.
     async fn resolve_name(
         &self,
         name: &str,
-        reach: Reach<'_>,
+        owner: &ConnectionOwner,
     ) -> Result<Vec<IpAddr>, NetworkError> {
-        let addresses = self.lifetime.guard(self.lookup(name, reach)).await??;
+        let addresses = self
+            .lifetime
+            .guard(async {
+                match name.parse::<IpAddr>() {
+                    Ok(ip) => {
+                        self.check_literal(ip, owner)?;
+                        Ok(vec![ip])
+                    }
+                    Err(_) => self.lookup(&name.to_ascii_lowercase(), owner).await,
+                }
+            })
+            .await??;
         if addresses.is_empty() {
             return Err(DnsError::NoAddress.into());
         }
         for &ip in &addresses {
-            if !reach
-                .exceptions
+            if !owner
+                .exceptions()
                 .iter()
                 .any(|exception| exception.ip() == ip)
             {
@@ -241,15 +267,10 @@ impl OutboundConnections {
         &self,
         owner: ConnectionOwner,
         destination: Destination,
-        allowlist: Option<&[String]>,
     ) -> Result<PinnedConnection, NetworkError> {
-        let reach = Reach {
-            allowlist,
-            exceptions: owner.exceptions(),
-        };
         let peer = self
             .lifetime
-            .guard(self.resolve_peer(destination, reach))
+            .guard(self.resolve_peer(destination, &owner))
             .await??;
         Ok(self.begin_connect(owner).await?.pin(peer))
     }
@@ -258,20 +279,20 @@ impl OutboundConnections {
     async fn resolve_peer(
         &self,
         destination: Destination,
-        reach: Reach<'_>,
+        owner: &ConnectionOwner,
     ) -> Result<SocketAddr, NetworkError> {
         let (name, port) = match destination {
             Destination::Address(peer) => {
-                self.check_socket(peer, reach)?;
+                self.check_socket(peer, owner, false)?;
                 return Ok(peer);
             }
             Destination::Name(name, port) => (name, port),
         };
-        let addresses = self.lookup(&name, reach).await?;
+        let addresses = self.lookup(&name, owner).await?;
         let mut peers = addresses.into_iter().map(|ip| SocketAddr::new(ip, port));
         let first = peers.next().ok_or(DnsError::NoAddress)?;
         for peer in std::iter::once(first).chain(peers) {
-            self.authorize(peer, reach.exceptions)?;
+            self.authorize(peer, owner.exceptions())?;
         }
         Ok(first)
     }
@@ -351,27 +372,17 @@ impl OutboundConnections {
     }
 
     /// Checks a numeric socket destination, without performing DNS.
-    fn check_socket(&self, address: SocketAddr, reach: Reach<'_>) -> Result<(), DenyReason> {
-        self.authorize(address, reach.exceptions)?;
-        let host = address.ip().to_string();
-        if !Self::allowlisted(&host, reach.allowlist) {
-            return Err(self.refusal(DenyReason::NotAllowlisted(host)));
+    fn check_socket(
+        &self,
+        address: SocketAddr,
+        owner: &ConnectionOwner,
+        yielded: bool,
+    ) -> Result<(), DenyReason> {
+        self.authorize(address, owner.exceptions())?;
+        if !yielded {
+            self.check_literal(address.ip(), owner)?;
         }
         Ok(())
-    }
-
-    fn allowlisted(host: &str, allowlist: Option<&[String]>) -> bool {
-        let Some(list) = allowlist else { return true };
-        list.iter().any(|pat| {
-            let pat = pat.trim().to_ascii_lowercase();
-            match pat.strip_prefix("*.") {
-                Some(suffix) => host == suffix || host.ends_with(&format!(".{suffix}")),
-                None => match (host.parse::<IpAddr>(), pat.parse::<IpAddr>()) {
-                    (Ok(address), Ok(allowed)) => address.to_canonical() == allowed.to_canonical(),
-                    _ => host == pat,
-                },
-            }
-        })
     }
 }
 
@@ -391,22 +402,22 @@ mod tests {
         let allowed = only(&[]);
         let ip: IpAddr = "8.8.8.8".parse().expect("address");
         assert!(matches!(
-            service.resolve_name("8.8.8.8", allowed).await,
+            service.resolve_name("8.8.8.8", &allowed).await,
             Err(NetworkError::Denied(DenyReason::NotAllowlisted(_)))
         ));
         assert!(matches!(
-            service.resolve_name("127.0.0.1", Reach::default()).await,
+            service.resolve_name("127.0.0.1", &unrestricted()).await,
             Err(NetworkError::Denied(DenyReason::AddressDeniedByPolicy(_)))
         ));
         assert_eq!(
             service
-                .resolve_name("8.8.8.8", Reach::default())
+                .resolve_name("8.8.8.8", &unrestricted())
                 .await
                 .expect("allowed address"),
             vec![ip]
         );
         let mapped = service
-            .resolve_name("::ffff:8.8.8.8", only(&["8.8.8.8".into()]))
+            .resolve_name("::ffff:8.8.8.8", &only(&["8.8.8.8".into()]))
             .await
             .expect("allowed mapped address");
         assert_eq!(
@@ -422,12 +433,12 @@ mod tests {
         let list = ["*.ExAmple.COM".into()];
         for host in ["EXAMPLE.com", "cdn.EXAMPLE.COM"] {
             service
-                .resolve_name(host, only(&list))
+                .resolve_name(host, &only(&list))
                 .await
                 .expect("matching name");
         }
         assert!(matches!(
-            service.resolve_name("otherEXAMPLE.com", only(&list)).await,
+            service.resolve_name("otherEXAMPLE.com", &only(&list)).await,
             Err(NetworkError::Denied(DenyReason::NotAllowlisted(_)))
         ));
     }
@@ -437,7 +448,7 @@ mod tests {
         let calls = Arc::new(AtomicU64::new(0));
         let policy = policy(CountingFailure(calls.clone()));
         let result = policy
-            .resolve_name("forbidden.test", only(&["allowed.test".into()]))
+            .resolve_name("forbidden.test", &only(&["allowed.test".into()]))
             .await;
         assert!(
             matches!(result, Err(NetworkError::Denied(DenyReason::NotAllowlisted(ref host))) if host == "forbidden.test"),
@@ -455,7 +466,7 @@ mod tests {
         let calls = Arc::new(AtomicU64::new(0));
         let policy = policy(CountingFailure(calls.clone()));
         let result = policy
-            .resolve_name("allowed.test", only(&["allowed.test".into()]))
+            .resolve_name("allowed.test", &only(&["allowed.test".into()]))
             .await;
         assert!(
             matches!(result, Err(NetworkError::Dns(error)) if error.kind() == isoplane_contracts::guest::native_io::DnsFailure::Temporary),
@@ -500,7 +511,7 @@ mod tests {
                 .with_connector(Arc::new(UnexpectedDial))
                 .bind();
             assert!(
-                matches!(policy.resolve_name("service.example", Reach::default()).await,
+                matches!(policy.resolve_name("service.example", &unrestricted()).await,
                 Err(NetworkError::Denied(DenyReason::AddressDeniedByPolicy(address))) if address == ip),
                 "{peer}"
             );
@@ -524,7 +535,7 @@ mod tests {
             ("::ffff:93.184.216.34", "93.184.216.34"),
         ] {
             let address = SocketAddr::new(destination.parse().expect("fixture IP"), 443);
-            assert!(policy.check_socket(address, only(&[allowed.to_owned()])).is_ok(), "numeric allowlist must admit its exact IPv4/mapped equivalent: {allowed} -> {destination}");
+            assert!(policy.check_socket(address, &only(&[allowed.to_owned()]), false).is_ok(), "numeric allowlist must admit its exact IPv4/mapped equivalent: {allowed} -> {destination}");
         }
         for destination in [
             "93.184.216.35",
@@ -533,7 +544,7 @@ mod tests {
             "64:ff9b::5db8:d822",
         ] {
             let address = SocketAddr::new(destination.parse().expect("fixture IP"), 443);
-            assert!(matches!(policy.check_socket(address, only(&["93.184.216.34".to_owned()])), Err(DenyReason::NotAllowlisted(_))),
+            assert!(matches!(policy.check_socket(address, &only(&["93.184.216.34".to_owned()]), false), Err(DenyReason::NotAllowlisted(_))),
                 "numeric equivalence must not authorize a different or merely embedded address: {destination}");
         }
     }
@@ -546,7 +557,7 @@ mod tests {
             .expect("fixture socket address");
         assert!(
             matches!(
-                policy.check_socket(destination, only(&["127.0.0.1".to_owned()])),
+                policy.check_socket(destination, &only(&["127.0.0.1".to_owned()]), false),
                 Err(DenyReason::AddressDeniedByPolicy(_))
             ),
             "an equivalent numeric allowlist must not bypass the private destination policy"

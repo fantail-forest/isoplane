@@ -27,12 +27,16 @@ impl Resolver for Fixed {
     }
 }
 
-/// A reach restricted to `list`, with no exceptions.
-pub(in crate::wasm_sandbox) fn only(list: &[String]) -> Reach<'_> {
-    Reach {
-        allowlist: Some(list),
-        exceptions: &[],
-    }
+pub(in crate::wasm_sandbox) fn unrestricted() -> ConnectionOwner {
+    ConnectionOwner::new(
+        "fixture".into(),
+        isoplane_contracts::identity::InstanceId(1),
+    )
+    .expect("fixture owner")
+}
+
+pub(in crate::wasm_sandbox) fn only(list: &[String]) -> ConnectionOwner {
+    unrestricted().with_allowlist(Some(list.to_vec().into()))
 }
 
 pub(in crate::wasm_sandbox) fn policy(r: impl Resolver) -> OutboundConnections {

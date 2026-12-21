@@ -3,7 +3,7 @@
 use super::{
     buffer_sizes, keep_alive,
     transfer::{Input, Output},
-    ConnectionOwner, ConnectionPermit, OutboundConnections, Reach,
+    ConnectionOwner, ConnectionPermit, OutboundConnections,
 };
 use crate::wasm_sandbox::{
     api::{OperationKind, ReactorWork, ResourceOwner},
@@ -164,16 +164,9 @@ impl TcpSocket {
         let runtime = bindings
             .runtime()
             .ok_or(Error::Unsupported("outbound connect without reactor"))?;
-        let reach = bindings.reach();
         runtime
             .connections()
-            .check_socket(
-                destination,
-                Reach {
-                    allowlist: if yielded { None } else { reach.allowlist },
-                    exceptions: reach.exceptions,
-                },
-            )
+            .check_socket(destination, bindings.connection_owner(), yielded)
             .map_err(|reason| Error::Denied(reason.to_string()))?;
         self.deferred = Some(destination);
         self.endpoint.0.lock().phase = Phase::Opening;
@@ -279,7 +272,7 @@ impl Readiness for TcpSocket {
         let Some(destination) = self.deferred else {
             return Ok(());
         };
-        let owner = bindings.connection_owner().map_err(Error::from)?;
+        let owner = bindings.connection_owner().clone();
         let runtime = bindings
             .runtime()
             .ok_or(Error::Unsupported("outbound connect without reactor"))?;

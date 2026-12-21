@@ -81,20 +81,15 @@ impl<'a> OutboundHttp<'a> {
     }
 
     pub(in crate::wasm_sandbox) fn fetch(&self, operation: Operation, pending: PendingFetch) {
-        let owner = match self.owner.connection_owner() {
-            Ok(owner) => owner,
-            Err(error) => return operation.settle(Err(OperationError::Network(error.to_string()))),
-        };
+        let owner = self.owner.connection_owner().clone();
         let reserved = self.resources.lock().reserve_body(self.owner.instance());
         let claim = match reserved {
             Ok(claim) => claim,
             Err(error) => return operation.settle(Err(FetchError::from(error).into())),
         };
-        let allowlist = self.owner.reach().allowlist.map(<[String]>::to_vec);
         let attachment = claim.attachment();
         let task = operation.spawn(move |completion| async move {
-            let response =
-                Self::request(&completion, owner, allowlist.as_deref(), pending, claim).await;
+            let response = Self::request(&completion, owner, pending, claim).await;
             if let Err(FetchError::Denied(reason)) = &response {
                 tracing::warn!(%reason, "egress denied");
             }
@@ -110,7 +105,6 @@ impl<'a> OutboundHttp<'a> {
     async fn request(
         operation: &Operation,
         owner: ConnectionOwner,
-        allowlist: Option<&[String]>,
         pending: PendingFetch,
         claim: BodyClaim,
     ) -> Result<Delivery<FetchResponse>, FetchError> {
@@ -118,7 +112,7 @@ impl<'a> OutboundHttp<'a> {
         let context = operation.connections();
         let transport = operation.http().ok_or(FetchError::Cancelled)?;
         let (destination, request) = super::destination::prepare(request)?;
-        let connection = context.pin(owner, destination, allowlist).await?;
+        let connection = context.pin(owner, destination).await?;
         let OutboundResponse {
             status,
             headers,

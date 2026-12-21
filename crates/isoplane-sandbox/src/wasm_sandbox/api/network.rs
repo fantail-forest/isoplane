@@ -16,15 +16,6 @@ pub use additional_destinations::AdditionalDestinations;
 pub use limits::NetworkLimits;
 pub use public_destinations::PublicDestinations;
 
-/// What one application may reach through the node's egress policy.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Reach<'a> {
-    /// Hosts the application restricts itself to; `None` leaves the node's policy to decide.
-    pub allowlist: Option<&'a [String]>,
-    /// Exact peers an operator lets this application reach where the node's policy refuses.
-    pub exceptions: &'a [SocketAddr],
-}
-
 /// Authorizes concrete peers after name resolution and before any application data.
 pub trait DestinationPolicy: Send + Sync + 'static {
     /// Refuse addresses outside the node's supported outbound capability.
@@ -107,7 +98,7 @@ pub struct PreparationNetwork {
     /// Established tenant identity for egress attribution.
     pub tenant: String,
     /// Application restrictions intersected with platform destination policy.
-    pub allowlist: Option<Vec<String>>,
+    pub allowlist: Option<isoplane_contracts::config::HostAllowlist>,
     /// The destinations initialization may reach, as execution will.
     pub destinations: NetworkAuthority,
     /// Connection and byte limits shared with application execution.

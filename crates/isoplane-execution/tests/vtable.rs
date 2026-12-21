@@ -76,7 +76,7 @@ fn vtable_with_resolver(
             module: Revision::new("app", "v1"),
             tenant: "acme".into(),
             limits,
-            allowlist,
+            allowlist: allowlist.map(Into::into),
         },
         meters,
         Some(rt),

@@ -1,8 +1,7 @@
 //! The scope supplied to native guest services for the active dispatch.
 use super::{task::OperationScope, OperationCompletion};
 use crate::wasm_sandbox::network::{
-    ConnectionOwner, ConnectionSettings, NetworkLifetime, OutboundConnections, Reach,
-    SharedConnections,
+    ConnectionOwner, ConnectionSettings, NetworkLifetime, OutboundConnections, SharedConnections,
 };
 use isoplane_contracts::identity::InstanceId;
 use std::sync::Arc;
@@ -189,8 +188,11 @@ impl OperationContext {
 
 pub trait ResourceOwner {
     fn runtime(&self) -> Option<OperationContext>;
-    fn tenant(&self) -> &str;
-    fn instance(&self) -> InstanceId;
-    fn reach(&self) -> Reach<'_>;
-    fn connection_owner(&self) -> std::io::Result<ConnectionOwner>;
+    fn connection_owner(&self) -> &ConnectionOwner;
+    fn tenant(&self) -> &str {
+        self.connection_owner().tenant()
+    }
+    fn instance(&self) -> InstanceId {
+        self.connection_owner().instance()
+    }
 }

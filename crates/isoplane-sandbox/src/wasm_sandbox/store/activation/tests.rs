@@ -232,7 +232,7 @@ fn restore_rechecks_the_original_policy_and_rejects_the_wrong_engine_or_an_overs
     let product = product(&sandbox);
     let descriptor = || input(&product, load(&sandbox, &product));
     let mut changed = ServingTemplate::prepared(descriptor(), sandbox.clone(), None).unwrap();
-    changed.policy.bindings.fetch_allowlist = Some(vec![]);
+    changed.policy.bindings.fetch_allowlist = Some(vec![].into());
     let mut small = descriptor();
     small.policy.guest_memory_bytes = Some(
         isoplane_contracts::config::GuestMemoryBytes::new(

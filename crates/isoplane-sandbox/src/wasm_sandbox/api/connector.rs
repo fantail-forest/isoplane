@@ -1,15 +1,17 @@
 //! Host-supplied connection and resolver policies. Native connection
 //! establishment and quota accounting stay in the network implementation.
-use std::net::SocketAddr;
+use isoplane_contracts::config::HostAllowlist;
+use std::{net::SocketAddr, sync::Arc};
 use tokio::net::TcpStream;
 
 /// Host-established attribution for an outbound connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionOwner {
-    tenant: String,
+    tenant: Arc<str>,
     instance: isoplane_contracts::identity::InstanceId,
     open_limit: Option<u64>,
-    exceptions: std::sync::Arc<[SocketAddr]>,
+    allowlist: Option<HostAllowlist>,
+    exceptions: Arc<[SocketAddr]>,
 }
 
 impl ConnectionOwner {
@@ -25,10 +27,11 @@ impl ConnectionOwner {
             ));
         }
         Ok(Self {
-            tenant,
+            tenant: tenant.into(),
             instance,
             open_limit: None,
-            exceptions: std::sync::Arc::new([]),
+            allowlist: None,
+            exceptions: Arc::new([]),
         })
     }
 
@@ -42,10 +45,22 @@ impl ConnectionOwner {
         self
     }
 
+    pub(in crate::wasm_sandbox) fn with_allowlist(
+        mut self,
+        allowlist: Option<HostAllowlist>,
+    ) -> Self {
+        self.allowlist = allowlist;
+        self
+    }
+
+    pub(in crate::wasm_sandbox) fn allowlist(&self) -> Option<&HostAllowlist> {
+        self.allowlist.as_ref()
+    }
+
     /// Lets this owner reach `exceptions` where the node's destination policy refuses them.
     pub(in crate::wasm_sandbox) fn with_exceptions(
         mut self,
-        exceptions: std::sync::Arc<[SocketAddr]>,
+        exceptions: Arc<[SocketAddr]>,
     ) -> Self {
         self.exceptions = exceptions;
         self

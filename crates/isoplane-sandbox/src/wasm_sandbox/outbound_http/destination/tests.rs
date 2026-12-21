@@ -1,6 +1,6 @@
 use super::*;
 use crate::wasm_sandbox::network::{
-    testing::*, ConnectionOwner, DnsError, NetworkError, OutboundConnections, Reach, Resolver,
+    testing::*, ConnectionOwner, DnsError, NetworkError, OutboundConnections, Resolver,
 };
 use parking_lot::Mutex;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -12,13 +12,9 @@ use std::sync::{
 async fn check_url(
     service: &OutboundConnections,
     url: &str,
-    reach: Reach<'_>,
+    owner: ConnectionOwner,
 ) -> Result<SocketAddr, NetworkError> {
-    let owner = ConnectionOwner::new("fetch".into(), isoplane_contracts::identity::InstanceId(1))?
-        .with_exceptions(reach.exceptions.into());
-    let target = service
-        .pin(owner, endpoint(&parse_url(url)?)?, reach.allowlist)
-        .await?;
+    let target = service.pin(owner, endpoint(&parse_url(url)?)?).await?;
     Ok(target.address())
 }
 
@@ -59,7 +55,7 @@ async fn private_and_link_local_are_denied() {
         [0, 0, 0, 0],
     ] {
         let p = policy(Fixed(vec![IpAddr::from(ip)]));
-        let err = check_url(&p, "http://target.example/", Reach::default())
+        let err = check_url(&p, "http://target.example/", unrestricted())
             .await
             .expect_err("a private address must be refused");
         assert!(
@@ -72,7 +68,7 @@ async fn private_and_link_local_are_denied() {
     }
     let p = policy(Fixed(vec![IpAddr::from([93, 184, 216, 34])]));
     assert!(
-        check_url(&p, "http://example.com/", Reach::default())
+        check_url(&p, "http://example.com/", unrestricted())
             .await
             .is_ok(),
         "a public address is dialable"
@@ -84,7 +80,7 @@ async fn ipv6_loopback_ula_and_v4_mapped_are_denied() {
     for lit in ["[::1]", "[fc00::1]", "[fe80::1]", "[::ffff:127.0.0.1]"] {
         let ip: IpAddr = lit.trim_matches(['[', ']']).parse().expect("literal");
         let p = policy(Fixed(vec![ip]));
-        let err = check_url(&p, &format!("http://{lit}/"), Reach::default())
+        let err = check_url(&p, &format!("http://{lit}/"), unrestricted())
             .await
             .expect_err("a private v6 address must be refused");
         assert!(
@@ -105,7 +101,7 @@ async fn dns_rebinding_cannot_move_the_target_after_the_check() {
     ]);
     let resolutions = rebinder.calls.clone();
     let p = policy(rebinder);
-    let pinned = check_url(&p, "https://rebind.example/", Reach::default())
+    let pinned = check_url(&p, "https://rebind.example/", unrestricted())
         .await
         .expect("the first answer is public");
     assert_eq!(
@@ -131,7 +127,7 @@ async fn a_mixed_answer_is_denied_entirely() {
         IpAddr::from([93, 184, 216, 34]),
         IpAddr::from([192, 168, 0, 5]),
     ]));
-    let err = check_url(&p, "http://mixed.example/", Reach::default())
+    let err = check_url(&p, "http://mixed.example/", unrestricted())
         .await
         .expect_err("an answer with a private address must be refused");
     assert!(
@@ -146,7 +142,7 @@ async fn only_http_and_https_egress_exists() {
     for url in ["file:///etc/passwd", "gopher://x/", "ftp://x/"] {
         assert!(
             matches!(
-                check_url(&p, url, Reach::default()).await,
+                check_url(&p, url, unrestricted()).await,
                 Err(NetworkError::Denied(DenyReason::Scheme(_)))
             ),
             "{url} is not dialable"
@@ -154,7 +150,7 @@ async fn only_http_and_https_egress_exists() {
     }
     assert!(
         matches!(
-            check_url(&p, "http://user:pw@example.com/", Reach::default()).await,
+            check_url(&p, "http://user:pw@example.com/", unrestricted()).await,
             Err(NetworkError::Denied(DenyReason::Malformed(_)))
         ),
         "userinfo in the authority is refused"
@@ -176,7 +172,7 @@ async fn malformed_authorities_and_credentials_are_refused_before_dns() {
         "http://@example.com/",
         "http://:@example.com/",
     ] {
-        let result = check_url(&policy, url, Reach::default()).await;
+        let result = check_url(&policy, url, unrestricted()).await;
         assert!(
             matches!(result, Err(NetworkError::Denied(DenyReason::Malformed(_)))),
             "{url} must be refused as malformed before DNS: {result:?}"

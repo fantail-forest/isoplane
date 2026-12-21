@@ -331,7 +331,7 @@ impl InstancePlatform {
                 let dropped_spans = scope.trace_dropped.load(Ordering::Relaxed);
                 let abandoned_spans = self.spans.end_dispatch(dispatch);
                 if abandoned_spans != 0 || dropped_spans != 0 {
-                    tracing::debug!(tenant=%self.tenant,instance=%self.instance,dispatch=dispatch.number(),abandoned_spans,dropped_spans,"guest trace resources released");
+                    tracing::debug!(tenant=%self.tenant(),instance=%self.instance(),dispatch=dispatch.number(),abandoned_spans,dropped_spans,"guest trace resources released");
                 }
             }
         }

@@ -58,7 +58,7 @@ impl Probe {
             InstanceId::issue().unwrap(),
             isoplane_harness::Network::with_resolver(Box::new(Dns(answer)))
                 .with_connector(Arc::new(RecordingConnector(tx))),
-            |policy| policy.allowlist = Some(vec![allowlist.into()]),
+            |policy| policy.allowlist = Some(vec![allowlist.into()].into()),
         );
         reactor.context.begin_dispatch(1, 1);
         let mut bindings = reactor.context.bindings();

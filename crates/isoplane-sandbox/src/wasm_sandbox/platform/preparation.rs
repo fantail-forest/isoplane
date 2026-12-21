@@ -7,19 +7,15 @@ use crate::wasm_sandbox::{
         task::OperationScope, CaptureError, OperationContext, PreparationCompletion, PreparationId,
         PreparationNetwork, ResourceOwner,
     },
-    network::{ConnectionOwner, NetworkLifetime, Reach},
+    network::{ConnectionOwner, NetworkLifetime},
     resources::{ResourceCount, ResourceLimits},
 };
-use isoplane_contracts::{
-    guest::native_io::{Error, PreparedResources, Request, Response},
-    identity::InstanceId,
-};
+use isoplane_contracts::guest::native_io::{Error, PreparedResources, Request, Response};
 use std::sync::Arc;
 
 pub struct PreparationOperations {
     id: PreparationId,
     owner: ConnectionOwner,
-    allowlist: Option<Vec<String>>,
     resources: NativeResources,
     runtime: OperationContext,
     completion: Arc<dyn PreparationCompletion>,
@@ -36,7 +32,8 @@ impl PreparationOperations {
         usage: Arc<dyn OperationScope>,
     ) -> Result<Arc<Self>, CaptureError> {
         let owner = ConnectionOwner::new(policy.tenant.clone(), id.instance())
-            .map_err(|error| CaptureError::State(error.into()))?;
+            .map_err(|error| CaptureError::State(error.into()))?
+            .with_allowlist(policy.allowlist.clone());
         let runtime =
             OperationContext::for_preparation(policy, completion.clone(), usage, lifetime)?;
         let resources = NativeResources::new(
@@ -48,7 +45,6 @@ impl PreparationOperations {
         Ok(Arc::new(Self {
             id,
             owner,
-            allowlist: policy.allowlist.clone(),
             resources,
             runtime,
             completion,
@@ -98,19 +94,7 @@ impl ResourceOwner for PreparationOperations {
     fn runtime(&self) -> Option<OperationContext> {
         Some(self.runtime.clone())
     }
-    fn tenant(&self) -> &str {
-        self.owner.tenant()
-    }
-    fn instance(&self) -> InstanceId {
-        self.id.instance()
-    }
-    fn reach(&self) -> Reach<'_> {
-        Reach {
-            allowlist: self.allowlist.as_deref(),
-            exceptions: self.owner.exceptions(),
-        }
-    }
-    fn connection_owner(&self) -> std::io::Result<ConnectionOwner> {
-        Ok(self.owner.clone())
+    fn connection_owner(&self) -> &ConnectionOwner {
+        &self.owner
     }
 }

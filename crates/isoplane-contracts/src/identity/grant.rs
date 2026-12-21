@@ -222,10 +222,6 @@ impl HostGrant {
     pub fn runtime_config_get(&self, out: &mut [u8]) -> i64 {
         self.snapshot.configuration.fill(out)
     }
-    /// Endpoints authorized by this exact deployment for host networking.
-    pub fn allowed_destinations(&self) -> &[SocketAddr] {
-        &self.snapshot.endpoints
-    }
     /// The normalized host-only destination exceptions.
     pub fn destinations(&self) -> Arc<[SocketAddr]> {
         self.snapshot.endpoints.clone()

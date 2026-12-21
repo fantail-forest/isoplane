@@ -126,7 +126,7 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
             2 => other.manifest_sha256 = [0xbb; 32],
             3 => other.settings_digest = [0xaa; 32],
             4 => other.inputs = crate::artifacts::StoredInputs::fixture(next.epoch()),
-            _ => other.manifest.bindings.fetch_allowlist = Some(vec!["other".into()]),
+            _ => other.manifest.bindings.fetch_allowlist = Some(vec!["other".into()].into()),
         }
         let wrong = other.template();
         assert!(crate::settings::installed("owner", &registry, &other)

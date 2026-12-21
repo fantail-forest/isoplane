@@ -163,7 +163,6 @@ pub use module::{AdmissionFault, ModuleInput, ModuleProfile, ModulePurpose};
 
 mod network;
 pub use super::platform::PreparationOperations;
-pub(super) use network::Reach;
 pub use network::{
     AdditionalDestinations, DenyReason, DestinationPolicy, LocalDevelopmentDestinations,
     NetworkAuthority, NetworkLimits, PreparationNetwork, PublicDestinations,

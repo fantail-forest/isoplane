@@ -11,7 +11,7 @@ use crate::wasm_sandbox::api::{
     ControlSignal, Operation, OperationError, OperationKind, SignalResult,
 };
 use crate::wasm_sandbox::api::{OperationContext, ResourceOwner};
-use isoplane_contracts::identity::{DispatchId, InstanceId, OperationId};
+use isoplane_contracts::identity::{DispatchId, OperationId};
 
 /// One per instance, moved into the engine at activation.
 pub struct ServingPlatform {
@@ -344,16 +344,7 @@ impl ResourceOwner for ServingPlatform {
     fn runtime(&self) -> Option<OperationContext> {
         self.platform.context_for(&*self.native_dispatch()?)
     }
-    fn tenant(&self) -> &str {
-        self.platform.tenant()
-    }
-    fn instance(&self) -> InstanceId {
-        self.platform.instance()
-    }
-    fn reach(&self) -> crate::wasm_sandbox::network::Reach<'_> {
-        self.platform.reach()
-    }
-    fn connection_owner(&self) -> std::io::Result<crate::wasm_sandbox::network::ConnectionOwner> {
+    fn connection_owner(&self) -> &crate::wasm_sandbox::ConnectionOwner {
         self.platform.connection_owner()
     }
 }

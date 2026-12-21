@@ -27,7 +27,7 @@ pub struct ApplicationPolicy {
     pub module: Revision,
     pub tenant: String,
     pub limits: Limits,
-    pub allowlist: Option<Vec<String>>,
+    pub allowlist: Option<isoplane_contracts::config::HostAllowlist>,
 }
 
 /// Capabilities, request handles and trap state stay with one instance across
@@ -41,11 +41,9 @@ pub struct InstancePlatform {
     #[cfg(feature = "test-util")]
     refusal: Option<Box<dyn Fn() + Send + Sync>>,
     executable: std::sync::Weak<ExecutableLease>,
-    instance: InstanceId,
+    network: crate::wasm_sandbox::ConnectionOwner,
     module: Revision,
-    tenant: String,
     limits: Limits,
-    allowlist: Option<Vec<String>>,
     grant: HostGrant,
     guest_resources: GuestResourceLimits,
     streams: RequestStreams,
@@ -58,13 +56,13 @@ pub struct InstancePlatform {
 
 impl InstancePlatform {
     pub fn instance(&self) -> InstanceId {
-        self.instance
+        self.network.instance()
     }
     pub fn revision(&self) -> &Revision {
         &self.module
     }
     pub fn tenant(&self) -> &str {
-        &self.tenant
+        self.network.tenant()
     }
     pub fn limits(&self) -> &Limits {
         &self.limits
@@ -118,7 +116,7 @@ impl InstancePlatform {
             return Err(SettingsError::WrongEpoch);
         }
         grant.verify(&policy.tenant, reference)?;
-        Ok(Self::new(instance, policy, limits, grant))
+        Self::new(instance, policy, limits, grant)
     }
 
     /// A harness can exercise host imports outside the serving lifecycle.
@@ -134,12 +132,7 @@ impl InstancePlatform {
             vec![],
         )?;
         let grant = settings.authorize(&policy.tenant, &policy.module)?;
-        Ok(Self::new(
-            instance,
-            policy,
-            GuestResourceLimits::default(),
-            grant,
-        ))
+        Self::new(instance, policy, GuestResourceLimits::default(), grant)
     }
 
     fn new(
@@ -147,9 +140,14 @@ impl InstancePlatform {
         tenancy: ApplicationPolicy,
         limits: GuestResourceLimits,
         grant: HostGrant,
-    ) -> Self {
+    ) -> Result<Self, SettingsError> {
+        let network = crate::wasm_sandbox::ConnectionOwner::new(tenancy.tenant, instance)
+            .map_err(|_| SettingsError::Malformed)?
+            .with_application_limits(&tenancy.limits)
+            .with_allowlist(tenancy.allowlist)
+            .with_exceptions(grant.destinations());
         let outside = Arc::new(DispatchScope::new(DispatchId::NONE));
-        Self {
+        Ok(Self {
             dispatches: Mutex::new(Dispatches::new(outside.clone())),
             outside,
             retained: Arc::new(DispatchScope::new(DispatchId::BACKGROUND)),
@@ -158,11 +156,9 @@ impl InstancePlatform {
             #[cfg(feature = "test-util")]
             refusal: None,
             executable: std::sync::Weak::new(),
-            instance,
+            network,
             module: tenancy.module,
-            tenant: tenancy.tenant,
             limits: tenancy.limits,
-            allowlist: tenancy.allowlist,
             grant,
             guest_resources: limits,
             clock_ms: AtomicU64::new(0),
@@ -179,34 +175,14 @@ impl InstancePlatform {
             ),
             #[cfg(feature = "rust-guests")]
             spans: super::traces::TraceSpans::default(),
-        }
+        })
     }
     pub(super) fn runtime_config_get(&self, out: &mut [u8]) -> i64 {
         self.grant.runtime_config_get(out)
     }
 
-    pub(super) fn reach(&self) -> crate::wasm_sandbox::network::Reach<'_> {
-        crate::wasm_sandbox::network::Reach {
-            allowlist: self.allowlist.as_deref(),
-            exceptions: self.exceptions(),
-        }
-    }
-    pub(super) fn connection_owner(
-        &self,
-    ) -> std::io::Result<crate::wasm_sandbox::network::ConnectionOwner> {
-        Ok(
-            crate::wasm_sandbox::network::ConnectionOwner::new(self.tenant.clone(), self.instance)?
-                .with_application_limits(&self.limits)
-                .with_exceptions(self.owned_exceptions()),
-        )
-    }
-
-    fn exceptions(&self) -> &[std::net::SocketAddr] {
-        self.grant.allowed_destinations()
-    }
-
-    fn owned_exceptions(&self) -> Arc<[std::net::SocketAddr]> {
-        self.grant.destinations()
+    pub(super) fn connection_owner(&self) -> &crate::wasm_sandbox::ConnectionOwner {
+        &self.network
     }
 
     #[cfg(feature = "test-util")]
@@ -215,7 +191,7 @@ impl InstancePlatform {
         self.streams =
             RequestStreams::new(limits.response_handles, self.limits.instance_memory_max);
         self.resources = NativeResources::new(
-            self.instance,
+            self.instance(),
             ResourceLimits {
                 handles: ResourceCount(limits.native_handles),
             },

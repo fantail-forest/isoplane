@@ -962,8 +962,8 @@ async fn configured_tcp_client(runtime: GuestRuntime, mode: &str, ipv6: bool) {
         admitted::admitting(admitted, resolver),
         |policy| {
             policy.allowlist = match mode {
-                "dns" => Some(vec!["approved.test".to_owned()]),
-                "literal" => Some(vec![endpoint.ip().to_string()]),
+                "dns" => Some(vec!["approved.test".to_owned()].into()),
+                "literal" => Some(vec![endpoint.ip().to_string()].into()),
                 _ => None,
             };
         },
