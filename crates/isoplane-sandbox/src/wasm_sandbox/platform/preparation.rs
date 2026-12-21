@@ -4,10 +4,10 @@
 use super::NativeResources;
 use crate::wasm_sandbox::{
     api::{
-        task::OperationScope, CaptureError, OperationContext, PreparationCompletion, PreparationId,
-        PreparationNetwork, ResourceOwner,
+        task::OperationScope, CaptureError, OperationContext, PreparationCompletion,
+        PreparationConnections, PreparationId, PreparationNetwork, ResourceOwner,
     },
-    network::{ConnectionOwner, NetworkLifetime},
+    network::{ConnectionOwner, ConnectionSettings, NetworkLifetime},
     resources::{ResourceCount, ResourceLimits},
 };
 use isoplane_contracts::guest::native_io::{Error, PreparedResources, Request, Response};
@@ -27,6 +27,7 @@ impl PreparationOperations {
     pub fn open(
         id: PreparationId,
         policy: &PreparationNetwork,
+        create: &PreparationConnections,
         lifetime: NetworkLifetime,
         completion: Arc<dyn PreparationCompletion>,
         usage: Arc<dyn OperationScope>,
@@ -34,8 +35,8 @@ impl PreparationOperations {
         let owner = ConnectionOwner::new(policy.tenant.clone(), id.instance())
             .map_err(|error| CaptureError::State(error.into()))?
             .with_allowlist(policy.allowlist.clone());
-        let runtime =
-            OperationContext::for_preparation(policy, completion.clone(), usage, lifetime)?;
+        let connections = ConnectionSettings::for_preparation(policy, create, lifetime)?;
+        let runtime = OperationContext::for_preparation(connections, completion.clone(), usage);
         let resources = NativeResources::new(
             id.instance(),
             ResourceLimits {

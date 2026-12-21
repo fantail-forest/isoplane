@@ -252,7 +252,11 @@ impl Fixture {
             fail_publish: AtomicBool::new(false),
             _directory: directory,
         });
-        let access = ExecutionEngine::producer(capacity.clone(), images.clone());
+        let access = ExecutionEngine::producer(
+            capacity.clone(),
+            images.clone(),
+            Arc::new(isoplane_sandbox::wasm_sandbox::NetworkAuthority::system),
+        );
         Self {
             access,
             capacity,

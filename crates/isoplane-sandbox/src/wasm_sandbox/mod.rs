@@ -61,8 +61,8 @@ use image::{state::CapturedState, BackingFault, MemoryLayer, TemplateImage};
 // Host policies and opaque handles for engine callbacks.
 pub use api::{
     AdditionalDestinations, ConnectionOwner, Connector, DenyReason, DestinationPolicy, DnsError,
-    LocalDevelopmentDestinations, NetworkAuthority, NetworkLimits, PreparationNetwork,
-    PublicDestinations, Resolver,
+    LocalDevelopmentDestinations, NetworkAuthority, NetworkLimits, PreparationConnections,
+    PreparationNetwork, PublicDestinations, Resolver,
 };
 #[cfg(feature = "rust-guests")]
 pub use api::{

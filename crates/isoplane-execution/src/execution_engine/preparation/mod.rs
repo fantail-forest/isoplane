@@ -18,7 +18,7 @@ use isoplane_providers::artifact_manager::{
 };
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationCapture, ApplicationPlan, CaptureError, ModuleProfile, ModulePurpose,
-    NetworkAuthority, SandboxStartError, ServingTemplate,
+    NetworkAuthority, PreparationConnections, SandboxStartError, ServingTemplate,
 };
 use std::{
     sync::Arc,
@@ -48,6 +48,7 @@ pub(super) enum Lookup<Missing = PublicationCondition> {
 pub(super) struct TemplatePreparation {
     images: Arc<PreparationArtifacts>,
     capacity: Arc<dyn ExecutionCapacity>,
+    connections: Arc<PreparationConnections>,
 }
 
 // Keep the diagnostic on the elected attempt. Only the lifecycle classification
@@ -140,8 +141,13 @@ impl TemplatePreparation {
     pub(super) fn new(
         images: Arc<PreparationArtifacts>,
         capacity: Arc<dyn ExecutionCapacity>,
+        connections: Arc<PreparationConnections>,
     ) -> Self {
-        Self { images, capacity }
+        Self {
+            images,
+            capacity,
+            connections,
+        }
     }
 
     /// Serving can check an existing publication but has no write capability,
@@ -219,6 +225,7 @@ impl TemplatePreparation {
         let preinit = Instant::now();
         let initialized = Self::initialize(
             self.capacity.clone(),
+            self.connections.as_ref(),
             revision.clone(),
             inputs.bundle,
             inputs.settings.configuration().clone(),

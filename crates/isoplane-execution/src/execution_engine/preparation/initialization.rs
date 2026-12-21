@@ -19,8 +19,8 @@ use isoplane_contracts::{
 use isoplane_providers::application_secret_source::GuestSettings;
 use isoplane_sandbox::wasm_sandbox::{
     remaining_budget, ApplicationCapture, ApplicationInitialization, ApplicationPlan, CaptureError,
-    InitializationStep, InitializationTurn, Initializing, InstanceStore, PreparationId,
-    RemainingBudget, VerifiedCapture, WasmSandbox,
+    InitializationStep, InitializationTurn, Initializing, InstanceStore, PreparationConnections,
+    PreparationId, RemainingBudget, VerifiedCapture, WasmSandbox,
 };
 use std::{
     sync::Arc,
@@ -93,6 +93,7 @@ impl Initialized {
 impl TemplatePreparation {
     pub(in crate::execution_engine) async fn initialize(
         capacity: Arc<dyn ExecutionCapacity>,
+        connections: &PreparationConnections,
         revision: Revision,
         plan: ApplicationPlan,
         settings: GuestSettings,
@@ -125,7 +126,7 @@ impl TemplatePreparation {
         let (owner, mut waiter) = Arc::new(PendingOperations::new(
             plan.bundle.network.as_ref().map_or(0, |n| n.buffered_bytes),
         ))
-        .open_preparation(plan.bundle.network.as_ref(), lifetime)?;
+        .open_preparation(plan.bundle.network.as_ref(), connections, lifetime)?;
         let mut attempt = Attempt {
             sandbox: plan.base.sandbox().clone(),
             capacity,

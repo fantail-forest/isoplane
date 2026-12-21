@@ -92,7 +92,11 @@ pub(crate) fn deployment(
     };
     let capacity = local_capacity(verified);
     Ok((request, move |stage: &StagedRevision| {
-        ExecutionEngine::producer(capacity, stage.artifacts())
+        ExecutionEngine::producer(
+            capacity,
+            stage.artifacts(),
+            Arc::new(isoplane_sandbox::wasm_sandbox::NetworkAuthority::system),
+        )
     }))
 }
 

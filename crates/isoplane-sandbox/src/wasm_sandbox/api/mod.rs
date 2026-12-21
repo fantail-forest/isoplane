@@ -165,7 +165,8 @@ mod network;
 pub use super::platform::PreparationOperations;
 pub use network::{
     AdditionalDestinations, DenyReason, DestinationPolicy, LocalDevelopmentDestinations,
-    NetworkAuthority, NetworkLimits, PreparationNetwork, PublicDestinations,
+    NetworkAuthority, NetworkLimits, PreparationConnections, PreparationNetwork,
+    PublicDestinations,
 };
 mod connector;
 pub use connector::{ConnectionOwner, Connector, DnsError, Resolver};

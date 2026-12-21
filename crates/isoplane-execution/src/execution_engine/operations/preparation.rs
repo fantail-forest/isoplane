@@ -5,8 +5,8 @@ use crate::execution_engine::accounting::reactor::{
     Attribution, PollAccount, PollBlocked, TaskUsage,
 };
 use isoplane_sandbox::wasm_sandbox::{
-    CaptureError, NetworkLifetime, OperationOwner, PreparationId, PreparationNetwork,
-    PreparationOperations,
+    CaptureError, NetworkLifetime, OperationOwner, PreparationConnections, PreparationId,
+    PreparationNetwork, PreparationOperations,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -27,6 +27,7 @@ impl PreparationReceiver {
     fn attach(
         id: PreparationId,
         policy: &PreparationNetwork,
+        connections: &PreparationConnections,
         lifetime: NetworkLifetime,
         operations: Arc<PendingOperations>,
     ) -> Result<Self, CaptureError> {
@@ -58,6 +59,7 @@ impl PreparationReceiver {
                 PreparationOperations::open(
                     id,
                     policy,
+                    connections,
                     lifetime,
                     completion,
                     Arc::new(usage.clone()),
@@ -217,12 +219,14 @@ impl PendingOperations {
     pub(in crate::execution_engine) fn open_preparation(
         self: &Arc<Self>,
         network: Option<&PreparationNetwork>,
+        connections: &PreparationConnections,
         lifetime: NetworkLifetime,
     ) -> Result<(PreparationId, PreparationWaiter), CaptureError> {
         let id = PreparationId::issue()?;
         let receiver = network
             .map(|policy| {
-                PreparationReceiver::attach(id, policy, lifetime, self.clone()).map(Arc::new)
+                PreparationReceiver::attach(id, policy, connections, lifetime, self.clone())
+                    .map(Arc::new)
             })
             .transpose()?;
         Ok((
@@ -333,6 +337,7 @@ mod tests {
         PreparationReceiver::attach(
             PreparationId::issue().unwrap(),
             &policy,
+            &NetworkAuthority::system,
             NetworkLifetime::default(),
             Arc::new(PendingOperations::new(policy.buffered_bytes)),
         )
@@ -345,10 +350,18 @@ mod tests {
         let network = network_policy();
         let table = Arc::new(PendingOperations::new(1024));
         let (a, mut first) = table
-            .open_preparation(Some(&network), Default::default())
+            .open_preparation(
+                Some(&network),
+                &NetworkAuthority::system,
+                Default::default(),
+            )
             .unwrap();
         let (b, mut other) = table
-            .open_preparation(Some(&network), Default::default())
+            .open_preparation(
+                Some(&network),
+                &NetworkAuthority::system,
+                Default::default(),
+            )
             .unwrap();
         assert_ne!(a, b);
         let ops = first.receiver.clone().unwrap();

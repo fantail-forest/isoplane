@@ -1,7 +1,7 @@
 //! Network policy supplied by the application host. It is part of the
 //! preparation identity and independent of a particular reactor attempt.
 use crate::wasm_sandbox::network::{
-    ConnectionCeilings, ConnectionLimits, ConnectionSettings, SharedConnections,
+    ConnectionCeilings, ConnectionLimits, ConnectionSettings, DnsError,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -127,9 +127,16 @@ pub enum NetworkAuthority {
     LocalDevelopment,
 }
 
+/// A producer chooses the connection services for the frozen destination
+/// authority. The application limits belong to the attempt, not the host.
+pub type PreparationConnections = dyn Fn(&NetworkAuthority, ConnectionLimits) -> Result<ConnectionSettings, DnsError>
+    + Send
+    + Sync;
+
 impl NetworkAuthority {
-    fn policy(&self) -> Arc<dyn DestinationPolicy> {
-        match self {
+    /// Use the system resolver and TCP connector with this destination policy.
+    pub fn system(&self, limits: ConnectionLimits) -> Result<ConnectionSettings, DnsError> {
+        let destinations: Arc<dyn DestinationPolicy> = match self {
             Self::Public {
                 baseline,
                 exceptions,
@@ -138,15 +145,18 @@ impl NetworkAuthority {
                 baseline: Arc::new(baseline.clone()),
             }),
             Self::LocalDevelopment => Arc::new(LocalDevelopmentDestinations),
-        }
+        };
+        Ok(ConnectionSettings::system(limits)?.with_destinations(destinations))
     }
 }
 
 impl PreparationNetwork {
     /// Intersect host and application limits before opening an operation
     /// scope. Never borrow the credentials of a serving dispatch.
-    pub(super) fn connections(&self) -> Result<Arc<SharedConnections>, super::CaptureError> {
-        let limits = ConnectionLimits::new(ConnectionCeilings {
+    pub(in crate::wasm_sandbox) fn connection_limits(
+        &self,
+    ) -> Result<ConnectionLimits, super::CaptureError> {
+        ConnectionLimits::new(ConnectionCeilings {
             in_progress: self
                 .limits
                 .instance_pending_connections
@@ -156,10 +166,6 @@ impl PreparationNetwork {
                 .instance_open_connections
                 .min(self.open_connections),
         })
-        .map_err(|error| super::CaptureError::State(error.into()))?;
-        let network = ConnectionSettings::system(limits)
-            .map_err(super::CaptureError::Resolver)?
-            .with_destinations(self.destinations.policy());
-        Ok(network.share())
+        .map_err(|error| super::CaptureError::State(error.into()))
     }
 }

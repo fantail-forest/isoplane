@@ -175,12 +175,13 @@ impl PreparationAccess {
     pub(in crate::execution_engine) fn new(
         capacity: Arc<dyn ExecutionCapacity>,
         images: Arc<PreparationArtifacts>,
+        connections: Arc<isoplane_sandbox::wasm_sandbox::PreparationConnections>,
     ) -> Self {
         Self {
             lifecycle: Arc::new(DeploymentLifecycle {
                 shutdown: Default::default(),
                 scope: Preparations {
-                    templates: TemplatePreparation::new(images, capacity),
+                    templates: TemplatePreparation::new(images, capacity, connections),
                     active: Default::default(),
                     tasks: TaskTracker::new(),
                 },

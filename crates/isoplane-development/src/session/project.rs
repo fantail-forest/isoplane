@@ -341,7 +341,11 @@ impl Package {
             artifacts::project(self.owner, self.policy, self.settings, plan)
         })
         .await??;
-        let producer = ExecutionEngine::producer(capacity, images.artifacts());
+        let producer = ExecutionEngine::producer(
+            capacity,
+            images.artifacts(),
+            Arc::new(NetworkAuthority::system),
+        );
         let result = tokio::select! {
             biased;
             ()=stop.cancelled()=>None,

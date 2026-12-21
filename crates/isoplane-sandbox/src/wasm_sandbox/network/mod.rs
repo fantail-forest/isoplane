@@ -59,6 +59,24 @@ pub struct ConnectionSettings {
 }
 
 impl ConnectionSettings {
+    /// Bind new quotas for each disposable store. The selected services must
+    /// carry the limits that were part of this preparation's identity.
+    pub(super) fn for_preparation(
+        policy: &super::PreparationNetwork,
+        create: &super::PreparationConnections,
+        lifetime: NetworkLifetime,
+    ) -> Result<OutboundConnections, super::CaptureError> {
+        let limits = policy.connection_limits()?;
+        let settings =
+            create(&policy.destinations, limits).map_err(super::CaptureError::Resolver)?;
+        if settings.limits != limits {
+            return Err(super::CaptureError::InvalidRequest(
+                "preparation connection limits changed",
+            ));
+        }
+        Ok(settings.share().scope(lifetime, None))
+    }
+
     pub fn new(resolver: Box<dyn Resolver>, limits: ConnectionLimits) -> Self {
         Self {
             resolver,

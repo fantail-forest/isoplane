@@ -108,7 +108,11 @@ impl Site {
 }
 
 async fn prepare(stage: &StagedRevision) -> PreparationReport {
-    let lifecycle = ExecutionEngine::producer(Arc::new(Capacity), stage.artifacts());
+    let lifecycle = ExecutionEngine::producer(
+        Arc::new(Capacity),
+        stage.artifacts(),
+        Arc::new(isoplane_sandbox::wasm_sandbox::NetworkAuthority::system),
+    );
     let report = lifecycle.prepare(stage.revision(), stage.runtime()).await;
     lifecycle.close().await;
     report.unwrap()
@@ -353,7 +357,11 @@ async fn a_corrupt_stored_base_refuses_readback_and_never_binds_the_reference() 
         })
         .unwrap();
     std::fs::write(path, [0; 32]).unwrap();
-    let lifecycle = ExecutionEngine::producer(Arc::new(Capacity), stage.artifacts());
+    let lifecycle = ExecutionEngine::producer(
+        Arc::new(Capacity),
+        stage.artifacts(),
+        Arc::new(isoplane_sandbox::wasm_sandbox::NetworkAuthority::system),
+    );
     let failure = lifecycle
         .prepare(stage.revision(), stage.runtime())
         .await

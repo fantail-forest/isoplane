@@ -42,6 +42,7 @@ impl crate::testing::StandaloneFixture {
         let lifecycle = ExecutionEngine::producer(
             capacity.unwrap_or_else(|| self.capacity()),
             staged.artifacts(),
+            Arc::new(isoplane_sandbox::wasm_sandbox::NetworkAuthority::system),
         );
         let report =
             DeploymentProducer::prepare(lifecycle, &staged, &CancellationToken::new()).await?;

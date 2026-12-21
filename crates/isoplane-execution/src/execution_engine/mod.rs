@@ -73,6 +73,7 @@ pub mod testing {
         );
         super::preparation::TemplatePreparation::initialize(
             authority,
+            &isoplane_sandbox::wasm_sandbox::NetworkAuthority::system,
             super::Revision::new("fixture", "private"),
             plan,
             settings,
@@ -279,8 +280,9 @@ impl ExecutionEngine {
     pub fn producer(
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         images: Arc<PreparationArtifacts>,
+        connections: Arc<isoplane_sandbox::wasm_sandbox::PreparationConnections>,
     ) -> PreparationAccess {
-        PreparationAccess::new(capacity, images)
+        PreparationAccess::new(capacity, images, connections)
     }
 
     /// Start the host's scheduling pool against its shared resource authority.

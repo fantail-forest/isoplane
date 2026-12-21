@@ -115,19 +115,18 @@ impl OperationExecutor {
 
 impl OperationContext {
     pub(in crate::wasm_sandbox) fn for_preparation(
-        policy: &super::PreparationNetwork,
+        connections: OutboundConnections,
         operations: Arc<dyn OperationCompletion>,
         usage: Arc<dyn OperationScope>,
-        lifetime: NetworkLifetime,
-    ) -> Result<Self, super::CaptureError> {
-        Ok(Self::new(
-            policy.connections()?.scope(lifetime, None),
+    ) -> Self {
+        Self::new(
+            connections,
             operations,
             tokio::runtime::Handle::current(),
             usage,
             #[cfg(feature = "rust-guests")]
             None,
-        ))
+        )
     }
 
     fn new(
