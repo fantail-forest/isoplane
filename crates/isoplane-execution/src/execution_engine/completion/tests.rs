@@ -1187,7 +1187,7 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
         child = Some(Box::pin(isoplane_sandbox::wasm_sandbox::task::inherit(
             std::future::pending(),
         )));
-        owner.donate_to(&pool);
+        owner.transfer_retained(pool.settlement());
         owner.select(TerminalReason::Success, 200);
         owner.finish();
         assert!(

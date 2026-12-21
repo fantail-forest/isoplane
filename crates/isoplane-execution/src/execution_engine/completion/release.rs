@@ -83,7 +83,7 @@ impl InvocationCompletion {
             if !owner.is_request() {
                 return false;
             }
-            owner.donate_to(slot.background());
+            owner.transfer_retained(slot.background());
             self.operations
                 .finish(owner.operations(slot.id()), keep)
                 .abandoned

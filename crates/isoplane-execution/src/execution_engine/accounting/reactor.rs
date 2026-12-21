@@ -26,14 +26,22 @@ pub(in crate::execution_engine) trait PollAccount: Send + Sync {
 #[cfg_attr(any(test, feature = "test-util"), derive(Default))]
 pub(in crate::execution_engine) struct Attribution(Arc<Mutex<Option<Weak<dyn PollAccount>>>>);
 
+/// Reassign future polls without giving the receiver the request account.
+/// An interval already in progress keeps its original observer.
+pub(in crate::execution_engine) struct PollTransfer<'a>(pub(super) Option<&'a Attribution>);
+
+impl PollTransfer<'_> {
+    pub(in crate::execution_engine) fn to<T: PollAccount + 'static>(self, owner: &Arc<T>) {
+        if let Some(attribution) = self.0 {
+            *attribution.0.lock() = Some(Arc::<T>::downgrade(owner));
+        }
+    }
+}
+
 impl Attribution {
     pub(in crate::execution_engine) fn new<T: PollAccount + 'static>(owner: &Arc<T>) -> Self {
         let account: Weak<dyn PollAccount> = Arc::<T>::downgrade(owner);
         Self(Arc::new(Mutex::new(Some(account))))
-    }
-
-    pub(super) fn transfer<T: PollAccount + 'static>(&self, owner: &Arc<T>) {
-        *self.0.lock() = Some(Arc::<T>::downgrade(owner));
     }
 
     fn begin_poll<'a>(&self, meters: &'a ApplicationUsage) -> Result<PollUsage<'a>, PollBlocked> {

@@ -22,6 +22,7 @@ use parking_lot::Mutex;
 
 use super::{
     accounting::statistics::ExecutionMetrics,
+    background::{BackgroundSettlement, DonationTarget},
     lifecycle::{Registration, WorkLease},
     operations::PendingOperations,
     route_breaker::{RouteOutcome, RouteTicket},
@@ -152,7 +153,7 @@ struct State {
     receipt: Option<Receipt>,
     record: ExecutionRecord,
     outcome: Option<(TerminalReason, u16)>,
-    donation: Option<std::sync::Weak<crate::execution_engine::background::BackgroundWork>>,
+    donation: Option<DonationTarget>,
     route: Option<RouteTicket>,
 }
 
@@ -441,9 +442,9 @@ impl InvocationOwner {
         self.accounting.attribution(self)
     }
 
-    fn donate_to(&self, background: &Arc<crate::execution_engine::background::BackgroundWork>) {
-        self.accounting.transfer_polls(background);
-        self.state.lock().donation = Some(Arc::downgrade(background));
+    fn transfer_retained(&self, background: BackgroundSettlement<'_>) {
+        let target = background.inherit(self.accounting.retained_polls());
+        self.state.lock().donation = Some(target);
     }
 
     /// The last attributed reactor poll resumes here if one was already in
@@ -477,11 +478,8 @@ impl InvocationOwner {
             ReplyState::Waiting | ReplyState::Sent => None,
         };
         let mut measured = self.accounting.finish(record);
-        if let (Some(pool), Some(credit)) = (
-            recipient.and_then(|weak| weak.upgrade()),
-            measured.take_donation(),
-        ) {
-            pool.donate(credit);
+        if let (Some(target), Some(credit)) = (recipient, measured.take_donation()) {
+            target.donate(credit);
         }
         if let Some(receipt) = receipt {
             drop(receipt.permit);

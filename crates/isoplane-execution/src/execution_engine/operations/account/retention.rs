@@ -219,7 +219,7 @@ mod tests {
             instance,
             dispatch: DispatchId::from_number(3),
         };
-        let keep = background.retain(table.survivors(source)).ok();
+        let keep = background.settlement().retain(table.survivors(source)).ok();
         assert!(keep.is_some());
         let late = table.alloc(instance, 3, "http_fetch", 8).unwrap();
         let outcome = table.finish(source, keep);
@@ -263,8 +263,12 @@ mod tests {
             instance,
             dispatch: DispatchId::from_number(8),
         };
-        let rejected = peer.retain(table.survivors(source)).err().unwrap();
-        assert!(retired.retain(rejected).is_err());
+        let rejected = peer
+            .settlement()
+            .retain(table.survivors(source))
+            .err()
+            .unwrap();
+        assert!(retired.settlement().retain(rejected).is_err());
         assert!(table.finish(source, None).abandoned);
         assert_eq!(
             table.complete(id, ResultRecord::Ok(vec![])),

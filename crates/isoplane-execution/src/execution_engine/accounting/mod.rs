@@ -290,10 +290,8 @@ impl ExecutionAccounting {
             .clone()
     }
 
-    pub(super) fn transfer_polls<T: reactor::PollAccount + 'static>(&self, retained: &Arc<T>) {
-        if let Some(binding) = self.attribution.get() {
-            binding.transfer(retained);
-        }
+    pub(super) fn retained_polls(&self) -> reactor::PollTransfer<'_> {
+        reactor::PollTransfer(self.attribution.get())
     }
 
     pub(super) fn dispatch_id(&self) -> DispatchId {

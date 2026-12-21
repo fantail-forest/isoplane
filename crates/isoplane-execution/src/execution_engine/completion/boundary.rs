@@ -1,5 +1,5 @@
 use crate::execution_engine::accounting::statistics::Count;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use isoplane_sandbox::wasm_sandbox::{Completion, EntryError, SliceReport};
 
@@ -39,11 +39,10 @@ impl InvocationCompletion {
         owner.add_slice(&report);
         slot.observe_memory();
         if !owner.is_request() {
-            slot.background()
-                .charge(Duration::from_nanos(report.occupancy_ns));
+            let background = slot.background();
+            background.charge_slice(report.occupancy_ns);
             let disposition = self.settle_background(owner, slot, report);
-            slot.background()
-                .report(owner.entry.tenant(), owner.entry.revision());
+            background.report(owner.entry.tenant(), owner.entry.revision());
             return disposition;
         }
         self.settle_request(owner, slot, report)

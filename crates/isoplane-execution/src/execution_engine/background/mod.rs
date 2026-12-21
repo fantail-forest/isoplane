@@ -5,7 +5,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use tokio::time::Instant;
 
-use crate::execution_engine::accounting::reactor::{PollAccount, PollBlocked};
+use crate::execution_engine::accounting::reactor::{PollAccount, PollBlocked, PollTransfer};
 use crate::execution_engine::instances::{IdleDeadline, IdleWindow};
 use crate::execution_engine::lifecycle::{WorkLease, WorkSource};
 use crate::execution_engine::operations::{
@@ -192,7 +192,7 @@ impl BackgroundWork {
                 .as_ref()
                 .is_some_and(RetainedSignals::has_retained)
         {
-            self.report(tenant, revision);
+            self.settlement().report(tenant, revision);
         }
         self.turns().schedule(tasks);
     }
@@ -347,27 +347,10 @@ impl BackgroundWork {
             .charge(self.lifetime.idle.now(), occupied);
     }
 
-    /// Authorize only a batch addressed to this live instance.
-    pub(in crate::execution_engine) fn retain(
-        &self,
-        work: RetainedWork,
-    ) -> Result<RetainedOperations, RetainedWork> {
-        if self.credit.lock().retired {
-            return Err(work);
-        }
-        work.accept(self.instance)
-    }
-
     pub(in crate::execution_engine) fn retire(&self) {
         self.credit.lock().retired = true;
         self.requested.store(false, Ordering::Release);
         self.changed.notify_waiters();
-    }
-
-    pub(in crate::execution_engine) fn donate(&self, credit: super::accounting::AllowanceDonation) {
-        if let Some(unused) = credit.redeem(self.instance) {
-            self.credit_unused(unused);
-        }
     }
 
     fn credit_unused(&self, unused: Duration) {
@@ -393,18 +376,57 @@ impl BackgroundWork {
         self.credit.lock().consumed_ns
     }
 
-    pub(in crate::execution_engine) fn report(
-        &self,
-        tenant: &str,
-        revision: &isoplane_contracts::identity::Revision,
-    ) {
-        let retained_connections = self
+    pub(super) fn settlement(self: &Arc<Self>) -> BackgroundSettlement<'_> {
+        BackgroundSettlement(self)
+    }
+}
+
+/// A finishing request transfers subsequent polls and names their
+/// destination for its final measurement. Neither keeps the resident alive.
+pub(super) struct DonationTarget(std::sync::Weak<BackgroundWork>);
+
+impl DonationTarget {
+    pub(super) fn donate(self, credit: super::accounting::AllowanceDonation) {
+        let Some(work) = self.0.upgrade() else {
+            return;
+        };
+        if let Some(unused) = credit.redeem(work.instance) {
+            work.credit_unused(unused);
+        }
+    }
+}
+
+/// Settlement can transfer retained results and settle a measured slice.
+/// It cannot request a turn, arm a timer or retire the resident.
+pub(super) struct BackgroundSettlement<'a>(&'a Arc<BackgroundWork>);
+
+impl BackgroundSettlement<'_> {
+    pub(super) fn inherit(self, polls: PollTransfer<'_>) -> DonationTarget {
+        polls.to(self.0);
+        DonationTarget(Arc::downgrade(self.0))
+    }
+
+    pub(super) fn charge_slice(&self, occupancy_ns: u64) {
+        self.0.charge(Duration::from_nanos(occupancy_ns));
+    }
+
+    /// Authorize only a batch addressed to this live instance.
+    pub(super) fn retain(self, work: RetainedWork) -> Result<RetainedOperations, RetainedWork> {
+        if self.0.credit.lock().retired {
+            return Err(work);
+        }
+        work.accept(self.0.instance)
+    }
+
+    pub(super) fn report(&self, tenant: &str, revision: &isoplane_contracts::identity::Revision) {
+        let work = self.0;
+        let retained_connections = work
             .signals
             .as_ref()
             .map_or(0, RetainedSignals::connections);
-        let credit = self.credit.lock();
+        let credit = work.credit.lock();
         tracing::info!(event = "background_accounting", tenant, app = %revision.app,
-            version = %revision.version, instance = self.instance.sequence(), retained_connections,
+            version = %revision.version, instance = work.instance.sequence(), retained_connections,
             occupancy_ns = credit.consumed_ns, refilled_ns = credit.refilled_ns,
             unmeasured_intervals = credit.unmeasured_intervals,
             donated_ns = credit.donated_ns, balance_ns = credit.balance_ns,

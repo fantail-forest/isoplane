@@ -11,7 +11,7 @@ use super::{
     InstanceLease, InstanceManager, WithdrawnStart,
 };
 use crate::execution_engine::{
-    background::BackgroundWork,
+    background::BackgroundSettlement,
     state::{ExecutionLease, SettlementLease},
 };
 
@@ -41,8 +41,8 @@ impl SettlementLease<'_> {
         self.0.slot.scopes().settlement()
     }
 
-    pub(in crate::execution_engine) fn background(&self) -> &Arc<BackgroundWork> {
-        self.0.slot.background()
+    pub(in crate::execution_engine) fn background(&self) -> BackgroundSettlement<'_> {
+        self.0.slot.background().settlement()
     }
 
     pub(in crate::execution_engine) fn occupied(&self) -> bool {
