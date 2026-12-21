@@ -9,8 +9,8 @@ use std::{
 use isoplane_contracts::{
     capacity::{CapacityError, CapacityRequest, WorkClass},
     guest::invocation::GuestDispatch,
-    identity::{DispatchId, InstanceId, RegistrationId, Revision},
-    lifecycle::{DrainReport, LifecycleError, ReuseHold, SelectionDecision},
+    identity::{DispatchId, InstanceId, Revision},
+    lifecycle::{DrainReport, LifecycleError},
 };
 use isoplane_providers::artifact_manager::ExecutableRead;
 use isoplane_sandbox::wasm_sandbox::{Prefetched, RemainingBudget, ServingTemplate, SlicePermit};
@@ -46,7 +46,6 @@ pub(in crate::execution_engine) struct GenerationPool {
     pool: IdleInstances,
     mapping: reclamation::MappingSlot<Prefetched>,
     shared: Mutex<Vec<Weak<ResidentInstance>>>,
-    reuse: Mutex<Option<RegistrationId>>,
 }
 
 impl GenerationPool {
@@ -60,7 +59,6 @@ impl GenerationPool {
             mapping,
             pool,
             shared: Mutex::default(),
-            reuse: Mutex::new(None),
         }
     }
 
@@ -113,8 +111,9 @@ impl GenerationPool {
         self.executable.policy.effective_limits()
     }
 
-    pub(in crate::execution_engine) fn close_holds(&self) {
-        *self.reuse.lock() = None;
+    /// Rollback permits future returns. Disposed instances stay retired.
+    pub(in crate::execution_engine) fn resume_reuse(&self) {
+        self.pool.resume();
     }
 
     #[cfg(test)]
@@ -209,39 +208,6 @@ impl InstanceManager {
             image,
             self.pressure.mapping_slot(),
         ))
-    }
-
-    /// Only the current successor can reopen reuse or retire the generation.
-    pub(in crate::execution_engine) fn hold_reuse(
-        &self,
-        entry: Arc<Registration>,
-        successor: RegistrationId,
-        retire: impl FnOnce(&Arc<Registration>) + Send + Sync + 'static,
-    ) -> Result<ReuseHold, LifecycleError> {
-        if self.tasks.stopped() {
-            return Err(LifecycleError::Stopped);
-        }
-        let mut hold = entry.generation().reuse.lock();
-        if entry.is_closed() || entry.id() == successor || *hold == Some(successor) {
-            return Err(LifecycleError::Stale);
-        }
-        *hold = Some(successor);
-        self.retire(&entry);
-        drop(hold);
-        Ok(ReuseHold::new(move |decision| {
-            let mut current = entry.generation().reuse.lock();
-            if *current != Some(successor) || entry.is_closed() {
-                return;
-            }
-            if decision == SelectionDecision::Rejected {
-                *current = None;
-                entry.generation().pool.resume();
-            } else {
-                entry.close_issuance();
-                drop(current);
-                retire(&entry);
-            }
-        }))
     }
 
     /// A pre-fence pin may become a request. Wait on issued rights before

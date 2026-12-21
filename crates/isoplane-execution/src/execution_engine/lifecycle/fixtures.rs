@@ -174,6 +174,7 @@ impl Registration {
                 Arc::new(ExecutionMetrics::new()),
             ),
             closed: AtomicBool::new(false),
+            successor: Default::default(),
             pins: tokio::sync::watch::Sender::new(()),
             authority,
             generation: instances::GenerationPool::fixture(lease),

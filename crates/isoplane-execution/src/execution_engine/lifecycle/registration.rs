@@ -4,7 +4,7 @@ use isoplane_contracts::{
     identity::{CodeTier, RegistrationId, RegistrationTarget},
     lifecycle::{
         DrainReport, LifecycleError, RegistrationEndpoint, RegistrationRole, ReuseHold,
-        RevisionRegistration,
+        RevisionRegistration, SelectionDecision,
     },
 };
 
@@ -57,7 +57,7 @@ impl Registration {
         self.authority.publish(tier, move || {
             let entry = registration.upgrade()?;
             let pin = entry.pins.subscribe();
-            if entry.closed.load(Ordering::Acquire) {
+            if entry.is_closed() {
                 return None;
             }
             Some(Arc::new((entry, pin)))
@@ -81,9 +81,9 @@ impl Registration {
     }
 
     pub(super) fn close(&self) {
-        self.closed.store(true, Ordering::Release);
+        self.close_issuance();
         self.first.withdraw();
-        self.generation.close_holds();
+        self.successor.lock().take();
     }
 
     pub(in crate::execution_engine) async fn fence(&self) {
@@ -92,7 +92,7 @@ impl Registration {
         self.work.closed().await;
     }
 
-    pub(in crate::execution_engine) fn close_issuance(&self) {
+    fn close_issuance(&self) {
         self.closed.store(true, Ordering::Release);
     }
 
@@ -117,15 +117,44 @@ impl RegistrationEndpoint for Endpoint {
 
     fn hold_reuse(&self, successor: RegistrationId) -> Result<ReuseHold, LifecycleError> {
         let lifecycle = self.lifecycle.upgrade().ok_or(LifecycleError::Stopped)?;
-        let retire = self.lifecycle.clone();
-        lifecycle
-            .scope
-            .instances
-            .hold_reuse(self.entry.clone(), successor, move |entry| {
-                if let Some(lifecycle) = retire.upgrade() {
-                    lifecycle.retire_generation(entry);
-                }
-            })
+        lifecycle.ensure_running()?;
+        let mut current = self.entry.successor.lock();
+        if self.entry.is_closed()
+            || successor == self.entry.id()
+            || current.as_deref() == Some(&successor)
+        {
+            return Err(LifecycleError::Stale);
+        }
+        // Restaging a successor must not revive an earlier release right.
+        // Replace the hold without ever reopening the predecessor's pool.
+        let attempt = Arc::new(successor);
+        *current = Some(attempt.clone());
+        lifecycle.scope.instances.retire(&self.entry);
+        drop(current);
+        let entry = self.entry.clone();
+        let lifecycle = self.lifecycle.clone();
+        Ok(ReuseHold::new(move |decision| {
+            let mut current = entry.successor.lock();
+            if entry.is_closed()
+                || !current
+                    .as_ref()
+                    .is_some_and(|held| Arc::ptr_eq(held, &attempt))
+            {
+                return;
+            }
+            current.take();
+            if decision == SelectionDecision::Rejected {
+                entry.generation.resume_reuse();
+                return;
+            }
+            // Fence new pins before releasing this hold. Never acquire
+            // the publication lock while owning the successor lock.
+            entry.close_issuance();
+            drop(current);
+            if let Some(lifecycle) = lifecycle.upgrade() {
+                lifecycle.retire_generation(&entry);
+            }
+        }))
     }
 }
 

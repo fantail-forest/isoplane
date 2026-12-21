@@ -304,12 +304,17 @@ fn only_the_current_reuse_hold_can_resume_the_predecessor() {
             .id()
     };
     assert_eq!(release(), 1);
-    let first = registration.hold_reuse(successor()).unwrap();
+    let candidate = successor();
+    let first = registration.hold_reuse(candidate).unwrap();
     assert_eq!(entry.generation().idle(), 0);
     let second = registration.hold_reuse(successor()).unwrap();
-    drop(first);
+    // Restaging the first candidate does not reinstate its original hold.
+    let retry = registration.hold_reuse(candidate).unwrap();
+    drop(second);
     assert_eq!(release(), 0, "stale hold released a later hold");
-    second.resolve(SelectionDecision::Rejected);
+    drop(first);
+    assert_eq!(release(), 0, "earlier staging released the retry");
+    retry.resolve(SelectionDecision::Rejected);
     assert_eq!(release(), 1, "rollback left the predecessor retired");
     let third = registration.hold_reuse(successor()).unwrap();
     registration.retire();

@@ -46,7 +46,9 @@ pub(super) struct Registration {
     work: tokio::sync::watch::Sender<()>,
     accounting: Arc<accounting::GenerationAccounting>,
     authority: isoplane_contracts::identity::RegistrationAuthority,
+    // Pin checks must not wait behind disposal of the idle pool.
     closed: AtomicBool,
+    successor: Mutex<Option<Arc<RegistrationId>>>,
     /// The fence closes issuance before waiting for the last right to leave.
     pins: tokio::sync::watch::Sender<()>,
 }
@@ -245,7 +247,8 @@ impl DeploymentLifecycle {
                 self.scope.reports.clone(),
                 self.scope.metrics.clone(),
             ),
-            closed: std::sync::atomic::AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            successor: Mutex::default(),
             pins: tokio::sync::watch::Sender::new(()),
             authority,
             generation,
