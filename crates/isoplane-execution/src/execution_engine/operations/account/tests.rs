@@ -1,7 +1,7 @@
 use super::*;
 use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 use isoplane_contracts::guest::result::FutureError;
-use isoplane_sandbox::wasm_sandbox::OperationError;
+use isoplane_sandbox::wasm_sandbox::{OperationError, OperationValue};
 
 #[tokio::test]
 async fn reads_wait_for_space_and_release_it_on_delivery_or_cancellation() {
@@ -21,7 +21,10 @@ async fn reads_wait_for_space_and_release_it_on_delivery_or_cancellation() {
     let waiting = table.reserve_read(second.into(), 8);
     tokio::pin!(waiting);
     assert!(futures::poll!(&mut waiting).is_pending());
-    table.complete_read(ResultRecord::Ok(vec![1; 8]), space, None);
+    space.complete(Ok(OperationValue {
+        bytes: vec![1; 8],
+        delivery: None,
+    }));
     assert!(
         futures::poll!(&mut waiting).is_pending(),
         "undelivered bytes still occupy space"
@@ -36,7 +39,10 @@ async fn reads_wait_for_space_and_release_it_on_delivery_or_cancellation() {
         .reserve_read(second.into(), 8)
         .await
         .expect("abandoning a read releases its space");
-    table.complete_read(ResultRecord::Ok(vec![2; 8]), space, None);
+    space.complete(Ok(OperationValue {
+        bytes: vec![2; 8],
+        delivery: None,
+    }));
     let third = table
         .alloc(owner, 3, "req_body_read", 2)
         .expect("third read");

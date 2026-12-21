@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use isoplane_contracts::{
     guest::result::{FutureError, ResultRecord},
-    identity::{DispatchId, InstanceId},
+    identity::InstanceId,
 };
 use isoplane_sandbox::wasm_sandbox::{
     CompletionStatus, ControlSignal, OperationGeneration, OperationId, OperationKind,
@@ -30,7 +30,8 @@ pub(in crate::execution_engine) use retention::{RetainedOperations, RetainedWork
 use super::{OperationIds, OperationLimit, PendingCapScope, PendingOperations};
 #[cfg(any(test, feature = "test-util"))]
 use super::{WakeTarget, INVALID_FUTURE};
-use payload::{ByteBudget, ByteCharge, Payload, ReadSpace};
+pub use payload::Ready;
+use payload::{ByteBudget, ByteCharge, Payload};
 
 /// Producer identity is immutable even when a foreground operation is
 /// transferred to the retained queue.
@@ -93,16 +94,6 @@ impl OperationNotice {
     pub(in crate::execution_engine) fn instance(&self) -> InstanceId {
         self.instance
     }
-}
-
-/// A delivery keeps its byte charge through the consuming slice.
-#[derive(Debug)]
-pub struct Ready {
-    _charge: ByteCharge,
-    pub operation: OperationId,
-    pub dispatch: DispatchId,
-    pub result: ResultRecord,
-    pub waited: Option<std::time::Duration>,
 }
 
 struct AttachedTask(tokio::task::AbortHandle);
@@ -356,7 +347,7 @@ impl OperationAccount {
         }
         state.ready.push_back(key.id());
         drop(state);
-        self.budget.changed.notify_waiters();
+        self.budget.wake_readers();
         wait.end_wait("ready");
         drop(cancelled);
         CompletionStatus::Accepted
@@ -376,7 +367,7 @@ impl OperationAccount {
         let Some(entry) = removed else {
             return false;
         };
-        self.budget.changed.notify_waiters();
+        self.budget.wake_readers();
         entry.cancel();
         true
     }
@@ -390,7 +381,7 @@ impl OperationAccount {
             state.retained = 0;
             std::mem::take(&mut state.entries)
         };
-        self.budget.changed.notify_waiters();
+        self.budget.wake_readers();
         for operation in entries.into_values() {
             operation.cancel();
         }

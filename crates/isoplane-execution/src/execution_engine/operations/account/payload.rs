@@ -6,17 +6,23 @@ use std::sync::{
     Arc,
 };
 
-use isoplane_contracts::guest::result::{FutureError, ResultRecord};
-use isoplane_sandbox::wasm_sandbox::{OperationError, ResultDelivery};
+use isoplane_contracts::{
+    guest::result::{FutureError, ResultRecord},
+    identity::DispatchId,
+};
+use isoplane_sandbox::wasm_sandbox::{
+    CompletionStatus, OperationError, OperationId, OperationOwner, OperationResult,
+    ReadReservation, ResultDelivery,
+};
 use tokio::sync::Notify;
 
-use super::{OperationAccount, OperationKey};
+use super::{Destination, OperationAccount, OperationKey};
 
 #[derive(Debug)]
 pub(super) struct ByteBudget {
     limit: usize,
     used: AtomicUsize,
-    pub(super) changed: Notify,
+    changed: Notify,
 }
 
 impl ByteBudget {
@@ -26,6 +32,12 @@ impl ByteBudget {
             used: AtomicUsize::new(0),
             changed: Notify::new(),
         })
+    }
+
+    /// A waiter must recheck its ticket when an operation is settled
+    /// or revoked, even if nobody released any bytes.
+    pub(super) fn wake_readers(&self) {
+        self.changed.notify_waiters();
     }
 
     fn empty(self: &Arc<Self>) -> ByteCharge {
@@ -66,7 +78,7 @@ impl ByteCharge {
             }
         } else if bytes < self.bytes {
             budget.used.fetch_sub(self.bytes - bytes, Ordering::Relaxed);
-            budget.changed.notify_waiters();
+            budget.wake_readers();
         }
         self.bytes = bytes;
         true
@@ -81,15 +93,21 @@ impl Drop for ByteCharge {
 
 /// A grant binds its space to one operation. Only delivery of that
 /// operation can convert the grant to an undelivered result.
-pub(super) struct ReadSpace {
-    pub(super) account: Arc<OperationAccount>,
-    pub(super) key: OperationKey,
-    pub(super) charge: ByteCharge,
+struct ReadSpace {
+    account: Arc<OperationAccount>,
+    key: OperationKey,
+    charge: ByteCharge,
+    destination: Destination,
 }
 
-impl ReadSpace {
-    pub(super) fn bytes(&self) -> usize {
+impl ReadReservation for ReadSpace {
+    fn bytes(&self) -> usize {
         self.charge.bytes
+    }
+
+    fn complete(self: Box<Self>, value: OperationResult) -> CompletionStatus {
+        self.account
+            .complete_value(&self.destination, self.key, value, Some(self.charge))
     }
 }
 
@@ -98,7 +116,8 @@ impl OperationAccount {
         self: &Arc<Self>,
         key: OperationKey,
         available: usize,
-    ) -> Result<ReadSpace, OperationError> {
+        destination: &Destination,
+    ) -> Result<Box<dyn ReadReservation>, OperationError> {
         let bytes = available.min(self.budget.limit);
         let mut charge = self.budget.empty();
         loop {
@@ -114,11 +133,12 @@ impl OperationAccount {
                     return Err(OperationError::BufferLimit);
                 }
                 if charge.resize(bytes) {
-                    return Ok(ReadSpace {
+                    return Ok(Box::new(ReadSpace {
                         account: self.clone(),
                         key,
                         charge,
-                    });
+                        destination: destination.clone(),
+                    }));
                 }
             }
             notified.await;
@@ -126,14 +146,40 @@ impl OperationAccount {
     }
 }
 
+/// A delivery keeps its byte charge through the consuming slice.
+#[derive(Debug)]
+pub struct Ready {
+    _charge: ByteCharge,
+    pub operation: OperationId,
+    pub dispatch: DispatchId,
+    pub result: ResultRecord,
+    pub waited: Option<std::time::Duration>,
+}
+
 pub(super) struct Payload {
-    pub(super) record: ResultRecord,
-    pub(super) charge: ByteCharge,
-    pub(super) delivery: Option<Box<dyn ResultDelivery>>,
-    pub(super) since: std::time::Instant,
+    record: ResultRecord,
+    charge: ByteCharge,
+    delivery: Option<Box<dyn ResultDelivery>>,
+    since: std::time::Instant,
 }
 
 impl Payload {
+    /// Only a matching take acknowledges reversible input. The returned
+    /// value retains the byte charge through the consuming slice.
+    pub(super) fn deliver(mut self, operation: OperationId, receiver: OperationOwner) -> Ready {
+        if let Some(delivery) = &mut self.delivery {
+            delivery.delivered();
+        }
+        Ready {
+            _charge: self.charge,
+            operation,
+            dispatch: receiver.dispatch(),
+            result: self.record,
+            waited: (!matches!(receiver, OperationOwner::Retained(_)))
+                .then(|| self.since.elapsed()),
+        }
+    }
+
     /// On a quota failure leave rollback with the producer until the
     /// account lock has been released. The guest receives a normal wake.
     pub(super) fn prepare(

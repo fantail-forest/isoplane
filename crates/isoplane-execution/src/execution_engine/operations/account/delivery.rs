@@ -132,20 +132,10 @@ impl PendingOperations {
             return OperationRead::Stale;
         };
         drop(state);
-        let Progress::Ready(mut payload) = entry.progress else {
+        let Progress::Ready(payload) = entry.progress else {
             return OperationRead::Stale;
         };
-        if let Some(delivery) = &mut payload.delivery {
-            delivery.delivered();
-        }
-        OperationRead::Ready(Ready {
-            _charge: payload.charge,
-            operation: ticket.key.id(),
-            dispatch: ticket.receiver.dispatch(),
-            result: payload.record,
-            waited: (!matches!(ticket.receiver, OperationOwner::Retained(_)))
-                .then(|| payload.since.elapsed()),
-        })
+        OperationRead::Ready(payload.deliver(ticket.key.id(), ticket.receiver))
     }
 
     /// A private initializer has its own table, receiver and disposal

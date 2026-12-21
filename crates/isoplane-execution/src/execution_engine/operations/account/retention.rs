@@ -145,7 +145,7 @@ impl PendingOperations {
         }
         // Aborts and read rollback may reenter a completion callback.
         drop(state);
-        account.budget.changed.notify_waiters();
+        account.budget.wake_readers();
         for entry in discarded {
             entry.cancel();
         }
@@ -170,7 +170,7 @@ impl PendingOperations {
         let discarded: Vec<_> = ids.into_iter().filter_map(|id| state.remove(id)).collect();
         drop(state);
         if !discarded.is_empty() {
-            account.budget.changed.notify_waiters();
+            account.budget.wake_readers();
             for entry in discarded {
                 entry.cancel();
             }

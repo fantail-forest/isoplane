@@ -11,7 +11,7 @@ use isoplane_sandbox::wasm_sandbox::{
     PreparationCompletion, PreparationId, ReadReservation, ResultDelivery, SignalResult,
 };
 
-use super::{ByteCharge, OperationAccount, OperationKey, OperationNotice, OperationSet, ReadSpace};
+use super::{ByteCharge, OperationAccount, OperationKey, OperationNotice, OperationSet};
 use crate::execution_engine::state::{ReadySignal, RequestBackgroundTurn};
 
 #[cfg(test)]
@@ -97,6 +97,20 @@ impl OperationAccount {
         self.inner.lock().find(key).is_some_and(|op| !op.pending())
     }
 
+    pub(super) fn complete_value(
+        self: &Arc<Self>,
+        destination: &Destination,
+        key: OperationKey,
+        value: OperationResult,
+        charge: Option<ByteCharge>,
+    ) -> CompletionStatus {
+        let (record, delivery) = match value {
+            Ok(value) => (ResultRecord::Ok(value.bytes), value.delivery),
+            Err(error) => (ResultRecord::Err(error.into()), None),
+        };
+        self.complete(destination, key, record, charge, delivery)
+    }
+
     /// Only the first producer signals. A refused wake gives the payload
     /// and its rollback guard back immediately, even on a late completion.
     pub(super) fn complete(
@@ -130,33 +144,6 @@ impl OperationAccount {
                 CompletionStatus::Stale
             }
         }
-    }
-}
-
-fn unpack(value: OperationResult) -> (ResultRecord, Option<Box<dyn ResultDelivery>>) {
-    match value {
-        Ok(value) => (ResultRecord::Ok(value.bytes), value.delivery),
-        Err(error) => (ResultRecord::Err(error.into()), None),
-    }
-}
-
-struct Grant {
-    space: ReadSpace,
-    destination: Destination,
-}
-
-impl ReadReservation for Grant {
-    fn bytes(&self) -> usize {
-        self.space.bytes()
-    }
-    fn complete(self: Box<Self>, value: OperationResult) -> CompletionStatus {
-        let (result, delivery) = unpack(value);
-        let ReadSpace {
-            account,
-            key,
-            charge,
-        } = self.space;
-        account.complete(&self.destination, key, result, Some(charge), delivery)
     }
 }
 
@@ -232,10 +219,8 @@ impl OperationCompletion for CompletionPort {
         if !self.accepts(ticket) {
             return CompletionStatus::Stale;
         }
-        let (result, delivery) = unpack(value);
-        let key = ticket.into();
         self.account
-            .complete(&self.destination, key, result, None, delivery)
+            .complete_value(&self.destination, ticket.into(), value, None)
     }
     async fn reserve_read(
         &self,
@@ -245,11 +230,9 @@ impl OperationCompletion for CompletionPort {
         if !self.accepts(ticket) {
             return Err(OperationError::Cancelled);
         }
-        let space = self.account.reserve_read(ticket.into(), max_bytes).await?;
-        Ok(Box::new(Grant {
-            space,
-            destination: self.destination.clone(),
-        }))
+        self.account
+            .reserve_read(ticket.into(), max_bytes, &self.destination)
+            .await
     }
 
     fn discard(&self, ticket: OperationTicket) -> CompletionStatus {
@@ -292,6 +275,19 @@ mod tests {
     use isoplane_contracts::identity::InstanceId;
 
     impl PendingOperations {
+        pub(in crate::execution_engine::operations::account) async fn reserve_read(
+            &self,
+            id: OperationId,
+            available: usize,
+        ) -> Result<Box<dyn ReadReservation>, OperationError> {
+            let (_, key) = self.locate(id).ok_or(OperationError::Cancelled)?;
+            let ticket = key.ticket().ok_or(OperationError::Cancelled)?;
+            let port = self
+                .bind(ticket.owner, 1, Arc::new(Receiver::default()))
+                .ok_or(OperationError::Cancelled)?;
+            port.reserve_read(ticket, available).await
+        }
+
         fn bind(
             &self,
             owner: OperationOwner,

@@ -5,8 +5,6 @@ use super::*;
 use crate::execution_engine::state::ReadySignal;
 use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 use isoplane_contracts::identity::DispatchId;
-#[cfg(test)]
-use isoplane_sandbox::wasm_sandbox::OperationError;
 use isoplane_sandbox::wasm_sandbox::{CompletionStatus, OperationKind};
 
 impl Operation {
@@ -124,7 +122,7 @@ impl PendingOperations {
             .map_or(INVALID_FUTURE, |key| key.id().number())
     }
 
-    fn locate(&self, id: OperationId) -> Option<(Arc<OperationAccount>, OperationKey)> {
+    pub(super) fn locate(&self, id: OperationId) -> Option<(Arc<OperationAccount>, OperationKey)> {
         self.accounts.values().into_iter().find_map(|account| {
             let key = account.inner.lock().entries.get(&id)?.key;
             Some((account, key))
@@ -180,29 +178,6 @@ impl PendingOperations {
             task.abort();
             CompletionStatus::Stale
         }
-    }
-
-    #[cfg(test)]
-    pub(super) async fn reserve_read(
-        &self,
-        id: OperationId,
-        available: usize,
-    ) -> Result<ReadSpace, OperationError> {
-        let (account, key) = self.locate(id).ok_or(OperationError::Cancelled)?;
-        account.reserve_read(key, available).await
-    }
-
-    #[cfg(test)]
-    pub(super) fn complete_read(
-        &self,
-        result: ResultRecord,
-        space: ReadSpace,
-        delivery: Option<Box<dyn ResultDelivery>>,
-    ) -> WakeTarget {
-        let status = space
-            .account
-            .commit(space.key, result, Some(space.charge), delivery);
-        space.account.fixture_target(status)
     }
 
     pub fn cancel_owned(&self, instance: InstanceId, id: OperationId) -> bool {
