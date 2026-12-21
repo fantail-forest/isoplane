@@ -1,7 +1,7 @@
 //! Readers are bound to one preparation plan or one installation.
 //! A plan can verify a capture and pin a project layer. A serving
 //! installation can only open a descriptor with a verified backing lease.
-use super::baseline::read_error;
+use super::failure::read_error;
 #[cfg(feature = "development")]
 use super::{project::ProjectLayers, store::ImageLease};
 use isoplane_contracts::lifecycle::PublicationCondition;
@@ -21,8 +21,6 @@ use std::sync::Arc;
 
 #[cfg(unix)]
 mod installed;
-#[cfg(unix)]
-pub(super) use installed::private;
 #[cfg(unix)]
 pub(super) type InstalledLoader = ExecutableLoader<installed::Installation>;
 

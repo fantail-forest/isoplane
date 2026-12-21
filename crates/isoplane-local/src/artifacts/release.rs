@@ -1,8 +1,8 @@
 //! Immutable releases live outside the local creation cache. The reader
 //! can neither compile a replacement nor install a different release.
 use super::{
-    baseline::{read_error, BaselineLease},
-    loader::private,
+    baseline::BaselineLease,
+    failure::{private, read_error},
     receipt::StoredBase,
 };
 use crate::protected;

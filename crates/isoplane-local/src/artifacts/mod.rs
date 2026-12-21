@@ -26,6 +26,8 @@ pub(crate) use pins::DeploymentPin;
 #[cfg(all(unix, test))]
 pub(crate) use writer::new_publication;
 #[cfg(any(unix, feature = "development"))]
+mod failure;
+#[cfg(any(unix, feature = "development"))]
 mod loader;
 #[cfg(any(unix, feature = "development"))]
 mod store;

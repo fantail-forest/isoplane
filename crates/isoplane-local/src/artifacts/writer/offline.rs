@@ -3,8 +3,7 @@
 use super::ArtifactWriter;
 use crate::{
     artifacts::{
-        baseline::{read_error, storage, write_error},
-        loader::private,
+        failure::{private, read_error, storage, write_error},
         release::{InstalledRelease, SIGNED_BINDING},
     },
     protected,

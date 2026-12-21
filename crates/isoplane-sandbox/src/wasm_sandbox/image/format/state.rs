@@ -80,6 +80,7 @@ impl TemplateImage {
         platform: &GuestFiles,
         native: Arc<super::native::LinkedModule>,
         manifest: &Manifest,
+        digest: [u8; 32],
         state: State,
         image: MemoryLayer,
     ) -> Result<RestoredImage> {
@@ -92,7 +93,7 @@ impl TemplateImage {
                 inner: Arc::new(ImageBacking {
                     origin: Some(super::super::VerifiedOrigin {
                         module: ModuleHash(manifest.module_hash),
-                        sha256: manifest.sha256()?,
+                        sha256: digest,
                     }),
                     retained_storage: Vec::new(),
                     #[cfg(target_os = "linux")]

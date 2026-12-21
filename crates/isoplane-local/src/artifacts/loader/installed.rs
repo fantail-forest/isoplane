@@ -2,8 +2,10 @@
 //! restart and a retry after a storage fault use the same decoder.
 use super::ExecutableLoader;
 use crate::artifacts::{
-    baseline::read_error, receipt::StoredBase, store::ImageLease, DeploymentReceipt,
-    RegistrationPin,
+    failure::{private, read_error},
+    receipt::StoredBase,
+    store::ImageLease,
+    DeploymentReceipt, RegistrationPin,
 };
 use crate::protected;
 use isoplane_contracts::identity::{CodeTier, HostGrant};
@@ -28,18 +30,6 @@ pub(in crate::artifacts) struct Installation {
     native: NativeLoad,
     bases: Mutex<HashMap<StoredBase, Weak<RestoredImage>>>,
     releases: HashMap<String, crate::artifacts::release::InstalledRelease>,
-}
-
-pub(in crate::artifacts) fn private(error: protected::PrivateFileError) -> ArtifactError {
-    match error {
-        protected::PrivateFileError::Missing(_) => ArtifactError::Missing,
-        protected::PrivateFileError::Protection(_) | protected::PrivateFileError::Unsupported => {
-            ArtifactError::Denied
-        }
-        protected::PrivateFileError::Changed(_) | protected::PrivateFileError::Io { .. } => {
-            ArtifactError::Unavailable
-        }
-    }
 }
 
 impl ExecutableLoader<Installation> {

@@ -1,7 +1,8 @@
 //! A writer owns private staging only. Selection is impossible until the
 //! provider reopens the frozen settings and the persisted application.
+use super::loader::VerifiedOutput;
 use super::{
-    baseline::{read_error, storage, write_error},
+    failure::{read_error, storage, write_error},
     receipt::{StoredBase, StoredInputs},
     ArtifactLease, StagedReceipt,
 };
@@ -12,10 +13,8 @@ use crate::{
     protected,
     settings::{SealTarget, SettingsDigest},
 };
-use isoplane_providers::{
-    application_metadata_source::Descriptor, artifact_manager::ArtifactError,
-};
-use isoplane_sandbox::wasm_sandbox::{PreparedTemplate, WasmSandbox};
+use isoplane_providers::artifact_manager::ArtifactError;
+use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 use std::os::unix::fs::PermissionsExt;
 
 #[cfg(feature = "offline-publication")]
@@ -83,18 +82,18 @@ impl ArtifactWriter {
     /// transaction. A failure drops the private directory and its lease.
     pub(super) fn stage(
         &self,
-        artifact: PreparedTemplate,
+        output: VerifiedOutput,
         engine: &WasmSandbox,
-        descriptor: &Descriptor,
     ) -> Result<StagedCapture, ArtifactError> {
-        let expected: &isoplane_contracts::lifecycle::PublicationCondition = &descriptor.condition;
-        if descriptor.template.is_some() || descriptor.policy.name != expected.revision.app {
-            return Err(ArtifactError::Conflict);
-        }
         self.authority
             .producer
             .verify()
             .map_err(|_| ArtifactError::Denied)?;
+        let descriptor = output.descriptor;
+        let expected = &descriptor.condition;
+        if descriptor.template.is_some() || descriptor.policy.name != expected.revision.app {
+            return Err(ArtifactError::Conflict);
+        }
         let inputs = StoredInputs::bind(expected, self.authority.baseline.clone())?;
         let (directory, lock) =
             new_publication(&self.authority.producer).map_err(|_| ArtifactError::Storage)?;
@@ -103,9 +102,9 @@ impl ArtifactWriter {
                 .map_err(|_| ArtifactError::Storage)?;
         }
         let path = directory.path().join("prepared");
-        artifact.publish(&path).map_err(write_error)?;
+        output.product.publish(&path).map_err(write_error)?;
         let digest = engine.prepared_manifest_sha256(&path).map_err(read_error)?;
-        if artifact.manifest_sha256().map_err(read_error)? != digest {
+        if output.digest != digest {
             return Err(ArtifactError::Corrupt);
         }
         let key = directory
@@ -115,7 +114,7 @@ impl ArtifactWriter {
             .ok_or(ArtifactError::Storage)?;
         let receipt = StagedReceipt {
             version: expected.revision.version.clone(),
-            manifest: descriptor.policy.clone(),
+            manifest: descriptor.policy,
             runtime_profile: expected.runtime.clone(),
             settings_digest: None,
             manifest_sha256: digest,
@@ -126,7 +125,7 @@ impl ArtifactWriter {
             inputs,
         };
         Ok(StagedCapture {
-            owner: descriptor.owner.clone(),
+            owner: descriptor.owner,
             producer: self.authority.producer.clone(),
             directory,
             receipt,

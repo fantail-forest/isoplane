@@ -39,47 +39,45 @@ pub enum ImageSelection<'a> {
 /// native verification can be shared only after both have matched.
 struct SelectedManifest<'a> {
     manifest: Manifest,
+    digest: [u8; 32],
     base: Option<&'a TemplateImage>,
     native: NativeLoad,
 }
 
 impl<'a> ImageSelection<'a> {
     fn verify(self, directory: &Path, target: ImageTarget<'_>) -> Result<SelectedManifest<'a>> {
-        let (manifest, expected, base, native) = match self {
-            ImageSelection::Inputs { identity, base } => {
-                let (manifest, _) = files::read_manifest_receipt(directory)?;
-                (manifest, identity, base, NativeLoad::ShareVerified)
+        let required = match &self {
+            Self::Inputs { .. } => None,
+            Self::Installed {
+                manifest_sha256, ..
             }
-            ImageSelection::Installed {
-                manifest_sha256,
+            | Self::Baseline {
+                manifest_sha256, ..
+            } => Some(*manifest_sha256),
+        };
+        let (manifest, digest) = files::read_manifest_receipt(directory, required)?;
+        let (expected, base, native) = match self {
+            Self::Inputs { identity, base } => (identity, base, NativeLoad::ShareVerified),
+            Self::Installed {
                 runtime_profile,
                 native,
                 base,
+                ..
             } => {
-                let (manifest, digest) = files::read_manifest_receipt(directory)?;
-                if digest != manifest_sha256 {
-                    return Err(PreparedError::Incompatible(ImageMismatch::Digest));
-                }
-                let identity = manifest.identity;
-                if identity.runtime_profile != runtime_profile {
+                if manifest.identity.runtime_profile != runtime_profile {
                     return Err(PreparedError::Incompatible(ImageMismatch::Profile(
                         "prepared runtime profile",
                     )));
                 }
-                (manifest, identity, base, native)
+                (manifest.identity, base, native)
             }
-            ImageSelection::Baseline {
-                manifest_sha256,
-                identity,
-            } => {
-                let manifest = files::read_manifest_by_digest(directory, manifest_sha256)?;
-                (manifest, identity, None, NativeLoad::VerifyPublication)
-            }
+            Self::Baseline { identity, .. } => (identity, None, NativeLoad::VerifyPublication),
         };
         manifest.check(target, expected)?;
         let base = matching_base(&manifest, base)?;
         Ok(SelectedManifest {
             manifest,
+            digest,
             base,
             native,
         })
@@ -103,7 +101,7 @@ impl WasmSandbox {
 
     /// Checks a published manifest and returns its content digest for local selection.
     pub fn prepared_manifest_sha256(&self, directory: &Path) -> Result<[u8; 32]> {
-        let (manifest, digest) = files::read_manifest_receipt(directory)?;
+        let (manifest, digest) = files::read_manifest_receipt(directory, None)?;
         manifest.check(self.image_target(), manifest.identity)?;
         Ok(digest)
     }
@@ -272,7 +270,14 @@ impl ImageReader<'_> {
                 self.natives.insert(native_hash, module)?
             }
         };
-        TemplateImage::restore(self.platform, native, manifest, state, image)
+        TemplateImage::restore(
+            self.platform,
+            native,
+            manifest,
+            manifest.sha256()?,
+            state,
+            image,
+        )
     }
 
     /// # Safety
@@ -286,6 +291,7 @@ impl ImageReader<'_> {
     ) -> Result<RestoredImage> {
         let SelectedManifest {
             manifest,
+            digest,
             base,
             native,
         } = selection.verify(directory, self.target)?;
@@ -340,7 +346,8 @@ impl ImageReader<'_> {
             None
         };
         activation_prefetch.warm()?;
-        let mut restored = TemplateImage::restore(self.platform, native, &manifest, state, image)?;
+        let mut restored =
+            TemplateImage::restore(self.platform, native, &manifest, digest, state, image)?;
         #[cfg(target_os = "linux")]
         if let Some(layer) = layer {
             layer::attach(&mut restored.template, layer)?;

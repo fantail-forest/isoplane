@@ -1,6 +1,7 @@
 //! Local cache creation. A shared reader can observe only a verified
 //! winner. The exclusive creator rechecks both the receipt and backing.
-use super::{read_error, storage, write_error, BaselineLease, LocalBaselineCache, Location};
+use super::{BaselineLease, LocalBaselineCache, Location};
+use crate::artifacts::failure::{read_error, storage, write_error};
 use isoplane_providers::artifact_manager::ArtifactError;
 use isoplane_runtime_build::baseline::{BaselineBuildError, BaselinePreparation, NativeStorage};
 use isoplane_sandbox::wasm_sandbox::{
@@ -249,11 +250,7 @@ impl LocalBaselineCache {
         if entry.present()? && entry.receipt.is_some() {
             // A rename may have succeeded before the receipt was flushed.
             // Recover that exact verified image without replaying startup.
-            self.read(entry, identity, None)?;
-            let digest = self
-                .engine
-                .prepared_manifest_sha256(&entry.directory)
-                .map_err(read_error)?;
+            let digest = self.read(entry, identity, None)?.manifest_sha256()?;
             entry.remember(&digest)?;
             return Ok(false);
         }
@@ -309,11 +306,8 @@ impl LocalBaselineCache {
                 tracing::warn!(%error,"runtime compiler scratch cleanup failed");
             }
         }
+        let digest = product.manifest_sha256().map_err(read_error)?;
         product.publish(&entry.directory).map_err(write_error)?;
-        let digest = self
-            .engine
-            .prepared_manifest_sha256(&entry.directory)
-            .map_err(read_error)?;
         self.read(entry, identity, Some(digest))?;
         entry.remember(&digest)?;
         Ok(compiled)

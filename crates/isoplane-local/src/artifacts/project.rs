@@ -1,6 +1,6 @@
 //! Optional development reuse. A disposable layer can be repaired only
 //! under exclusive ownership and never supplies an installation receipt.
-use super::baseline::{read_error, storage};
+use super::failure::{storage, write_error};
 use isoplane_providers::artifact_manager::ArtifactError;
 use isoplane_runtime_build::administration::{StorageError, StorageLease};
 use isoplane_sandbox::wasm_sandbox::{
@@ -155,11 +155,7 @@ impl ProjectLayers {
         let lock = self.current()?;
         fs4::FileExt::lock_shared(&lock).map_err(storage)?;
         if let Some(mut template) = self.decode(plan)? {
-            let digest = plan
-                .base
-                .sandbox()
-                .prepared_manifest_sha256(&self.directory)
-                .map_err(read_error)?;
+            let digest = template.manifest_sha256()?;
             template.retain_storage(Arc::new(lock));
             self.collect();
             tracing::info!(path=%self.directory.display(), "reusing the prepared application");
@@ -195,9 +191,9 @@ impl ProjectLayers {
         let save = || -> Result<(), ArtifactError> {
             let lock = self.current()?;
             match fs4::FileExt::try_lock(&lock) {
-                Ok(()) if !self.available()? => product
-                    .publish(&self.directory)
-                    .map_err(super::baseline::write_error),
+                Ok(()) if !self.available()? => {
+                    product.publish(&self.directory).map_err(write_error)
+                }
                 Ok(()) | Err(fs4::TryLockError::WouldBlock) => Ok(()),
                 Err(fs4::TryLockError::Error(error)) => Err(storage(error)),
             }

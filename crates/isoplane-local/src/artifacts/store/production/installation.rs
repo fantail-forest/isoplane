@@ -205,15 +205,10 @@ impl Destination for Installation {
     ) -> Result<Publication<DeploymentPin>, ArtifactError> {
         let active = self.active()?;
         let writer = active.writer.clone();
-        let VerifiedOutput {
-            descriptor,
-            product,
-            template: _verified,
-            digest,
-        } = output;
-        let expected = descriptor.condition.clone();
+        let expected = output.descriptor.condition.clone();
+        let digest = output.digest;
         let pin = tokio::task::spawn_blocking(move || {
-            let mut staged = writer.stage(product, inputs.bundle.base.sandbox(), &descriptor)?;
+            let mut staged = writer.stage(output, inputs.bundle.base.sandbox())?;
             let digest =
                 crate::settings::SettingsCapture::seal(&inputs.settings, staged.seal_target())
                     .map_err(|error| match error {

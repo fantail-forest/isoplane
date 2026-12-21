@@ -7,10 +7,10 @@ use isoplane_providers::artifact_manager::ArtifactError;
 use isoplane_runtime_build::administration::StorageLease;
 #[cfg(unix)]
 use isoplane_sandbox::wasm_sandbox::BaselineRequest;
-use isoplane_sandbox::wasm_sandbox::{ImageMismatch, PreparedError, RuntimeImage, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{RuntimeImage, WasmSandbox};
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::{io, sync::Arc};
+use std::sync::Arc;
 
 /// The runtime image owns both its storage and the shared creation lock.
 pub type BaselineLease = isoplane_providers::artifact_manager::BaselineLease<RuntimeImage>;
@@ -31,28 +31,6 @@ enum Location {
 pub(super) struct LocalBaselineCache {
     engine: Arc<WasmSandbox>,
     location: Location,
-}
-
-/// A storage fault in an existing image is never a cache miss.
-pub(super) fn read_error(error: PreparedError) -> ArtifactError {
-    match error {
-        PreparedError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound => {
-            ArtifactError::Missing
-        }
-        PreparedError::Incompatible(ImageMismatch::Profile(_)) => ArtifactError::Incompatible,
-        _ => ArtifactError::Corrupt,
-    }
-}
-
-pub(super) fn write_error(error: PreparedError) -> ArtifactError {
-    match error {
-        PreparedError::Io { .. } => ArtifactError::Storage,
-        other => read_error(other),
-    }
-}
-
-pub(super) fn storage(_: io::Error) -> ArtifactError {
-    ArtifactError::Storage
 }
 
 impl LocalBaselineCache {
