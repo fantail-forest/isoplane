@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::{SliceEntry, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::SliceEntry;
 
 use super::SliceScheduler;
 use crate::execution_engine::completion::{InvocationCompletion, TurnRecovery};
@@ -17,16 +17,6 @@ use super::Visit;
 use crate::execution_engine::{admission::fixtures::RequestRoute, ExecutionConfig};
 
 impl SliceScheduler {
-    pub(super) fn schedule_remaining(&self, execution: &ExecutionLease<'_>) {
-        if !execution.can_continue() {
-            return;
-        }
-        if self.has_starts(execution.id()) || self.has_runnable(execution.id()) {
-            self.ready.push_wake(&execution.wake_handle());
-        }
-        execution.background().schedule(&self.tasks);
-    }
-
     pub(super) fn run_background(
         self: &Arc<Self>,
         execution: &ExecutionLease<'_>,
@@ -63,11 +53,12 @@ impl SliceScheduler {
                 (isoplane_contracts::identity::OperationId::NONE, &empty),
                 |item| (item.operation, &item.result),
             );
-            let budget = owner.begin_slice();
-            let outcome =
-                WasmSandbox::run(guard, SliceEntry::Background { operation, result }, budget);
-            self.completion
-                .settle(&self.instances.settlement(execution), Ok((&owner, outcome)));
+            self.run_slice(
+                &self.instances.settlement(execution),
+                &owner,
+                guard,
+                SliceEntry::Background { operation, result },
+            );
             execution.report_background();
         });
         true

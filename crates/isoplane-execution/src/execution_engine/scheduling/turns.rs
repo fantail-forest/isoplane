@@ -23,7 +23,10 @@ impl SliceScheduler {
     pub(super) fn begin_dispatch(self: &Arc<Self>, start: StartLease) {
         let deferred = self.instances.claim_start(start, |execution, start| {
             match WasmSandbox::claim(execution.store()) {
-                Ok(permit) => self.enter_start(execution, start, permit),
+                Ok(permit) => {
+                    self.enter_start(execution, start, permit);
+                    self.schedule_remaining(execution);
+                }
                 Err(error) => {
                     // The instance owns this reservation until a later
                     // wake can enter the store or completion withdraws it.
@@ -112,15 +115,22 @@ impl SliceScheduler {
         if self.completion.before_start(&lease, &owner).is_some() {
             return;
         }
-        let budget = owner.begin_slice();
-        let outcome = tracing::info_span!("guest_slice")
-            .in_scope(|| WasmSandbox::run(permit, SliceEntry::Start(&record), budget));
+        self.run_slice(&lease, &owner, permit, SliceEntry::Start(&record));
+    }
 
-        // A completion that landed while the dispatch was Hot waited on the
-        // reentrancy rule; hand the instance to the wake lane for it.
-        if self.completion.settle(&lease, Ok((&owner, outcome))) != BoundaryAction::Discard {
-            self.schedule_remaining(execution);
-        }
+    /// A start, a resumed request and a background turn consume the
+    /// same kind of permit. Settle the report before releasing the lease.
+    pub(super) fn run_slice(
+        &self,
+        lease: &crate::execution_engine::state::SettlementLease<'_>,
+        owner: &Arc<InvocationOwner>,
+        permit: SlicePermit<'_>,
+        entry: SliceEntry<'_>,
+    ) {
+        let budget = owner.begin_slice();
+        let outcome =
+            tracing::info_span!("guest_slice").in_scope(|| WasmSandbox::run(permit, entry, budget));
+        self.completion.settle(lease, Ok((owner, outcome)));
     }
 
     /// Runs one guest slice, then returns remaining work to the queue.
@@ -141,8 +151,9 @@ impl SliceScheduler {
         if self.completion.kill_after_grace(&lease) {
             return;
         }
-        let request_ready = self.has_starts(execution.id()) || self.has_runnable(execution.id());
-        let background_first = execution.wakes().prefer_background(request_ready);
+        let background_first = execution
+            .wakes()
+            .prefer_background(self.foreground_ready(execution.id()));
         if !(background_first && self.run_background(execution, recovery)) {
             execution
                 .wakes()
@@ -175,8 +186,20 @@ impl SliceScheduler {
         true
     }
 
-    pub(super) fn has_starts(&self, instance: InstanceId) -> bool {
-        self.instances.has_starts(instance)
+    fn foreground_ready(&self, instance: InstanceId) -> bool {
+        self.instances.has_starts(instance) || self.operations.has_runnable(instance)
+    }
+
+    /// Choose the next visit once per exclusive turn, including a wake
+    /// that ran a queued join. No busy worker waits for another turn.
+    pub(super) fn schedule_remaining(&self, execution: &ExecutionLease<'_>) {
+        if !execution.can_continue() {
+            return;
+        }
+        if self.foreground_ready(execution.id()) {
+            self.ready.push_wake(&execution.wake_handle());
+        }
+        execution.background().schedule(&self.tasks);
     }
 
     /// Skip stale deliveries but run at most one guest slice per wake.
@@ -185,10 +208,8 @@ impl SliceScheduler {
         execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
     ) {
-        if !self
-            .completion
-            .check_parked(&self.instances.settlement(execution))
-        {
+        let lease = self.instances.settlement(execution);
+        if !self.completion.check_parked(&lease) {
             return;
         }
 
@@ -216,41 +237,22 @@ impl SliceScheduler {
             };
             *recovery = Some(parked.recovery());
             let owner = parked.enter();
-            return owner.in_scope(|| self.run_woken_slice(execution, guard, ready, &owner));
+            return owner.in_scope(|| {
+                if let Some(waited) = ready.waited {
+                    owner.add_thread_wait(waited);
+                }
+                self.run_slice(
+                    &lease,
+                    &owner,
+                    guard,
+                    SliceEntry::Resume {
+                        dispatch: ready.dispatch,
+                        operation: ready.operation,
+                        result: &ready.result,
+                    },
+                );
+            });
         }
-    }
-
-    /// Resume the same dispatch on its remaining budget.
-    fn run_woken_slice(
-        self: &Arc<Self>,
-        execution: &ExecutionLease<'_>,
-        guard: SlicePermit<'_>,
-        ready: crate::execution_engine::operations::Ready,
-        owner: &Arc<InvocationOwner>,
-    ) {
-        if let Some(waited) = ready.waited {
-            owner.add_thread_wait(waited);
-        }
-
-        let budget = owner.begin_slice();
-        let outcome = tracing::info_span!("guest_slice").in_scope(|| {
-            WasmSandbox::run(
-                guard,
-                SliceEntry::Resume {
-                    dispatch: ready.dispatch,
-                    operation: ready.operation,
-                    result: &ready.result,
-                },
-                budget,
-            )
-        });
-        self.completion
-            .settle(&self.instances.settlement(execution), Ok((owner, outcome)));
-    }
-
-    /// Whether a request has a result it can run now.
-    pub(super) fn has_runnable(&self, instance: InstanceId) -> bool {
-        self.operations.has_runnable(instance)
     }
 }
 

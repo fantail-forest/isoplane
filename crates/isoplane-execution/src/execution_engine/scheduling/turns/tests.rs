@@ -249,7 +249,7 @@ fn assert_instance_fully_released(
         "no dispatch or reserved place stays on the lost instance"
     );
     assert!(
-        !executor.scheduler.has_starts(slot.id()),
+        !executor.instances.has_starts(slot.id()),
         "no start stays queued for it"
     );
     assert!(
@@ -625,7 +625,7 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
             future,
             isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         );
-        assert!(executor.scheduler.has_runnable(slot.id()));
+        assert!(executor.scheduler.operations.has_runnable(slot.id()));
         let (second, second_response, second_owner) = make_job(2);
         executor.scheduler.run_dispatch(second);
         if limit == 1 {
@@ -709,7 +709,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
     let (second, _response, _) = job(&executor, &module, 2, None);
     executor.scheduler.run_dispatch(second);
     assert!(
-        executor.scheduler.has_starts(slot.id()),
+        executor.instances.has_starts(slot.id()),
         "join waits for the running slice"
     );
     let resume = |execution: &ExecutionLease<'_>| {
@@ -1153,7 +1153,7 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
     {
         let exclusive = slot.lock_execution();
         engine.scheduler.run_dispatch(second);
-        assert!(engine.scheduler.has_starts(slot.id()));
+        assert!(engine.instances.has_starts(slot.id()));
         let target = engine
             .instances
             .settlement(&exclusive)
