@@ -5,7 +5,7 @@ mod tree;
 
 pub(super) use packet::FileRequest;
 pub(super) use tree::GuestFileSystem;
-use tree::{Child, LookupError, Node, NodeKind};
+use tree::{Child, LookupError, Node};
 pub use tree::{FileSystemError, GuestFile, GuestFiles};
 
 use crate::wasm_sandbox::abi::Memory;
@@ -18,7 +18,7 @@ const DESCRIPTOR_FLAG_WRITE: u32 = 2;
 const DESCRIPTOR_FLAG_MUTATE_DIRECTORY: u32 = 32;
 
 #[derive(Debug)]
-pub(super) enum FileError {
+enum FileError {
     BadDescriptor,
     InvalidDrop,
     InvalidMemory,
@@ -30,7 +30,7 @@ pub(super) enum FileError {
     ReadOnly,
 }
 
-pub(super) enum FileResult<'a> {
+enum FileResult<'a> {
     Preopens,
     Released,
     Descriptor(Node),
@@ -52,9 +52,16 @@ pub(super) enum FileResult<'a> {
 }
 
 impl GuestFileSystem {
+    /// Consume the checked packet together with its guest memory borrow.
+    /// The result and any cursor update go back to that same request.
+    pub(super) fn apply(&self, mut request: FileRequest<'_, impl Memory>) -> anyhow::Result<()> {
+        let result = self.evaluate(&mut request);
+        request.deliver(result)
+    }
+
     /// Resolve descriptors before paths. A refused write never needs
     /// permission to read the referenced path or payload.
-    pub(super) fn apply(
+    fn evaluate(
         &self,
         request: &mut FileRequest<'_, impl Memory>,
     ) -> Result<FileResult<'_>, FileError> {
@@ -83,7 +90,7 @@ impl GuestFileSystem {
             SetSize | SetTimes | SetTimesAt | Write | WriteViaStream | AppendViaStream
             | CreateDirectoryAt | RemoveDirectoryAt | RenameAt | SymlinkAt | LinkAt
             | UnlinkFileAt => Err(FileError::ReadOnly),
-            ReadViaStream => Err(if node.kind() == NodeKind::File {
+            ReadViaStream => Err(if matches!(node, Node::File(_)) {
                 FileError::Denied
             } else {
                 FileError::IsDirectory
@@ -118,7 +125,7 @@ impl GuestFileSystem {
                     return Err(FileError::ReadOnly);
                 }
                 let target = self.resolve(node, &request.path(2)?)?;
-                if flags & OPEN_FLAG_DIRECTORY != 0 && target.kind() == NodeKind::File {
+                if flags & OPEN_FLAG_DIRECTORY != 0 && matches!(target, Node::File(_)) {
                     return Err(FileError::NotDirectory);
                 }
                 Ok(FileResult::Descriptor(target))
@@ -142,7 +149,7 @@ impl GuestFileSystem {
                     node
                 };
                 let mut hash = [0; 16];
-                if node.kind() == NodeKind::Root {
+                if node == Node::Root {
                     hash[..4].copy_from_slice(&packet::DESCRIPTOR.to_le_bytes());
                 } else {
                     hash.copy_from_slice(
@@ -153,7 +160,7 @@ impl GuestFileSystem {
             }
             Type => Ok(FileResult::Kind(node)),
             Flags => Ok(FileResult::ReadFlags),
-            ReadDirectory if node.kind() == NodeKind::File => Err(FileError::NotDirectory),
+            ReadDirectory if matches!(node, Node::File(_)) => Err(FileError::NotDirectory),
             ReadDirectory => Ok(FileResult::Directory(node)),
             DirectoryEntry => {
                 let child = self

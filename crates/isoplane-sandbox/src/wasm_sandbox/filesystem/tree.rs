@@ -28,69 +28,27 @@ pub enum FileSystemError {
     DirectoryConflict { path: String, file: String },
 }
 
-/// A position checked against a [`GuestFileSystem`] tree. Consumers interpret
-/// the index in that tree; it carries no identity for its originating set.
+/// One position in the mounted tree. Only the packet codec handles the
+/// guest representation of a file or directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::wasm_sandbox) struct Node(u32);
-
-const FILE_NODE: u32 = 1 << 31;
-
-/// What a node is, for the operations that answer differently per kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::wasm_sandbox) enum NodeKind {
+pub(super) enum Node {
     Root,
-    Directory,
-    File,
-}
-
-impl Node {
-    pub(in crate::wasm_sandbox) const ROOT: Node = Node(0);
-
-    fn directory(index: usize) -> Node {
-        Node(index as u32 + 1)
-    }
-
-    fn file(index: usize) -> Node {
-        Node(FILE_NODE | index as u32)
-    }
-
-    /// The record word: `0` is the root, directories count from `1`, files
-    /// carry the top bit.
-    pub(in crate::wasm_sandbox) fn word(self) -> u32 {
-        self.0
-    }
-
-    pub(in crate::wasm_sandbox) fn kind(self) -> NodeKind {
-        if self.0 == 0 {
-            NodeKind::Root
-        } else if self.0 & FILE_NODE != 0 {
-            NodeKind::File
-        } else {
-            NodeKind::Directory
-        }
-    }
-
-    fn index(self) -> usize {
-        match self.kind() {
-            NodeKind::Root => 0,
-            NodeKind::Directory => (self.0 - 1) as usize,
-            NodeKind::File => (self.0 & !FILE_NODE) as usize,
-        }
-    }
+    Directory(u32),
+    File(u32),
 }
 
 /// Why a path lookup failed, in the tree's own terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::wasm_sandbox) enum LookupError {
+pub(super) enum LookupError {
     NoEntry,
     NotDirectory,
     Escape,
 }
 
 #[derive(Debug)]
-pub(in crate::wasm_sandbox) struct Child {
-    pub name: String,
-    pub node: Node,
+pub(super) struct Child {
+    pub(super) name: String,
+    pub(super) node: Node,
 }
 
 #[derive(Debug)]
@@ -187,7 +145,7 @@ impl GuestFiles {
         let parent_of = |path: &str| {
             directory_index
                 .get(parent_path(path))
-                .map_or(Node::ROOT, |index| Node::directory(*index))
+                .map_or(Node::Root, |index| Node::Directory(*index as u32))
         };
         let mut directories: Vec<Directory> = implied
             .keys()
@@ -219,10 +177,10 @@ impl GuestFiles {
             }
         };
         for (index, directory) in implied.keys().enumerate() {
-            attach(directory, Node::directory(index));
+            attach(directory, Node::Directory(index as u32));
         }
         for (index, file) in files.iter().enumerate() {
-            attach(&file.path, Node::file(index));
+            attach(&file.path, Node::File(index as u32));
         }
         root.sort_by(|a, b| a.name.cmp(&b.name));
         for directory in &mut directories {
@@ -336,81 +294,78 @@ impl GuestFileSystem {
         !self.application.is_empty()
     }
 
-    /// The node a record word names, or `None` for a word outside this set.
-    pub(super) fn decode(&self, word: u32) -> Option<Node> {
-        let node = Node(word);
-        let count = match node.kind() {
-            NodeKind::Root => return Some(node),
-            NodeKind::Directory => self.tree.directories.len(),
-            NodeKind::File => self.tree.files.len(),
-        };
-        (node.index() < count).then_some(node)
+    pub(super) fn contains(&self, node: Node) -> bool {
+        match node {
+            Node::Root => true,
+            Node::Directory(index) => (index as usize) < self.tree.directories.len(),
+            Node::File(index) => (index as usize) < self.tree.files.len(),
+        }
     }
 
     pub(super) fn file(&self, node: Node) -> Option<&GuestFile> {
-        match node.kind() {
-            NodeKind::File => self.tree.files.get(node.index()),
-            NodeKind::Root | NodeKind::Directory => None,
+        match node {
+            Node::File(index) => self.tree.files.get(index as usize),
+            Node::Root | Node::Directory(_) => None,
         }
     }
 
     /// A file's declared modification time; for a directory, the latest of
     /// the files beneath it; `None` only for the root of the empty set.
     pub(super) fn modified_ns(&self, node: Node) -> Option<u64> {
-        match node.kind() {
-            NodeKind::Root => self.tree.root_modified_ns,
-            NodeKind::Directory => self
+        match node {
+            Node::Root => self.tree.root_modified_ns,
+            Node::Directory(index) => self
                 .tree
                 .directories
-                .get(node.index())
+                .get(index as usize)
                 .map(|directory| directory.modified_ns),
-            NodeKind::File => self
+            Node::File(index) => self
                 .tree
                 .files
-                .get(node.index())
+                .get(index as usize)
                 .map(|file| file.modified_ns),
         }
     }
 
     /// A directory's children in name order; `None` for a file.
     pub(super) fn children(&self, node: Node) -> Option<&[Child]> {
-        match node.kind() {
-            NodeKind::Root => Some(&self.tree.root),
-            NodeKind::Directory => self
+        match node {
+            Node::Root => Some(&self.tree.root),
+            Node::Directory(index) => self
                 .tree
                 .directories
-                .get(node.index())
+                .get(index as usize)
                 .map(|directory| directory.children.as_slice()),
-            NodeKind::File => None,
+            Node::File(_) => None,
         }
     }
 
     /// The absolute path of a node; the root is `/`.
     pub(super) fn path(&self, node: Node) -> &str {
-        match node.kind() {
-            NodeKind::Root => "/",
-            NodeKind::Directory => self
+        match node {
+            Node::Root => "/",
+            Node::Directory(index) => self
                 .tree
                 .directories
-                .get(node.index())
+                .get(index as usize)
                 .map_or("/", |directory| directory.path.as_str()),
-            NodeKind::File => self
+            Node::File(index) => self
                 .tree
                 .files
-                .get(node.index())
+                .get(index as usize)
                 .map_or("/", |file| file.path.as_str()),
         }
     }
 
     fn parent(&self, node: Node) -> Option<Node> {
-        match node.kind() {
-            NodeKind::Root => None,
-            NodeKind::Directory => self
+        match node {
+            Node::Root => None,
+            Node::Directory(index) => self
                 .tree
                 .directories
-                .get(node.index())
+                .get(index as usize)
                 .map(|directory| directory.parent),
-            NodeKind::File => self.tree.file_parents.get(node.index()).copied(),
+            Node::File(index) => self.tree.file_parents.get(index as usize).copied(),
         }
     }
 
@@ -422,7 +377,7 @@ impl GuestFileSystem {
         let named = path.split('/').any(|part| !is_synthetic(part));
         let mut current = from;
         for part in path.split('/') {
-            if current.kind() == NodeKind::File {
+            if matches!(current, Node::File(_)) {
                 return Err(LookupError::NotDirectory);
             }
             match part {
@@ -547,7 +502,7 @@ mod tests {
     fn a_directory_is_modified_when_its_newest_file_beneath_was() {
         let files = bundle();
         let at = |path: &str| {
-            let node = files.lookup(Node::ROOT, path).expect(path);
+            let node = files.lookup(Node::Root, path).expect(path);
             files.modified_ns(node)
         };
         assert_eq!(
@@ -571,12 +526,12 @@ mod tests {
             "an unrelated subtree keeps its own time"
         );
         assert_eq!(
-            files.modified_ns(Node::ROOT),
+            files.modified_ns(Node::Root),
             Some(700),
             "the root reports the newest file anywhere"
         );
         assert_eq!(
-            GuestFileSystem::platform(&GuestFiles::default()).modified_ns(Node::ROOT),
+            GuestFileSystem::platform(&GuestFiles::default()).modified_ns(Node::Root),
             None,
             "the root of the empty set has no file to take a time from"
         );
@@ -649,12 +604,12 @@ mod tests {
         assert!(empty.files().is_empty(), "the default set declares nothing");
         let files = GuestFileSystem::platform(&empty);
         assert_eq!(
-            files.children(Node::ROOT).map(<[Child]>::len),
+            files.children(Node::Root).map(<[Child]>::len),
             Some(0),
             "the root of an empty set has no entries"
         );
         assert_eq!(
-            files.lookup(Node::ROOT, "etc"),
+            files.lookup(Node::Root, "etc"),
             Err(LookupError::NoEntry),
             "nothing is declared, so nothing resolves"
         );
@@ -672,11 +627,11 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            names(Node::ROOT),
+            names(Node::Root),
             ["etc", "usr"],
             "root lists its implied directories"
         );
-        let etc = files.lookup(Node::ROOT, "etc").expect("etc exists");
+        let etc = files.lookup(Node::Root, "etc").expect("etc exists");
         assert_eq!(
             names(etc),
             ["hostname", "ssl"],
@@ -688,16 +643,16 @@ mod tests {
     fn a_path_resolves_stepwise_and_at_once_to_the_same_file() {
         let files = bundle();
         let at_once = files
-            .lookup(Node::ROOT, "etc/ssl/certs/ca-certificates.crt")
+            .lookup(Node::Root, "etc/ssl/certs/ca-certificates.crt")
             .expect("the file resolves in one lookup");
-        let etc = files.lookup(Node::ROOT, "etc").expect("etc");
+        let etc = files.lookup(Node::Root, "etc").expect("etc");
         let ssl = files.lookup(etc, "ssl").expect("ssl");
         let certs = files.lookup(ssl, "certs").expect("certs");
         let stepwise = files
             .lookup(certs, "ca-certificates.crt")
             .expect("the file resolves from its directory");
         assert_eq!(at_once, stepwise, "both routes name the same node");
-        assert_eq!(at_once.kind(), NodeKind::File, "the leaf is a file");
+        assert!(matches!(at_once, Node::File(_)), "the leaf is a file");
         assert_eq!(
             files.path(at_once),
             "/etc/ssl/certs/ca-certificates.crt",
@@ -708,25 +663,25 @@ mod tests {
     #[test]
     fn dot_dot_climbs_inside_the_tree_but_never_out_of_it() {
         let files = bundle();
-        let certs = files.lookup(Node::ROOT, "etc/ssl/certs").expect("certs");
+        let certs = files.lookup(Node::Root, "etc/ssl/certs").expect("certs");
         assert_eq!(
             files.lookup(certs, "../../hostname"),
-            files.lookup(Node::ROOT, "etc/hostname"),
+            files.lookup(Node::Root, "etc/hostname"),
             "a parent step inside the tree resolves like the absolute path"
         );
         assert_eq!(
-            files.lookup(Node::ROOT, ".."),
-            Ok(Node::ROOT),
+            files.lookup(Node::Root, ".."),
+            Ok(Node::Root),
             "libc's synthetic parent of the root is the root"
         );
         assert_eq!(
-            files.lookup(Node::ROOT, "../etc/hostname"),
+            files.lookup(Node::Root, "../etc/hostname"),
             Err(LookupError::Escape),
             "a parent step past the root combined with a lookup is an escape"
         );
         assert_eq!(
             files.lookup(certs, "../../../.."),
-            Ok(Node::ROOT),
+            Ok(Node::Root),
             "climbing past the root without naming anything lands on the root, as at the root"
         );
         assert_eq!(
@@ -740,11 +695,11 @@ mod tests {
     fn a_path_through_a_file_is_not_a_directory() {
         let files = bundle();
         assert_eq!(
-            files.lookup(Node::ROOT, "etc/hostname/x"),
+            files.lookup(Node::Root, "etc/hostname/x"),
             Err(LookupError::NotDirectory),
             "a file has no entries beneath it"
         );
-        let hostname = files.lookup(Node::ROOT, "etc/hostname").expect("hostname");
+        let hostname = files.lookup(Node::Root, "etc/hostname").expect("hostname");
         assert_eq!(
             files.lookup(hostname, "."),
             Err(LookupError::NotDirectory),
@@ -762,7 +717,7 @@ mod tests {
             "usr/share/zoneinfo/Etc",
         ] {
             assert_eq!(
-                files.lookup(Node::ROOT, path),
+                files.lookup(Node::Root, path),
                 Err(LookupError::NoEntry),
                 "`{path}` is not declared and must not exist"
             );
@@ -772,9 +727,9 @@ mod tests {
     #[test]
     fn record_words_round_trip_and_out_of_range_indices_are_refused() {
         let files = bundle();
-        let file = files.lookup(Node::ROOT, "etc/hostname").expect("hostname");
-        let directory = files.lookup(Node::ROOT, "usr/share").expect("share");
-        for node in [Node::ROOT, directory, file] {
+        let file = files.lookup(Node::Root, "etc/hostname").expect("hostname");
+        let directory = files.lookup(Node::Root, "usr/share").expect("share");
+        for node in [Node::Root, directory, file] {
             assert_eq!(
                 files.decode(node.word()),
                 Some(node),
@@ -782,17 +737,17 @@ mod tests {
             );
         }
         assert_eq!(
-            files.decode(Node::directory(99).word()),
+            files.decode(Node::Directory(99).word()),
             None,
             "a directory index outside the set is not a node"
         );
         assert_eq!(
-            files.decode(Node::file(3).word()),
+            files.decode(Node::File(3).word()),
             None,
             "a file index outside the set is not a node"
         );
         assert_eq!(
-            GuestFileSystem::platform(&GuestFiles::default()).decode(Node::file(0).word()),
+            GuestFileSystem::platform(&GuestFiles::default()).decode(Node::File(0).word()),
             None,
             "the empty set has no file nodes"
         );

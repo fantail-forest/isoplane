@@ -1,9 +1,6 @@
 //! Filesystem wire format. Validate the packet before looking up resources,
 //! then check only the ranges the selected operation actually consumes.
-use super::{
-    tree::{Node, NodeKind},
-    FileError, FileResult, GuestFileSystem,
-};
+use super::{tree::Node, FileError, FileResult, GuestFileSystem};
 use crate::wasm_sandbox::abi::{AbiFault, Memory};
 use anyhow::Result;
 use isoplane_contracts::guest::filesystem::{Definition, Operation, IMPORTS, MAX_ARGUMENTS};
@@ -84,10 +81,7 @@ impl<'a, M: Memory> FileRequest<'a, M> {
         Ok(bytes)
     }
 
-    pub(in crate::wasm_sandbox) fn deliver(
-        self,
-        result: Result<FileResult<'_>, FileError>,
-    ) -> Result<()> {
+    pub(super) fn deliver(self, result: Result<FileResult<'_>, FileError>) -> Result<()> {
         let operation = self.operation();
         let descriptor = self.scalar(0) as u32;
         let retptr = self.scalar(self.definition.sig.params.len() - 1) as u32;
@@ -108,7 +102,7 @@ impl<'a, M: Memory> FileRequest<'a, M> {
         let mut advance = None;
         match answer {
             FileResult::Preopens => {
-                let root = record(memory, DESCRIPTOR, Node::ROOT)?;
+                let root = record(memory, DESCRIPTOR, Node::Root)?;
                 let [path, _] = allocate_list(memory, b"/")?;
                 let mut entry = [0u8; 12];
                 write_words(&mut entry, &[root, path, 1]);
@@ -173,6 +167,30 @@ fn code(error: FileError) -> Result<u8, AbiFault> {
     })
 }
 
+const FILE_NODE: u32 = 1 << 31;
+
+impl Node {
+    /// Zero denotes the root, directories count from one and files carry bit 31.
+    pub(super) fn word(self) -> u32 {
+        match self {
+            Self::Root => 0,
+            Self::Directory(index) => index + 1,
+            Self::File(index) => index | FILE_NODE,
+        }
+    }
+}
+
+impl GuestFileSystem {
+    pub(super) fn decode(&self, word: u32) -> Option<Node> {
+        let node = match word {
+            0 => Node::Root,
+            FILE_NODE.. => Node::File(word & !FILE_NODE),
+            _ => Node::Directory(word - 1),
+        };
+        self.contains(node).then_some(node)
+    }
+}
+
 pub(super) struct Record {
     pub(super) node: Node,
     pub(super) cursor: u32,
@@ -183,10 +201,8 @@ fn record(memory: &mut impl Memory, kind: u32, node: Node) -> Result<u32> {
     if pointer == 0 || pointer >= (1 << 31) {
         return Err(AbiFault::InvalidMemory("invalid filesystem allocation").into());
     }
-    let words: Vec<u8> = [kind, node.word(), 0]
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect();
+    let mut words = [0; RECORD_BYTES as usize];
+    write_words(&mut words, &[kind, node.word(), 0]);
     memory.write(pointer, &words)?;
     Ok(pointer)
 }
@@ -218,7 +234,7 @@ fn read_record(
         return None;
     }
     let node = files.decode(word(4))?;
-    if kind == DIRECTORY_STREAM && node.kind() == NodeKind::File {
+    if kind == DIRECTORY_STREAM && matches!(node, Node::File(_)) {
         return None;
     }
     Some(Record {
@@ -276,9 +292,9 @@ fn stat(node: Node, size: u64, modified_ns: Option<u64>, out: &mut [u8]) {
 }
 
 fn descriptor_type(node: Node) -> u8 {
-    match node.kind() {
-        NodeKind::Root | NodeKind::Directory => DIRECTORY,
-        NodeKind::File => REGULAR_FILE,
+    match node {
+        Node::Root | Node::Directory(_) => DIRECTORY,
+        Node::File(_) => REGULAR_FILE,
     }
 }
 
@@ -346,14 +362,13 @@ mod tests {
             .flat_map(|word| word.to_le_bytes())
             .collect();
         memory.write(64, &packet)?;
-        let mut request = FileRequest::decode(
+        let request = FileRequest::decode(
             memory,
             definition.operation as u32,
             64,
             arguments.len() as u32,
         )?;
-        let result = files.apply(&mut request);
-        request.deliver(result)
+        files.apply(request)
     }
 
     /// Flat guest memory with a bump allocator, so an encoding can be read
@@ -442,7 +457,7 @@ mod tests {
     }
 
     fn open(files: &GuestFileSystem, memory: &mut FlatMemory, path: &str) -> u32 {
-        let root = record(memory, DESCRIPTOR, Node::ROOT).expect("root record");
+        let root = record(memory, DESCRIPTOR, Node::Root).expect("root record");
         let path_at = memory.allocate(path.len() as u32).expect("path bytes");
         memory
             .write(path_at, path.as_bytes())
