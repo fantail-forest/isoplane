@@ -188,4 +188,10 @@ fn concurrent_grants_cannot_exceed_the_shared_limit() {
         );
     });
     assert!(server.0.ledger.lock().apps.is_empty());
+    let _one = futures::executor::block_on(server.reserve(instance("a", "2", 9), NOW))
+        .expect("a released slot must be available to another revision");
+    let _two = futures::executor::block_on(server.reserve(instance("a", "2", 10), NOW))
+        .expect("all concurrent grants must return their capacity");
+    let _other = futures::executor::block_on(server.reserve(instance("b", "1", 11), NOW))
+        .expect("released capacity must also return to the process");
 }

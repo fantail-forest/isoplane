@@ -158,10 +158,12 @@ impl SettingsReader {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::protected::PrivateFileError;
+    #[cfg(unix)]
     use std::io::Write;
 
     fn entry(path: PathBuf) -> ApplicationSettings {
@@ -171,18 +173,21 @@ mod tests {
             allowed_destinations: vec!["127.0.0.1:5432".parse().unwrap()],
         }
     }
+    #[cfg(unix)]
     fn owner() -> PrivateSource<'static> {
         PrivateSource {
             tenant: "owner",
             application: "app",
         }
     }
+    #[cfg(unix)]
     fn bytes(settings: &Input) -> Vec<u8> {
         let mut bytes = Vec::new();
         settings.configuration.write_json(&mut bytes).unwrap();
         bytes
     }
 
+    #[cfg(unix)]
     #[test]
     fn new_selections_reread_only_the_owner_while_existing_snapshots_remain_stable() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
@@ -221,6 +226,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn missing_corrupt_and_unprotected_sources_are_distinct_and_do_not_echo_values() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
@@ -258,6 +264,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn preparation_does_not_open_sibling_sources() {
         let first = tempfile::NamedTempFile::new().unwrap();

@@ -82,32 +82,6 @@ impl Histogram {
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
-impl Histogram {
-    /// Returns the number of accepted lifetime observations.
-    fn count(&self) -> u64 {
-        self.state.lock().count
-    }
-
-    #[cfg(test)]
-    /// Returns the sum of accepted lifetime observations in this field's units.
-    fn sum(&self) -> u128 {
-        self.state.lock().sum
-    }
-
-    #[cfg(test)]
-    /// Returns the lower-inclusive median of the retained window, or zero if empty.
-    fn p50(&self) -> u64 {
-        self.summary().p50
-    }
-
-    #[cfg(test)]
-    /// Returns the lower-inclusive 99th percentile of the window, or zero if empty.
-    fn p99(&self) -> u64 {
-        self.summary().p99
-    }
-}
-
 impl Default for Histogram {
     fn default() -> Self {
         Self::new(4096)
@@ -357,7 +331,7 @@ impl ExecutionCounters {
     /// Only measurements with both clock readings contribute a sample.
     #[cfg(any(test, feature = "test-util"))]
     pub fn measured_dispatches(&self) -> u64 {
-        self.0.dispatch_us.count()
+        self.0.dispatch_us.summary().count
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -393,10 +367,11 @@ mod tests {
             }
             ready.wait();
         });
-        assert_eq!(histogram.p50(), 101);
-        assert_eq!(histogram.p99(), 102);
-        assert_eq!(histogram.count(), 8);
-        assert_eq!(histogram.sum(), 412);
+        let retained = histogram.summary();
+        assert_eq!(retained.p50, 101);
+        assert_eq!(retained.p99, 102);
+        assert_eq!(retained.count, 8);
+        assert_eq!(retained.sum, 412);
     }
 
     #[test]
@@ -406,9 +381,19 @@ mod tests {
             histogram.record(value);
         }
         assert_eq!(histogram.state.lock().samples, [10, 20]);
-        assert_eq!(histogram.count(), 3);
-        assert_eq!(histogram.sum(), 120);
-        assert_eq!(histogram.state.lock().samples.len(), 2);
+        let retained = histogram.summary();
+        assert_eq!(retained.p50, 10);
+        assert_eq!(retained.p99, 10);
+        assert_eq!(retained.count, 3);
+        assert_eq!(retained.sum, 120);
+        histogram.record(30);
+        let rolled = histogram.summary();
+        assert_eq!(
+            rolled.p50, 20,
+            "the second survivor becomes the next lower rank"
+        );
+        assert_eq!(rolled.count, 4);
+        assert_eq!(rolled.sum, 150);
     }
 
     #[test]
@@ -416,9 +401,10 @@ mod tests {
         let histogram = Histogram::new(0);
         histogram.record(u64::MAX);
         histogram.record(u64::MAX);
-        assert_eq!(histogram.p99(), 0);
-        assert_eq!(histogram.count(), 2);
-        assert_eq!(histogram.sum(), 2 * u128::from(u64::MAX));
+        let retained = histogram.summary();
+        assert_eq!(retained.p99, 0);
+        assert_eq!(retained.count, 2);
+        assert_eq!(retained.sum, 2 * u128::from(u64::MAX));
         assert!(histogram.state.lock().samples.is_empty());
     }
 
@@ -432,9 +418,10 @@ mod tests {
         }
         histogram.record(u64::MAX);
         histogram.record(0);
-        assert_eq!(histogram.count(), u64::MAX);
-        assert_eq!(histogram.sum(), u128::from(u64::MAX) * u128::from(u64::MAX));
-        assert_eq!(histogram.p99(), u64::MAX);
+        let retained = histogram.summary();
+        assert_eq!(retained.count, u64::MAX);
+        assert_eq!(retained.sum, u128::from(u64::MAX) * u128::from(u64::MAX));
+        assert_eq!(retained.p99, u64::MAX);
     }
 
     #[test]
@@ -443,17 +430,19 @@ mod tests {
         for i in 1..=100u64 {
             h.record(i);
         }
-        assert_eq!(h.count(), 100, "every sample is counted");
-        assert_eq!(h.p50(), 50, "nearest rank, lower inclusive");
-        assert_eq!(h.p99(), 99, "p99 of 1..=100");
-        assert_eq!(h.sum(), 5_050, "the sum of 1..=100");
+        let retained = h.summary();
+        assert_eq!(retained.count, 100, "every sample is counted");
+        assert_eq!(retained.p50, 50, "nearest rank, lower inclusive");
+        assert_eq!(retained.p99, 99, "p99 of 1..=100");
+        assert_eq!(retained.sum, 5_050, "the sum of 1..=100");
     }
 
     #[test]
     fn an_empty_histogram_reads_zero_rather_than_panicking() {
         let h = Histogram::default();
-        assert_eq!(h.p50(), 0, "no samples, no p50");
-        assert_eq!(h.p99(), 0, "no samples, no p99");
-        assert_eq!(h.sum(), 0, "no samples, no sum");
+        let retained = h.summary();
+        assert_eq!(retained.p50, 0, "no samples, no p50");
+        assert_eq!(retained.p99, 0, "no samples, no p99");
+        assert_eq!(retained.sum, 0, "no samples, no sum");
     }
 }
