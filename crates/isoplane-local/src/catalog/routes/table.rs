@@ -74,54 +74,98 @@ impl PublishedRoute {
     }
 }
 
-type HostSet = Vec<(String, Arc<PublishedRoute>)>;
+/// One registration backs every alias. The set owns one route pin, regardless
+/// of its host count. Only a lookup can add another pin.
+struct HostSet {
+    names: Vec<Arc<str>>,
+    route: Arc<PublishedRoute>,
+}
 
-/// Keep every confirmed hostname reserved for rollback. Only this
-/// predecessor can have reuse suspended across multiple pending revisions.
-struct Rollback {
-    hosts: HostSet,
-    hold: Option<ReuseHold>,
+impl HostSet {
+    fn new(hosts: Vec<String>, route: PublishedRoute) -> Arc<Self> {
+        Arc::new(Self {
+            names: hosts.into_iter().map(Arc::from).collect(),
+            route: Arc::new(route),
+        })
+    }
+
+    fn draining(&self) -> Option<DeploymentId> {
+        (Arc::strong_count(&self.route) > 1).then(|| self.route.revision().version.clone())
+    }
+}
+
+/// Lookups use the host index. A change moves the complete set by application
+/// without scanning unrelated applications or deriving state from alias counts.
+#[derive(Default)]
+struct RouteIndex {
+    hosts: HashMap<Arc<str>, Arc<HostSet>>,
+    applications: HashMap<String, Arc<HostSet>>,
+}
+
+impl RouteIndex {
+    fn install(&mut self, set: Arc<HostSet>) {
+        for name in &set.names {
+            self.hosts.insert(name.clone(), set.clone());
+        }
+        self.applications
+            .insert(set.route.revision().app.clone(), set);
+    }
+
+    fn remove(&mut self, app: &str) -> Option<Arc<HostSet>> {
+        let set = self.applications.remove(app)?;
+        for name in &set.names {
+            self.hosts.remove(name);
+        }
+        Some(set)
+    }
+
+    #[cfg(unix)]
+    fn retire(&self) {
+        for set in self.applications.values() {
+            set.route.retire();
+        }
+    }
 }
 
 #[derive(Default)]
 struct Selections {
-    applications: usize,
-    hosts: HashMap<String, Arc<PublishedRoute>>,
-    previous: HashMap<String, Rollback>,
+    live: RouteIndex,
+    rollback: RouteIndex,
+    // A first publication also needs a decision but has no predecessor to hold.
+    pending: HashMap<String, Option<ReuseHold>>,
 }
 
 impl Selections {
-    fn current(&self, app: &str) -> Option<&Arc<PublishedRoute>> {
-        self.hosts
-            .values()
-            .find(|route| route.revision().app == app)
-    }
-
-    fn remove(&mut self, app: &str) -> HostSet {
-        self.hosts
-            .extract_if(|_, route| route.revision().app == app)
-            .collect()
+    fn predecessor(&self, app: &str) -> Option<&Arc<HostSet>> {
+        let confirmed = if self.pending.contains_key(app) {
+            &self.rollback
+        } else {
+            &self.live
+        };
+        confirmed.applications.get(app)
     }
 
     fn check(&self, hosts: &[String], app: &str, max: Option<usize>) -> Result<(), RouteError> {
         for host in hosts {
-            let other = self.hosts.get(host).or_else(|| {
-                self.previous
-                    .values()
-                    .flat_map(|previous| &previous.hosts)
-                    .find(|(name, _)| name == host)
-                    .map(|(_, route)| route)
-            });
-            if let Some(other) = other.filter(|other| other.revision().app != app) {
-                return Err(RouteError::DuplicateHost {
-                    host: host.clone(),
-                    first: other.revision().app.clone(),
-                    second: app.to_owned(),
-                });
+            let key = host.as_str();
+            if let Some(other) = self
+                .live
+                .hosts
+                .get(key)
+                .or_else(|| self.rollback.hosts.get(key))
+            {
+                let owner = &other.route.revision().app;
+                if owner != app {
+                    return Err(RouteError::DuplicateHost {
+                        host: host.clone(),
+                        first: owner.clone(),
+                        second: app.to_owned(),
+                    });
+                }
             }
         }
         if let Some(limit) = max {
-            if self.applications >= limit && self.current(app).is_none() {
+            if self.live.applications.len() >= limit && !self.live.applications.contains_key(app) {
                 return Err(RouteError::ApplicationLimit { limit });
             }
         }
@@ -174,7 +218,12 @@ impl RouteTable {
     ) -> Result<InvocationTarget, LookupError> {
         let table = self.table.read();
         let host = key.host().ok_or(LookupError::Unknown)?;
-        let route = table.hosts.get(host).ok_or(LookupError::Unknown)?;
+        let route = &table
+            .live
+            .hosts
+            .get(host)
+            .ok_or(LookupError::Unknown)?
+            .route;
         route
             .target()
             .pin(route.clone())
@@ -260,35 +309,37 @@ impl RouteTable {
         let writer = self.writer.lock();
         let table = self.table.read();
         if *writer != Writer::Live
-            || !table.previous.contains_key(app)
+            || !table.pending.contains_key(app)
             || !table
-                .current(app)
-                .is_some_and(|current| current.target().id() == id)
+                .live
+                .applications
+                .get(app)
+                .is_some_and(|current| current.route.target().id() == id)
         {
             return None;
         }
         drop(table);
         let decision = commit();
         let mut table = self.table.write();
-        let previous = table
-            .previous
+        let hold = table
+            .pending
             .remove(app)
             .expect("staged under the writer lock");
+        let mut previous = table.rollback.remove(app);
         let mut rejected = None;
         if decision == SelectionDecision::Rejected {
-            if previous.hosts.is_empty() {
-                table.applications -= 1;
+            rejected = table.live.remove(app);
+            if let Some(confirmed) = previous.take() {
+                table.live.install(confirmed);
             }
-            rejected = Some(table.remove(app));
-            table.hosts.extend(previous.hosts);
             self.generation.fetch_add(1, Ordering::Release);
         }
         drop(table);
-        if let Some(hold) = previous.hold {
+        if let Some(hold) = hold {
             hold.resolve(decision);
         }
-        if let Some((_, candidate)) = rejected.as_ref().and_then(|routes| routes.first()) {
-            candidate.retire();
+        if let Some(candidate) = rejected {
+            candidate.route.retire();
         }
         acknowledge(decision);
         Some(decision)
@@ -301,14 +352,8 @@ impl RouteTable {
         let previous = std::mem::take(&mut *self.table.write());
         self.generation.fetch_add(1, Ordering::Release);
         drop(writer);
-        for route in previous.hosts.values() {
-            route.retire();
-        }
-        for previous in previous.previous.values() {
-            if let Some((_, route)) = previous.hosts.first() {
-                route.retire();
-            }
-        }
+        previous.live.retire();
+        previous.rollback.retire();
     }
 }
 
@@ -329,50 +374,36 @@ impl Assignment<'_> {
         }
         let table = self.routes.table.read();
         let app = candidate.revision().app.clone();
-        let is_new = table.current(&app).is_none();
-        let predecessor = match table.previous.get(&app) {
-            Some(rollback) => rollback.hosts.first().map(|(_, previous)| previous),
-            None => table.current(&app),
-        };
+        let predecessor = table.predecessor(&app);
         let hold = predecessor
-            .and_then(|old| old.registration())
+            .and_then(|set| set.route.registration())
             .map(|binding| binding.hold_reuse(self.generation))
             .transpose()
             .map_err(|_| RouteError::Stale)?;
-        candidate.previous = predecessor.map(Arc::downgrade).unwrap_or_default();
+        candidate.previous = predecessor
+            .map(|set| Arc::downgrade(&set.route))
+            .unwrap_or_default();
         drop(table);
 
+        let replacement = HostSet::new(self.hosts, candidate);
         let mut table = self.routes.table.write();
-        let mut old = table.remove(&app);
-        let retained = table.previous.get(&app).map_or(&old, |r| &r.hosts);
-        let draining = retained.first().and_then(|(_, route)| {
-            (Arc::strong_count(route) > retained.len()).then(|| route.revision().version.clone())
-        });
-        if let Some(previous) = table.previous.get_mut(&app) {
-            previous.hold = hold;
-        } else {
-            table.previous.insert(
-                app,
-                Rollback {
-                    hosts: std::mem::take(&mut old),
-                    hold,
-                },
-            );
+        let draining = table.predecessor(&app).and_then(|set| set.draining());
+        let mut old = table.live.remove(&app);
+        if !table.pending.contains_key(&app) {
+            if let Some(confirmed) = old.take() {
+                table.rollback.install(confirmed);
+            }
         }
-        let route = Arc::new(candidate);
-        for host in self.hosts {
-            table.hosts.insert(host, route.clone());
-        }
-        if is_new {
-            table.applications += 1;
-        }
+        let superseded = table.pending.insert(app, hold);
+        table.live.install(replacement);
         *self.writer = Writer::Live;
         self.routes.generation.fetch_add(1, Ordering::Release);
         drop(table);
         // Only an unconfirmed candidate can be superseded here. The
         // confirmed predecessor remains reserved until the decision.
-        if let Some((_, old)) = old.first() {
-            old.retire();
+        drop(superseded);
+        if let Some(old) = old {
+            old.route.retire();
         }
         Ok(draining)
     }

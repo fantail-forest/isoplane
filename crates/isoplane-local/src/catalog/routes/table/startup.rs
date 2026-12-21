@@ -1,5 +1,5 @@
 use super::super::publication::{PublicationError, VerifiedChange};
-use super::{PublishedRoute, RouteTable, Selections, Writer};
+use super::{HostSet, PublishedRoute, RouteTable, Selections, Writer};
 use crate::catalog::{DeploymentRecords, RecordError};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -74,9 +74,7 @@ impl StartupGuard {
                     *writer = Writer::Fresh;
                 }
             }
-            for route in provisional.hosts.values() {
-                route.retire()
-            }
+            provisional.live.retire();
         }
     }
 }
@@ -127,18 +125,15 @@ impl RouteTable {
             registration,
         } = change;
         let app = &intent.receipt.manifest.name;
-        if table.current(app).is_some() {
+        if table.live.applications.contains_key(app) {
             registration.retire();
             return Err(PublicationError::Stale);
         }
         table
             .check(&hosts, app, self.max_applications)
             .inspect_err(|_| registration.retire())?;
-        let route = Arc::new(PublishedRoute::bound(registration, intent.receipt));
-        for host in hosts {
-            table.hosts.insert(host, route.clone());
-        }
-        table.applications += 1;
+        let route = PublishedRoute::bound(registration, intent.receipt);
+        table.live.install(HostSet::new(hosts, route));
         Ok(())
     }
 
@@ -154,14 +149,16 @@ impl RouteTable {
         let Restoring(table) = self.restoring(guard)?;
         let names: std::collections::HashSet<_> = configured.iter().copied().collect();
         if names.len() != configured.len()
-            || table.applications != names.len()
-            || names.iter().any(|app| table.current(app).is_none())
+            || table.live.applications.len() != names.len()
+            || names
+                .iter()
+                .any(|app| !table.live.applications.contains_key(*app))
         {
             return Err(PublicationError::Stale);
         }
         // Keep the operator's per-application generation even though all
         // restored routes become visible in one transaction.
-        let generation = table.applications as u64;
+        let generation = table.live.applications.len() as u64;
         let installation = self.installation()?;
         let restored = RestoredSet { guard, names };
         installation.records.retain_configured(restored)?;

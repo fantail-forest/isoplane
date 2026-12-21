@@ -15,12 +15,13 @@ impl RoutePublication {
         self.routes
             .table
             .read()
+            .live
             .hosts
             .get(RouteKey::authority(host).host()?)
-            .cloned()
+            .map(|set| set.route.clone())
     }
     fn is_pending(&self, app: &str) -> bool {
-        self.routes.table.read().previous.contains_key(app)
+        self.routes.table.read().pending.contains_key(app)
     }
 }
 

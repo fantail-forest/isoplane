@@ -89,38 +89,47 @@ impl RouteTable {
         }
         let table = self.table.read();
         let receipt = &intent.receipt;
-        let Some(route) = table
+        let Some(set) = table
+            .live
             .hosts
-            .get(hosts.first().ok_or(PublicationError::InvalidHosts)?)
-            .filter(|route| route.revision() == &receipt.revision())
+            .get(
+                hosts
+                    .first()
+                    .ok_or(PublicationError::InvalidHosts)?
+                    .as_str(),
+            )
+            .filter(|set| set.route.revision() == &receipt.revision())
         else {
             return Ok(None);
         };
+        let route = &set.route;
         if route.target().tenant() != intent.owner
             || !route.matches_receipt(receipt)
+            || set.names.len() != hosts.len()
             || !hosts.iter().all(|host| {
                 table
+                    .live
                     .hosts
-                    .get(host)
-                    .is_some_and(|other| Arc::ptr_eq(route, other))
+                    .get(host.as_str())
+                    .is_some_and(|other| Arc::ptr_eq(set, other))
             })
-            || table
-                .hosts
-                .values()
-                .filter(|other| Arc::ptr_eq(route, other))
-                .count()
-                != hosts.len()
         {
             return Err(PublicationError::Stale);
         }
-        let pending = table.previous.contains_key(&route.revision().app);
-        let draining = route.previous.upgrade().and_then(|old| {
-            let reserved = table
+        let app = &route.revision().app;
+        let pending = table.pending.contains_key(app);
+        let draining = if pending {
+            table
+                .rollback
+                .applications
+                .get(app)
+                .and_then(|old| old.draining())
+        } else {
+            route
                 .previous
-                .get(&route.revision().app)
-                .map_or(0, |previous| previous.hosts.len());
-            (Arc::strong_count(&old) > reserved + 1).then(|| old.revision().version.clone())
-        });
+                .upgrade()
+                .map(|old| old.revision().version.clone())
+        };
         drop(table);
         if !pending {
             installation
