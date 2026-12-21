@@ -11,7 +11,7 @@ use isoplane_sandbox::wasm_sandbox::{
     PreparationCompletion, PreparationId, ReadReservation, ResultDelivery, SignalResult,
 };
 
-use super::{OperationAccount, OperationKey, OperationNotice, OperationSet, ReadSpace, WakeTarget};
+use super::{ByteCharge, OperationAccount, OperationKey, OperationNotice, OperationSet, ReadSpace};
 use crate::execution_engine::state::scope::{ReadySignal, RequestBackgroundTurn};
 
 #[cfg(test)]
@@ -99,18 +99,19 @@ impl OperationAccount {
 
     /// Only the first producer signals. A refused wake gives the payload
     /// and its rollback guard back immediately, even on a late completion.
-    pub(super) fn publish(
+    pub(super) fn complete(
         self: &Arc<Self>,
         destination: &Destination,
         key: OperationKey,
-        target: WakeTarget,
+        result: ResultRecord,
+        reservation: Option<ByteCharge>,
+        delivery: Option<Box<dyn ResultDelivery>>,
     ) -> CompletionStatus {
         use crate::execution_engine::state::{ReadyWork, ScheduleResult};
-        match target {
-            WakeTarget::Orphan => return CompletionStatus::Stale,
-            WakeTarget::Duplicate => return CompletionStatus::Duplicate,
-            WakeTarget::Instance(_) => {}
-        };
+        let status = self.commit(key, result, reservation, delivery);
+        if status != CompletionStatus::Accepted {
+            return status;
+        }
         // A concurrent visit may already have consumed the work.
         if !self.deliverable(key) {
             return CompletionStatus::Accepted;
@@ -155,8 +156,7 @@ impl ReadReservation for Grant {
             key,
             charge,
         } = self.space;
-        let target = account.complete(key, result, Some(charge), delivery);
-        account.publish(&self.destination, key, target)
+        account.complete(&self.destination, key, result, Some(charge), delivery)
     }
 }
 
@@ -198,8 +198,10 @@ impl OperationCompletion for CompletionPort {
         let Some(key) = self.arm(signal) else {
             return SignalResult::Inactive;
         };
-        let target = self.account.complete(key, value, None, None);
-        match self.account.publish(&self.destination, key, target) {
+        match self
+            .account
+            .complete(&self.destination, key, value, None, None)
+        {
             CompletionStatus::Stale => SignalResult::Inactive,
             CompletionStatus::Accepted | CompletionStatus::Duplicate => {
                 SignalResult::ControlId(key.id())
@@ -238,8 +240,8 @@ impl OperationCompletion for CompletionPort {
         }
         let (result, delivery) = unpack(value);
         let key = ticket.into();
-        let target = self.account.complete(key, result, None, delivery);
-        self.account.publish(&self.destination, key, target)
+        self.account
+            .complete(&self.destination, key, result, None, delivery)
     }
     async fn reserve_read(
         &self,

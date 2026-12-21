@@ -28,9 +28,9 @@ pub(super) use callback::Destination;
 pub(in crate::execution_engine) use delivery::{OperationRead, Selection};
 pub(in crate::execution_engine) use retention::{RetainedOperations, RetainedWork};
 
+use super::{OperationIds, OperationLimit, PendingCapScope, PendingOperations};
 #[cfg(any(test, feature = "test-util"))]
-use super::INVALID_FUTURE;
-use super::{OperationIds, OperationLimit, PendingCapScope, PendingOperations, WakeTarget};
+use super::{WakeTarget, INVALID_FUTURE};
 use payload::{ByteBudget, ByteCharge, Payload, ReadSpace};
 
 /// Producer identity is immutable even when a foreground operation is
@@ -357,19 +357,19 @@ impl OperationAccount {
         }
     }
 
-    fn complete(
+    fn commit(
         &self,
         key: OperationKey,
         result: ResultRecord,
         reservation: Option<ByteCharge>,
         mut delivery: Option<Box<dyn ResultDelivery>>,
-    ) -> WakeTarget {
+    ) -> CompletionStatus {
         let mut state = self.inner.lock();
         let Some(entry) = state.entries.get_mut(&key.id()).filter(|op| op.key == key) else {
-            return WakeTarget::Orphan;
+            return CompletionStatus::Stale;
         };
         if !entry.pending() {
-            return WakeTarget::Duplicate;
+            return CompletionStatus::Duplicate;
         }
         let cancel = matches!(result, ResultRecord::Err(FutureError::Cancelled));
         let payload = Payload::prepare(self, key, result, reservation, &mut delivery);
@@ -384,7 +384,7 @@ impl OperationAccount {
         self.budget.changed.notify_waiters();
         wait.end_wait("ready");
         drop(cancelled);
-        WakeTarget::Instance(self.instance)
+        CompletionStatus::Accepted
     }
 
     fn discard(&self, key: OperationKey) -> bool {

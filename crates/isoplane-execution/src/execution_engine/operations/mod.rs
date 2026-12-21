@@ -48,6 +48,7 @@ pub struct OperationLimit {
     pub outstanding: u32,
 }
 
+#[cfg(any(test, feature = "test-util"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeTarget {
     /// The owning instance has a deliverable result.

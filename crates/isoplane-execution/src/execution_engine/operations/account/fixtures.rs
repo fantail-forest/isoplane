@@ -9,6 +9,17 @@ use isoplane_contracts::identity::DispatchId;
 use isoplane_sandbox::wasm_sandbox::OperationError;
 use isoplane_sandbox::wasm_sandbox::{CompletionStatus, OperationKind};
 
+impl OperationAccount {
+    // Scripted producers inspect the destination instead of notifying a scheduler.
+    fn fixture_target(&self, status: CompletionStatus) -> WakeTarget {
+        match status {
+            CompletionStatus::Accepted => WakeTarget::Instance(self.instance),
+            CompletionStatus::Duplicate => WakeTarget::Duplicate,
+            CompletionStatus::Stale => WakeTarget::Orphan,
+        }
+    }
+}
+
 impl PendingOperations {
     /// Guests driven directly by a fixture have no residency policy.
     pub(super) fn account(&self, instance: InstanceId) -> Arc<OperationAccount> {
@@ -127,7 +138,7 @@ impl PendingOperations {
         let Some((account, key)) = self.locate(OperationId::from(id)) else {
             return WakeTarget::Orphan;
         };
-        account.complete(key, result, None, delivery)
+        account.fixture_target(account.commit(key, result, None, delivery))
     }
 
     pub(in crate::execution_engine) fn settle_fixture(
@@ -137,14 +148,15 @@ impl PendingOperations {
         result: ResultRecord,
     ) {
         if let Some((account, key)) = self.locate(OperationId::from(id)) {
-            let target = account.complete(key, result, None, None);
-            account.publish(
+            account.complete(
                 &Destination::Serving {
                     queue: receiver,
                     background: None,
                 },
                 key,
-                target,
+                result,
+                None,
+                None,
             );
         }
     }
@@ -175,9 +187,10 @@ impl PendingOperations {
         space: ReadSpace,
         delivery: Option<Box<dyn ResultDelivery>>,
     ) -> WakeTarget {
-        space
+        let status = space
             .account
-            .complete(space.key, result, Some(space.charge), delivery)
+            .commit(space.key, result, Some(space.charge), delivery);
+        space.account.fixture_target(status)
     }
 
     pub fn cancel_owned(&self, instance: InstanceId, id: OperationId) -> bool {
