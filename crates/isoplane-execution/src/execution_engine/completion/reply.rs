@@ -64,6 +64,25 @@ impl InvocationReply {
     }
 }
 
+/// A single-use debug turn must release execution before a client can
+/// retry. An ordinary kill only has to commit the breaker decision first.
+pub(super) enum ReplyState {
+    Waiting,
+    AfterBreaker(Box<ReplyHandoff>),
+    AfterTurn(Box<ReplyHandoff>),
+    Sent,
+}
+
+impl ReplyState {
+    pub(super) fn release(&mut self) -> Self {
+        match self {
+            // A failure before entry can answer after accounting finishes.
+            Self::Waiting => Self::Waiting,
+            _ => std::mem::replace(self, Self::Sent),
+        }
+    }
+}
+
 /// The right to end a successful stream travels with the answer. Sending
 /// its final frame independently can let the client start a new request
 /// while the previous invocation still owns an exclusive debug turn.

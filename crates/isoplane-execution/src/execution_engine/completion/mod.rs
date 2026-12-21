@@ -6,8 +6,8 @@ mod grace;
 mod release;
 mod reply;
 pub use reply::InvocationReply;
-use reply::ReplyHandoff;
 pub(super) use reply::Responder;
+use reply::{ReplyHandoff, ReplyState};
 
 use std::{sync::Arc, time::Duration};
 
@@ -150,14 +150,26 @@ impl Receipt {
 
 struct State {
     ownership: Option<tokio::sync::watch::Receiver<()>>,
-    deferred: Option<Box<ReplyHandoff>>,
+    reply: ReplyState,
     receipt: Option<Receipt>,
     record: ExecutionRecord,
     outcome: Option<(TerminalReason, u16)>,
     donation: Option<std::sync::Weak<crate::execution_engine::background::BackgroundWork>>,
-    responded: bool,
     route: Option<RouteTicket>,
-    feedback: RouteOutcome,
+}
+
+impl State {
+    /// A budget exit and a kill can have the same HTTP status and limit.
+    /// The slice measurement distinguishes them even after a disconnect.
+    fn feedback(&self) -> RouteOutcome {
+        use isoplane_contracts::outcome::BudgetEnd;
+        match (self.outcome, self.record.budget_end()) {
+            (Some((TerminalReason::CancellationGraceExpired, _)), _)
+            | (_, Some(BudgetEnd::Killed)) => RouteOutcome::Killed,
+            (Some((TerminalReason::Success, _)), None) => RouteOutcome::Completed,
+            _ => RouteOutcome::Neutral,
+        }
+    }
 }
 
 /// A single accepted invocation and its attribution record. The reactor
@@ -204,10 +216,8 @@ impl InvocationOwner {
                 record: ExecutionRecord::default(),
                 outcome: None,
                 donation: None,
-                responded: false,
-                deferred: None,
+                reply: ReplyState::Waiting,
                 route: None,
-                feedback: RouteOutcome::Neutral,
             }),
         }))
     }
@@ -302,11 +312,6 @@ impl InvocationOwner {
 
     fn add_slice(&self, outcome: &SliceReport) {
         let mut state = self.state.lock();
-        state.feedback = match outcome.completion {
-            Completion::BudgetKill => RouteOutcome::Killed,
-            Completion::Done => RouteOutcome::Completed,
-            _ => RouteOutcome::Neutral,
-        };
         self.accounting.charge(&mut state.record, outcome);
         if outcome.trap.as_ref().is_some_and(|trap| {
             trap.kind == isoplane_sandbox::wasm_sandbox::GuestTrap::ClockFailure
@@ -363,29 +368,22 @@ impl InvocationOwner {
 
     fn handoff(&self, reply: ReplyHandoff) {
         let mut state = self.state.lock();
-        if state.responded {
+        if !matches!(state.reply, ReplyState::Waiting) {
             return;
         }
-        state.responded = true;
-        let cooldown = state.route.is_some()
-            && (state.feedback == RouteOutcome::Killed
-                || matches!(
-                    state.outcome,
-                    Some((TerminalReason::CancellationGraceExpired, _))
-                ));
-        // The next request must observe the cooldown or the released
-        // debug turn. Streamed headers and intermediate writes stay live.
-        let single_use = self.entry.single_use() && reply.completion() != Completion::Parked;
-        if !state.record.closing() && (cooldown || single_use) {
-            state.deferred = Some(Box::new(reply));
-            return;
+        if !state.record.closing() {
+            if self.entry.single_use() && reply.completion() != Completion::Parked {
+                state.reply = ReplyState::AfterTurn(Box::new(reply));
+                return;
+            }
+            if state.route.is_some() && state.feedback() == RouteOutcome::Killed {
+                state.reply = ReplyState::AfterBreaker(Box::new(reply));
+                return;
+            }
         }
+        state.reply = ReplyState::Sent;
         drop(state);
         reply.send();
-    }
-
-    fn disposed(&self) {
-        self.state.lock().feedback = RouteOutcome::Completed;
     }
 
     fn host_trap(&self, code: TrapCode) {
@@ -471,13 +469,8 @@ impl InvocationOwner {
             return;
         };
         let route = state.route.take();
-        let feedback = match (reason, state.feedback) {
-            (TerminalReason::CancellationGraceExpired, _) => RouteOutcome::Killed,
-            (TerminalReason::Success, RouteOutcome::Completed) => RouteOutcome::Completed,
-            (_, RouteOutcome::Completed) => RouteOutcome::Neutral,
-            (_, feedback) => feedback,
-        };
-        let mut deferred = state.deferred.take();
+        let feedback = state.feedback();
+        let reply = state.reply.release();
         let _ownership = state.ownership.take();
         let receipt = state.receipt.take();
         let recipient = state.donation.take();
@@ -486,11 +479,14 @@ impl InvocationOwner {
         if let Some(ticket) = route {
             ticket.record(feedback);
         }
-        if !self.entry.single_use() {
-            if let Some(reply) = deferred.take() {
+        let after_turn = match reply {
+            ReplyState::AfterBreaker(reply) => {
                 reply.send();
+                None
             }
-        }
+            ReplyState::AfterTurn(reply) => Some(reply),
+            ReplyState::Waiting | ReplyState::Sent => None,
+        };
         let mut measured = self.accounting.finish(record);
         if let (Some(pool), Some(credit)) = (
             recipient.and_then(|weak| weak.upgrade()),
@@ -511,7 +507,7 @@ impl InvocationOwner {
         }
         // Dropping the receipt above ends execution's share. The HTTP
         // body retains its own share until delivery or abandonment.
-        if let Some(reply) = deferred {
+        if let Some(reply) = after_turn {
             reply.send();
         }
     }

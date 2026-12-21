@@ -382,6 +382,10 @@ impl ExecutionRecord {
         self.usage.limit
     }
 
+    pub(super) fn budget_end(&self) -> Option<BudgetEnd> {
+        self.usage.grace_end
+    }
+
     #[cfg(any(test, feature = "test-util"))]
     pub(super) fn usage(&self) -> Usage {
         self.usage

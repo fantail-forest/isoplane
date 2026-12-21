@@ -242,12 +242,7 @@ impl InvocationCompletion {
         };
         match decide(completion, streaming) {
             DispatchEnd::Parked | DispatchEnd::RetainedForStreaming => self.park_after_slice(slot),
-            DispatchEnd::Release(Reuse::Eligible) => {
-                if completion == Completion::Done {
-                    owner.disposed();
-                }
-                self.finish_request(slot, owner)
-            }
+            DispatchEnd::Release(Reuse::Eligible) => self.finish_request(slot, owner),
             DispatchEnd::Release(Reuse::Retire) => {
                 self.finish_and_release(slot, entry, did, Reuse::Retire)
             }
