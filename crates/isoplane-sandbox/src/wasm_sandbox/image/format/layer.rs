@@ -211,27 +211,39 @@ pub(in crate::wasm_sandbox::image) enum LayerKind {
     Over,
 }
 
-/// Maps a layer's own baseline file and, for a layer over a base, the base's.
-/// Returns the layer's own source, for layers captured over this one.
+/// Only packed layers need a mapping. Overlays inherit the source already
+/// pinned by the selected base, even if the active publication changes.
 #[cfg(target_os = "linux")]
 pub(super) fn from_file(
     file: std::fs::File,
     image: &MemoryLayer,
-    base: Option<&wasmtime::CowMemorySource>,
-) -> Result<super::super::MappedLayer> {
+    base: Option<&TemplateImage>,
+) -> Result<Option<super::super::MappedLayer>> {
+    if !image.is_layer() {
+        return Ok(None);
+    }
+    let base = match base {
+        Some(template) => Some(template.inner.mapped_layer().ok_or(PreparedError::Invalid(
+            "a base template must map its baseline",
+        ))?),
+        None => None,
+    };
     // SAFETY: callers provide the same verified immutable descriptor used for admission;
     // the source retains it and its mapping through every image and allocator slot that
     // references it.
     let own = unsafe { wasmtime::CowMemorySource::from_file(file) }
         .map_err(|error| PreparedError::Engine(error.into()))?;
     let (sources, extents) = match base {
-        Some(base) => (vec![base.clone(), own.clone()], image.layer_extents(1)),
+        Some(base) => (
+            vec![base.source.clone(), own.clone()],
+            image.layer_extents(1),
+        ),
         None => (vec![own.clone()], image.layer_extents(0)),
     };
     let mapped = wasmtime::CowMemoryImage::from_sources(&sources, image.len(), extents)
         .map_err(|error| PreparedError::Engine(error.into()))?;
-    Ok(super::super::MappedLayer {
+    Ok(Some(super::super::MappedLayer {
         image: mapped,
         source: own,
-    })
+    }))
 }

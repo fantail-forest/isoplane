@@ -230,25 +230,18 @@ impl ImageReader<'_> {
         let image = self
             .target
             .contents(ImageStorage::Owned(baseline.clone()), base, &state)?;
-        let native_hash = manifest.files[0].hash;
-        let held = match base {
-            Some(base) => Some(base.inner.native.clone()),
-            None => self.natives.get(&native_hash),
-        };
-        let native = match held {
-            Some(held) => held,
-            None => {
-                let mut copy = native::NativeCopy::new()
-                    .map_err(|error| PreparedError::Engine(error.into()))?;
-                copy.write_all(native)
-                    .map_err(|error| PreparedError::Engine(error.into()))?;
-                // SAFETY: the bytes hash to what the product's manifest records, and a
-                // product comes only from this engine's own capture or its trusted builder.
-                let module = unsafe { copy.deserialize(self.natives) }
-                    .map_err(|error| PreparedError::Engine(error.into()))?;
-                self.natives.insert(native_hash, module)?
-            }
-        };
+        let selected = self
+            .natives
+            .select(manifest, base, NativeLoad::ShareVerified);
+        let native = selected.resolve(|| {
+            let mut copy =
+                native::NativeCopy::new().map_err(|error| PreparedError::Engine(error.into()))?;
+            copy.write_all(native)
+                .map_err(|error| PreparedError::Engine(error.into()))?;
+            // SAFETY: the bytes match the verified manifest of a local capture or trusted builder.
+            unsafe { copy.deserialize(self.natives) }
+                .map_err(|error| PreparedError::Engine(error.into()))
+        })?;
         TemplateImage::restore(
             self.platform,
             native,
@@ -275,18 +268,13 @@ impl ImageReader<'_> {
             base,
             native,
         } = selection.verify(directory, self.target)?;
-        let native_hash = manifest.files[0].hash;
-        let held = match base {
-            Some(base) => Some(base.inner.native.clone()),
-            None if native == NativeLoad::VerifyPublication => None,
-            None => self.natives.get(&native_hash),
-        };
+        let selected = self.natives.select(&manifest, base, native);
         let files::Verified {
             native,
             baseline,
             state,
             working_set,
-        } = files::open_verified(directory, &manifest, held.is_none(), prefetch)?;
+        } = files::open_verified(directory, &manifest, selected.needs_payload(), prefetch)?;
         #[cfg(target_os = "linux")]
         // SAFETY: the provider keeps the backing immutable. The image
         // watches it for the lifetime of the mapping.
@@ -294,38 +282,19 @@ impl ImageReader<'_> {
         #[cfg(not(target_os = "linux"))]
         let baseline = ImageStorage::Owned(baseline.into_bytes());
         let image = self.target.contents(baseline, base, &state)?;
-        let native = match (held, native) {
-            (Some(held), _) => held,
-            (None, Some(native)) => {
-                let module = tracing::info_span!("template_native_deserialize")
-                    .in_scope(|| {
-                        // SAFETY: the caller guarantees controlled local compiler origin; the verified
-                        // private copy holds exactly the payload recorded in the manifest.
-                        unsafe { native.deserialize(self.natives) }
-                    })
-                    .map_err(|e| PreparedError::Engine(e.into()))?;
-                self.natives.insert(native_hash, module)?
-            }
-            (None, None) => return Err(PreparedError::Invalid("native payload was not verified")),
-        };
+        let native = selected.resolve(|| {
+            let verified =
+                native.ok_or(PreparedError::Invalid("native payload was not verified"))?;
+            tracing::info_span!("template_native_deserialize")
+                .in_scope(|| {
+                    // SAFETY: the caller guarantees controlled local compiler origin; the verified
+                    // private copy holds exactly the payload recorded in the manifest.
+                    unsafe { verified.deserialize(self.natives) }
+                })
+                .map_err(|e| PreparedError::Engine(e.into()))
+        })?;
         #[cfg(target_os = "linux")]
-        let layer = if image.is_layer() {
-            let base_source = match base {
-                Some(base) => Some(
-                    &base
-                        .inner
-                        .mapped_layer()
-                        .ok_or(PreparedError::Invalid(
-                            "a base template must map its baseline",
-                        ))?
-                        .source,
-                ),
-                None => None,
-            };
-            Some(layer::from_file(layer_file, &image, base_source)?)
-        } else {
-            None
-        };
+        let layer = layer::from_file(layer_file, &image, base)?;
         working_set.warm()?;
         let files = FileBacking {
             #[cfg(target_os = "linux")]

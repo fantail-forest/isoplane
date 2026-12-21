@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Weak};
 
-use crate::wasm_sandbox::store::context::StoreState;
+use super::{Manifest, NativeLoad, PreparedError, Result};
+use crate::wasm_sandbox::{image::TemplateImage, store::context::StoreState};
 
 /// Imports are functions defined for every store. Link once per verified
 /// module. Every activation supplies fresh store data and guest memory.
@@ -40,31 +41,65 @@ impl NativeIndex {
         ))
     }
 
-    /// The module a live template already holds for `hash`.
-    pub(super) fn get(&self, hash: &[u8; 32]) -> Option<Arc<LinkedModule>> {
-        let mut modules = self.modules.lock();
-        let native = modules.get(hash).and_then(Weak::upgrade);
-        if native.is_none() {
-            modules.remove(hash);
+    /// Overlays use their selected baseline. A whole publication has to
+    /// prove that its own native payload can be loaded on restart.
+    pub(super) fn select(
+        &self,
+        manifest: &Manifest,
+        base: Option<&TemplateImage>,
+        policy: NativeLoad,
+    ) -> NativeSelection<'_> {
+        let hash = manifest.files[0].hash;
+        let held = match base {
+            Some(base) => Some(base.inner.native.clone()),
+            None if policy == NativeLoad::VerifyPublication => None,
+            None => {
+                let mut modules = self.modules.lock();
+                let module = modules.get(&hash).and_then(Weak::upgrade);
+                if module.is_none() {
+                    modules.remove(&hash);
+                }
+                module
+            }
+        };
+        NativeSelection {
+            index: self,
+            hash,
+            held,
         }
-        native
+    }
+}
+
+/// Pin a hit through verification of the other payloads. A miss binds
+/// insertion to the same engine and digest, without holding the index lock.
+pub(super) struct NativeSelection<'a> {
+    index: &'a NativeIndex,
+    hash: [u8; 32],
+    held: Option<Arc<LinkedModule>>,
+}
+
+impl NativeSelection<'_> {
+    pub(super) fn needs_payload(&self) -> bool {
+        self.held.is_none()
     }
 
-    /// Indexes a module deserialized from verified bytes that hashed to
-    /// `hash`. When a concurrent load indexed the same payload first, returns
-    /// that module and drops this one.
-    pub(super) fn insert(
-        &self,
-        hash: [u8; 32],
-        module: wasmtime::Module,
-    ) -> super::Result<Arc<LinkedModule>> {
-        let native = self.link(&module).map_err(super::PreparedError::Engine)?;
-        let mut modules = self.modules.lock();
-        if let Some(native) = modules.get(&hash).and_then(Weak::upgrade) {
-            return Ok(native);
+    pub(super) fn resolve(
+        self,
+        deserialize: impl FnOnce() -> Result<wasmtime::Module>,
+    ) -> Result<Arc<LinkedModule>> {
+        if let Some(held) = self.held {
+            return Ok(held);
+        }
+        let native = self
+            .index
+            .link(&deserialize()?)
+            .map_err(PreparedError::Engine)?;
+        let mut modules = self.index.modules.lock();
+        if let Some(winner) = modules.get(&self.hash).and_then(Weak::upgrade) {
+            return Ok(winner);
         }
         modules.retain(|_, native| native.strong_count() > 0);
-        modules.insert(hash, Arc::downgrade(&native));
+        modules.insert(self.hash, Arc::downgrade(&native));
         Ok(native)
     }
 }
@@ -73,14 +108,14 @@ impl NativeIndex {
 /// maps is exactly the bytes it hashed and none of it pages in from storage:
 /// a failed page-in of code cannot be contained to the guest running it.
 #[cfg(target_os = "linux")]
-pub(crate) struct NativeCopy(std::fs::File);
+pub(super) struct NativeCopy(std::fs::File);
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) struct NativeCopy(Vec<u8>);
+pub(super) struct NativeCopy(Vec<u8>);
 
 #[cfg(target_os = "linux")]
 impl NativeCopy {
-    pub(crate) fn new() -> std::io::Result<Self> {
+    pub(super) fn new() -> std::io::Result<Self> {
         use std::os::fd::FromRawFd;
         // SAFETY: the NUL-terminated name is valid and the flags request a new owned descriptor.
         let descriptor = unsafe {
@@ -129,7 +164,7 @@ impl NativeCopy {
 
 #[cfg(not(target_os = "linux"))]
 impl NativeCopy {
-    pub(crate) fn new() -> std::io::Result<Self> {
+    pub(super) fn new() -> std::io::Result<Self> {
         Ok(Self(Vec::new()))
     }
 
