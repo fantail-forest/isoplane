@@ -14,7 +14,9 @@ use wasmtime::{Engine, Module};
 mod baseline;
 pub use baseline::{RuntimeCode, RuntimeInitialization};
 mod compilation;
-pub use compilation::{CompilerInput, NativeInputError, PrecompiledTemplate, ARTIFACT_FORMAT};
+pub use compilation::{
+    CompilerInput, NativeArtifact, NativeInputError, PrecompiledTemplate, ARTIFACT_FORMAT,
+};
 mod probe;
 
 /// Sandbox construction stops at the first failed phase, before admitting work.

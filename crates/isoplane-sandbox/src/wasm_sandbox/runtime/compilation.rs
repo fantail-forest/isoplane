@@ -138,55 +138,9 @@ impl CompilerInput<'_> {
         Ok(PrecompiledTemplate { meta, cwasm })
     }
 
-    /// Load a template by mapping its compiled artifact, so the code and the
-    /// memory image are page cache rather than a private copy per process.
-    ///
-    /// Stream the digest check and map the same open file without retaining
-    /// a second copy of the module in memory.
-    ///
-    /// # Safety
-    /// The caller must establish that `meta` came from a trusted run of
-    /// [`CompilerInput::precompile`]. The file must remain immutable for the
-    /// entire lifetime of the module and its instances.
-    pub unsafe fn deserialize_file(
-        &self,
-        meta: &[u8],
-        cwasm_path: &std::path::Path,
-    ) -> Result<CompiledModule, NativeInputError> {
-        let meta = self.metadata(meta)?;
-        let file = native_file(cwasm_path)
-            .with_context(|| format!("opening {}", cwasm_path.display()))
-            .map_err(NativeInputError::Io)?;
-        let hash = blake3::Hasher::new()
-            .update_reader(&file)
-            .with_context(|| format!("reading {}", cwasm_path.display()))
-            .map_err(NativeInputError::Io)?
-            .finalize();
-        if *hash.as_bytes() != meta.cwasm_hash {
-            return Err(NativeInputError::Corrupt(anyhow::anyhow!(
-                "{} does not match the hash in its metadata; the artifact was tampered with or \
-                 truncated and will not be mapped",
-                cwasm_path.display()
-            )));
-        }
-        // SAFETY: the caller vouches for the metadata and immutability.
-        // Map the very file we checked, using the full file from offset zero.
-        let module =
-            unsafe { wasmtime::Module::deserialize_open_file(&self.sandbox.stores.engine, file) }
-                .map_err(anyhow::Error::from)
-                .with_context(|| format!("mapping precompiled template {}", cwasm_path.display()))
-                .map_err(NativeInputError::engine)?;
-        self.inspect(module)
-            .map(CompiledModule::new)
-            .map_err(NativeInputError::engine)
-    }
-
-    /// Validate a sidecar left by a partial publication before compiling the missing code.
-    pub fn check_native_input(&self, bytes: &[u8]) -> Result<(), NativeInputError> {
-        self.metadata(bytes).map(drop)
-    }
-
-    fn metadata(&self, bytes: &[u8]) -> Result<ArtifactMeta, NativeInputError> {
+    /// Decode the sidecar before starting any missing compilation. The
+    /// result can load code only for this input and this engine.
+    pub fn check_native_input(&self, bytes: &[u8]) -> Result<NativeArtifact<'_>, NativeInputError> {
         let meta: ArtifactMeta = postcard::from_bytes(bytes)
             .context("decoding artifact metadata")
             .map_err(NativeInputError::Corrupt)?;
@@ -197,7 +151,10 @@ impl CompilerInput<'_> {
         }
         self.require_compatible(&meta)
             .map_err(NativeInputError::Incompatible)?;
-        Ok(meta)
+        Ok(NativeArtifact {
+            input: self,
+            cwasm_hash: meta.cwasm_hash,
+        })
     }
 
     fn require_compatible(&self, meta: &ArtifactMeta) -> Result<()> {
@@ -230,6 +187,57 @@ impl CompilerInput<'_> {
             bail!("template artifact does not match the admitted compiler input");
         }
         Ok(())
+    }
+}
+
+/// A checked compiler sidecar tied to one admitted input. The cache
+/// owns its paths, while only the issuing sandbox can map the code.
+pub struct NativeArtifact<'a> {
+    input: &'a CompilerInput<'a>,
+    cwasm_hash: [u8; 32],
+}
+
+impl NativeArtifact<'_> {
+    /// Map compiled code and its memory image from the page cache.
+    ///
+    /// Stream the digest check and map the same open file without retaining
+    /// a second copy of the module in memory.
+    ///
+    /// # Safety
+    /// The checked metadata must come from a trusted run of
+    /// [`CompilerInput::precompile`]. The file must remain immutable for the
+    /// entire lifetime of the module and its instances.
+    pub unsafe fn deserialize_file(
+        &self,
+        cwasm_path: &std::path::Path,
+    ) -> Result<CompiledModule, NativeInputError> {
+        let file = native_file(cwasm_path)
+            .with_context(|| format!("opening {}", cwasm_path.display()))
+            .map_err(NativeInputError::Io)?;
+        let hash = blake3::Hasher::new()
+            .update_reader(&file)
+            .with_context(|| format!("reading {}", cwasm_path.display()))
+            .map_err(NativeInputError::Io)?
+            .finalize();
+        if *hash.as_bytes() != self.cwasm_hash {
+            return Err(NativeInputError::Corrupt(anyhow::anyhow!(
+                "{} does not match the hash in its metadata; the artifact was tampered with or \
+                 truncated and will not be mapped",
+                cwasm_path.display()
+            )));
+        }
+        // SAFETY: the caller vouches for the metadata and immutability.
+        // Map the very file we checked, using the full file from offset zero.
+        let module = unsafe {
+            wasmtime::Module::deserialize_open_file(&self.input.sandbox.stores.engine, file)
+        }
+        .map_err(anyhow::Error::from)
+        .with_context(|| format!("mapping precompiled template {}", cwasm_path.display()))
+        .map_err(NativeInputError::engine)?;
+        self.input
+            .inspect(module)
+            .map(CompiledModule::new)
+            .map_err(NativeInputError::engine)
     }
 }
 

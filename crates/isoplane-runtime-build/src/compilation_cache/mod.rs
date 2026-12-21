@@ -138,10 +138,8 @@ impl CompilationCache<std::path::PathBuf> {
 
     fn open(&self) -> Result<Option<retention::Retention>, CacheError> {
         let directory = &self.scope;
-        match std::fs::symlink_metadata(directory) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(CacheError::Io(error.into())),
-            Ok(_) => check_cache_path(directory, true).map_err(CacheError::Corrupt)?,
+        if !cache_path_exists(directory, true)? {
+            return Ok(None);
         }
         let marker = directory.join(".storage.lock");
         match std::fs::symlink_metadata(&marker) {
@@ -274,7 +272,7 @@ impl NativeStorage {
         let paths = ArtifactPaths::new(dir, &Self::key(engine, template_wasm));
         let artifact = engine.precompile(template_wasm)?;
         Self::create_directory(dir)?;
-        check_cache_path(dir, true)?;
+        check_directory(dir)?;
         write_atomic(&paths.meta, &artifact.meta)?;
         write_atomic(&paths.cwasm, &artifact.cwasm)?;
         Ok(paths)
@@ -315,7 +313,7 @@ impl NativeStorage {
         directory: std::path::PathBuf,
     ) -> Result<Self, CacheError> {
         Self::create_directory(&directory).map_err(CacheError::Io)?;
-        check_cache_path(&directory, true).map_err(CacheError::Io)?;
+        check_directory(&directory)?;
         Ok(Self {
             directory: directory
                 .canonicalize()
@@ -412,49 +410,44 @@ impl CompilationCache<NativeStorage> {
     }
 
     fn lookup(&self, input: CompilerInput<'_>) -> Result<CompilationOutput, CacheError> {
-        check_cache_path(&self.scope.directory, true).map_err(CacheError::Io)?;
         let paths = ArtifactPaths::new(
             &self.scope.directory,
             &Self::artifact_key(input.digest(), input.fingerprint()),
         );
-        let mut present = true;
-        for path in [&paths.meta, &paths.cwasm] {
-            match std::fs::symlink_metadata(path) {
-                Ok(_) => check_cache_path(path, false).map_err(CacheError::Corrupt)?,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => present = false,
-                Err(error) => return Err(CacheError::Io(error.into())),
-            }
-        }
-        let compilation = if present {
+        let (sidecar, code) = retry_io(|| {
+            check_directory(&self.scope.directory)?;
+            Ok((
+                cache_path_exists(&paths.meta, false)?,
+                cache_path_exists(&paths.cwasm, false)?,
+            ))
+        })?;
+        let read = || {
+            let bytes =
+                retry_io(|| std::fs::read(&paths.meta).map_err(|e| CacheError::Io(e.into())))?;
+            input.check_native_input(&bytes).map_err(CacheError::from)
+        };
+        // A present sidecar must match before compilation, even if the
+        // native file is missing. Keep its check through the final mapping.
+        let checked = sidecar.then(read).transpose()?;
+        let compilation = if sidecar && code {
             Compilation::Reused
         } else {
-            // A partial publication can be completed only with identical
-            // bytes. Verify an existing sidecar before starting the compiler.
-            if paths
-                .meta
-                .try_exists()
-                .map_err(|e| CacheError::Io(e.into()))?
-            {
-                input.check_native_input(
-                    &std::fs::read(&paths.meta).map_err(|e| CacheError::Io(e.into()))?,
-                )?;
-            }
             let artifact = input
                 .precompile()
                 .map_err(|error| CacheError::Compile(error.into()))?;
-            for (path, bytes) in [
-                (&paths.meta, &artifact.meta),
-                (&paths.cwasm, &artifact.cwasm),
-            ] {
-                write_atomic(path, bytes)?;
-            }
+            retry_io(|| write_atomic(&paths.meta, &artifact.meta))?;
+            retry_io(|| write_atomic(&paths.cwasm, &artifact.cwasm))?;
             Compilation::Compiled
         };
-        let meta = std::fs::read(&paths.meta).map_err(|e| CacheError::Io(e.into()))?;
+        let artifact = match checked {
+            Some(artifact) => artifact,
+            None => read()?,
+        };
         // SAFETY: construction established the provenance of the directory.
         // Only the trusted compiler publishes files there, atomically and
         // without replacing inodes retained by active mappings.
-        let mut code = unsafe { input.deserialize_file(&meta, &paths.cwasm) }?;
+        let mut code =
+            retry_io(|| unsafe { artifact.deserialize_file(&paths.cwasm) }.map_err(Into::into))?;
         if let Some(lease) = &self.scope.backing {
             code.retain_storage(lease.clone());
         }
@@ -462,9 +455,47 @@ impl CompilationCache<NativeStorage> {
     }
 }
 
-fn check_cache_path(path: &std::path::Path, directory: bool) -> Result<()> {
+/// Retry only the interrupted storage operation on the same key and
+/// bytes. A failed write or map must not repeat compilation or lose its cost.
+fn retry_io<T>(operation: impl Fn() -> Result<T, CacheError>) -> Result<T, CacheError> {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    let result = operation();
+    if let Err(CacheError::Io(error)) = &result {
+        if error
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+            .any(|cause| matches!(cause.kind(), Interrupted | TimedOut | WouldBlock))
+        {
+            std::thread::yield_now();
+            return operation();
+        }
+    }
+    result
+}
+
+fn check_directory(path: &std::path::Path) -> Result<(), CacheError> {
     let metadata = std::fs::symlink_metadata(path)
-        .with_context(|| format!("examining compiler-owned cache {}", path.display()))?;
+        .with_context(|| format!("examining compiler-owned cache {}", path.display()))
+        .map_err(CacheError::Io)?;
+    check_cache_path(path, metadata, true).map_err(CacheError::Io)
+}
+
+fn cache_path_exists(path: &std::path::Path, directory: bool) -> Result<bool, CacheError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            check_cache_path(path, metadata, directory).map_err(CacheError::Corrupt)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(CacheError::Io(error.into())),
+    }
+}
+
+fn check_cache_path(
+    path: &std::path::Path,
+    metadata: std::fs::Metadata,
+    directory: bool,
+) -> Result<()> {
     if metadata.file_type().is_symlink()
         || (directory && !metadata.is_dir())
         || (!directory && !metadata.is_file())

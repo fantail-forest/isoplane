@@ -183,8 +183,12 @@ fn a_mapped_artifact_is_equivalent_to_the_compiled_template() {
     let paths = NativeStorage::write(&e, &wasm, &dir.path().join("private")).expect("precompile");
     let meta = std::fs::read(&paths.meta).expect("read meta");
     let input = other.fixture_compilation(&wasm).expect("compiler input");
-    // SAFETY: the metadata was written by `e` just above.
-    let err = unsafe { input.deserialize_file(&meta, &paths.cwasm) }
+    let err = input
+        .check_native_input(&meta)
+        .and_then(|artifact| {
+            // SAFETY: the metadata and immutable output came from `e` above.
+            unsafe { artifact.deserialize_file(&paths.cwasm) }
+        })
         .err()
         .expect("a differently configured engine must refuse the artifact");
     assert!(

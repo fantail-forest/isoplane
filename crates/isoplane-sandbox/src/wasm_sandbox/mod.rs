@@ -14,8 +14,8 @@ mod platform;
 mod resources;
 mod runtime;
 pub use runtime::{
-    CompilerInput, NativeInputError, PrecompiledTemplate, SandboxStartError, WasmSandbox,
-    ARTIFACT_FORMAT,
+    CompilerInput, NativeArtifact, NativeInputError, PrecompiledTemplate, SandboxStartError,
+    WasmSandbox, ARTIFACT_FORMAT,
 };
 mod store;
 mod streams;
