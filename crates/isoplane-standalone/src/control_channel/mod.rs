@@ -12,6 +12,7 @@ use isoplane_local::{
         StartupGuard,
     },
 };
+use isoplane_providers::application_metadata_source::ConfiguredHosts;
 use serde::{Deserialize, Serialize};
 use std::{io, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -113,16 +114,16 @@ pub enum ControlCause {
 #[serde(deny_unknown_fields)]
 pub struct Activation {
     owner: String,
-    hosts: Vec<String>,
+    hosts: ConfiguredHosts,
     receipt: DeploymentReceipt,
 }
 
 impl Activation {
     /// Take the receipt and copy its requested owner and ordered hosts.
-    pub fn new(owner: &str, hosts: &[String], receipt: DeploymentReceipt) -> Self {
+    pub fn new(owner: &str, hosts: &ConfiguredHosts, receipt: DeploymentReceipt) -> Self {
         Self {
             owner: owner.into(),
-            hosts: hosts.to_vec(),
+            hosts: hosts.clone(),
             receipt,
         }
     }

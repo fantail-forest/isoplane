@@ -35,7 +35,7 @@ fn config(dir: &std::path::Path) -> CommandInputs {
     cfg.apps = vec![ApplicationPolicy {
         runtime_release: None,
         manifest: toml::from_str("name = 'quotes'\nguest_memory_bytes = 134217728").unwrap(),
-        hosts: vec!["quotes.isoplane.dev".into()],
+        hosts: vec!["quotes.isoplane.dev".into()].into(),
     }];
     cfg
 }

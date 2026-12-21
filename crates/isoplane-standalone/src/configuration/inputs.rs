@@ -1,4 +1,5 @@
 use super::{ExecutionPolicy, FieldViolation};
+use isoplane_providers::application_metadata_source::ConfiguredHosts;
 use std::net::SocketAddr;
 
 use isoplane_contracts::config::{AppManifest, DEFAULT_ADMIN_PORT, DEFAULT_PROXY_PORT};
@@ -241,7 +242,7 @@ pub struct ApplicationPolicy {
     /// Policy captured with the prepared application.
     pub manifest: AppManifest,
     /// Hostnames without schemes, paths or ports.
-    pub hosts: Vec<String>,
+    pub hosts: ConfiguredHosts,
 }
 
 fn default_share() -> u8 {

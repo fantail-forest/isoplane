@@ -52,7 +52,7 @@ async fn failed_storage_beneath_one_application_fails_only_its_requests() {
     let mut cfg = config(directory.path());
     let mut ledger = cfg.apps[0].clone();
     ledger.manifest.name = "ledger".into();
-    ledger.hosts = vec!["ledger.isoplane.dev".into()];
+    ledger.hosts = vec!["ledger.isoplane.dev".into()].into();
     cfg.apps.push(ledger);
     let node = StandaloneFixture::build(cfg).expect("real node");
     let failed = baseline(directory.path(), &deploy(&node, "quotes").await);

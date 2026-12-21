@@ -62,7 +62,7 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
         .push(isoplane_standalone::testing::ApplicationPolicy {
             runtime_release: None,
             manifest: toml::from_str("name = 'quotes'\nguest_memory_bytes = 134217728").unwrap(),
-            hosts: vec!["quotes.isoplane.dev".into()],
+            hosts: vec!["quotes.isoplane.dev".into()].into(),
         });
     let node = tokio::task::spawn_blocking(move || {
         isoplane_standalone::testing::StandaloneFixture::build(cfg).unwrap()

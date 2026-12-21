@@ -5,6 +5,7 @@ use isoplane_execution::execution_engine::PreparationAccess;
 use isoplane_local::catalog::{
     DeploymentInstallation, InstallationLease, OfflineSelection, StagedRevision,
 };
+use isoplane_providers::application_metadata_source::ConfiguredHosts;
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
@@ -155,7 +156,7 @@ impl DeploymentProducer {
         stage: StagedRevision,
         report: PreparationReport,
         owner: &str,
-        hosts: &[String],
+        hosts: &ConfiguredHosts,
         stop: &CancellationToken,
     ) -> Result<DeployReport, DeployError> {
         let selection = self

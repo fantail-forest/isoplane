@@ -1,10 +1,11 @@
 //! Verify publication requests before handing the table an exact registration
 //! and the complete, ordered, normalized host set.
-use super::{normalized, RouteError, RoutePublication, RouteTable, StartupGuard};
+use super::{RouteError, RoutePublication, RouteTable, StartupGuard};
 use crate::artifacts::{DeploymentReceipt, RegistrationPin};
 use crate::catalog::{DeploymentRecords, RecordError};
 use isoplane_contracts::identity::DeploymentId;
 use isoplane_contracts::lifecycle::RevisionRegistration;
+use isoplane_providers::application_metadata_source::ConfiguredHosts;
 use std::sync::Arc;
 
 /// Verified command data. Registration generations are never caller inputs.
@@ -13,7 +14,7 @@ pub struct PublicationIntent {
     /// Installation owner named by the deployment command.
     pub owner: String,
     /// Complete host list from the application policy, in configuration order.
-    pub hosts: Vec<String>,
+    pub hosts: ConfiguredHosts,
     /// Exact publication offered for activation.
     pub receipt: DeploymentReceipt,
 }
@@ -110,12 +111,12 @@ impl RoutePublication {
         }
     }
 
-    fn hosts(&self, intent: &PublicationIntent) -> Result<Vec<String>, PublicationError> {
+    fn hosts<'a>(&self, intent: &'a PublicationIntent) -> Result<&'a [String], PublicationError> {
         let owner = self.routes.owner()?;
         if owner.trim().is_empty() || owner != intent.owner {
             return Err(PublicationError::Denied);
         }
-        Ok(normalized(&intent.hosts)?)
+        intent.hosts.checked().ok_or(PublicationError::InvalidHosts)
     }
 
     /// Check for an exact repeat before registering a candidate. A new route has no
@@ -125,7 +126,7 @@ impl RoutePublication {
         intent: &PublicationIntent,
     ) -> Result<Option<RouteStatus>, PublicationError> {
         let hosts = self.hosts(intent)?;
-        self.routes.repeated(intent, &hosts)
+        self.routes.repeated(intent, hosts)
     }
 
     /// Transfer a candidate registration to the route table under the matching publication
@@ -211,7 +212,7 @@ impl RoutePublication {
         {
             return Err(PublicationError::Stale);
         }
-        Ok(hosts)
+        Ok(hosts.to_vec())
     }
 
     /// Stop issuing pins before joining outstanding durable writes. No task

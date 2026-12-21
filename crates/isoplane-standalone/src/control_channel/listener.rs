@@ -83,7 +83,7 @@ impl CommandListener {
         if owner != self.installed.owner {
             return Err(ControlCause::Owner.into());
         }
-        ServerConfiguration::routes([(&receipt.manifest, hosts.as_slice())], self.memory_ceiling)
+        ServerConfiguration::routes([(&receipt.manifest, &hosts)], self.memory_ceiling)
             .map_err(ControlCause::from)?;
         self.installed.check_runtime(&receipt)?;
         let intent = PublicationIntent {

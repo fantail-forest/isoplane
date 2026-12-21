@@ -49,7 +49,7 @@ pub fn bare_config(dir: &std::path::Path) -> CommandInputs {
     cfg.apps = vec![ApplicationPolicy {
         runtime_release: None,
         manifest: manifest("quotes"),
-        hosts: vec!["quotes.isoplane.dev".into()],
+        hosts: vec!["quotes.isoplane.dev".into()].into(),
     }];
     cfg
 }

@@ -13,6 +13,7 @@ pub(crate) mod offline;
 mod releases;
 pub use releases::RuntimeRelease;
 mod profile;
+use isoplane_providers::application_metadata_source::ConfiguredHosts;
 pub(crate) use profile::initialization_network;
 use std::{
     collections::BTreeSet,
@@ -158,10 +159,7 @@ impl ServerConfiguration {
     ) -> Result<ValidatedConfiguration, ConfigurationError> {
         Self::limits(&inputs)?;
         Self::routes(
-            inputs
-                .apps
-                .iter()
-                .map(|app| (&app.manifest, app.hosts.as_slice())),
+            inputs.apps.iter().map(|app| (&app.manifest, &app.hosts)),
             inputs.engine.memory_limit_mib << 20,
         )?;
         for app in &inputs.apps {
@@ -255,11 +253,13 @@ impl ServerConfiguration {
     /// and live receipts. Only the operator supplies runtime release pins.
     pub(crate) fn routes<'a>(
         applications: impl IntoIterator<
-            Item = (&'a isoplane_contracts::config::AppManifest, &'a [String]),
+            Item = (
+                &'a isoplane_contracts::config::AppManifest,
+                &'a ConfiguredHosts,
+            ),
         >,
         memory_ceiling: u64,
     ) -> Result<(), ConfigurationError> {
-        use isoplane_providers::application_metadata_source::RouteKey;
         let mut hosts = std::collections::HashMap::new();
         let mut names = BTreeSet::new();
         for (manifest, routes) in applications {
@@ -269,19 +269,19 @@ impl ServerConfiguration {
                     manifest.name
                 )));
             }
-            if manifest.name.trim().is_empty() || routes.is_empty() {
+            if manifest.name.trim().is_empty() || routes.entries().len() == 0 {
                 return Err(FieldViolation::Routing(
                     "each application needs a name and at least one host".into(),
                 )
                 .into());
             }
-            for host in routes {
-                let normalized = RouteKey::configured(host).ok_or_else(|| {
+            for name in routes.entries() {
+                let host = name.map_err(|host| {
                     FieldViolation::Routing(format!(
                         "invalid host {host:?}, supply a hostname without a scheme, path or port"
                     ))
                 })?;
-                if let Some(previous) = hosts.insert(normalized, &manifest.name) {
+                if let Some(previous) = hosts.insert(host, &manifest.name) {
                     return Err(ConfigurationError::Conflict(format!(
                         "host `{host}` is repeated by `{previous}` and `{}`",
                         manifest.name

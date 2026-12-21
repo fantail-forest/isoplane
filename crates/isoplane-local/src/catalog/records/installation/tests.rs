@@ -261,7 +261,7 @@ fn pending_selection_owns_the_checked_bytes_until_a_single_commit() {
         .registration();
     let mut intent = PublicationIntent {
         owner: "owner".into(),
-        hosts: vec!["app.local".into()],
+        hosts: vec!["app.local".into()].into(),
         receipt: one.clone(),
     };
     let pending = records.prepare_selection(&intent, &pin).unwrap();
@@ -697,7 +697,7 @@ fn a_changed_lease_blocks_a_pending_commit() {
         .registration();
     let intent = PublicationIntent {
         owner: "owner".into(),
-        hosts: vec!["app.local".into()],
+        hosts: vec!["app.local".into()].into(),
         receipt,
     };
     let pending = records.prepare_selection(&intent, &pin).unwrap();
@@ -737,7 +737,7 @@ fn a_later_claim_of_the_same_artifact_does_not_revive_an_abandoned_decision() {
         .registration();
     let intent = PublicationIntent {
         owner: "owner".into(),
-        hosts: vec!["app.local".into()],
+        hosts: vec!["app.local".into()].into(),
         receipt,
     };
     let abandoned = records.prepare_selection(&intent, &initial).unwrap();

@@ -149,7 +149,7 @@ mod tests {
         config.apps.push(crate::configuration::ApplicationPolicy {
             runtime_release: None,
             manifest: manifest.clone(),
-            hosts: vec![hostname.clone()],
+            hosts: vec![hostname.clone()].into(),
         });
         config.data_dir = directory.path().to_path_buf();
         config.engine.max_instances = 2;

@@ -7,7 +7,7 @@ async fn delimiter_collisions_cannot_substitute_another_applications_module() {
     let mut config = common::config(directory.path());
     let mut second = config.apps[0].clone();
     second.manifest.name = "quotes@team".into();
-    second.hosts = vec!["second.example".into()];
+    second.hosts = vec!["second.example".into()].into();
     config.apps.push(second);
     let node = isoplane_standalone::testing::StandaloneFixture::build(config).unwrap();
     for (app, version, status) in [("quotes", "team@v1", 201), ("quotes@team", "v1", 202)] {

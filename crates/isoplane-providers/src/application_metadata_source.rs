@@ -29,6 +29,67 @@ impl RouteKey {
     }
 }
 
+/// Host names decoded from the operator configuration or an activation frame.
+/// Preserve order and defer the first diagnostic until the caller has checked
+/// the installation owner and the preceding policy fields.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(from = "Vec<String>")]
+pub struct ConfiguredHosts {
+    names: Vec<String>,
+    invalid: Option<usize>,
+    repeated: bool,
+}
+
+impl From<Vec<String>> for ConfiguredHosts {
+    fn from(mut names: Vec<String>) -> Self {
+        let mut unique = std::collections::HashSet::with_capacity(names.len());
+        let mut invalid = None;
+        let mut repeated = false;
+        for (i, name) in names.iter_mut().enumerate() {
+            let Some(key) = RouteKey::configured(name) else {
+                invalid = Some(i);
+                break;
+            };
+            *name = key;
+            if !unique.insert(name.as_str()) {
+                repeated = true;
+            }
+        }
+        Self {
+            names,
+            invalid,
+            repeated,
+        }
+    }
+}
+
+impl serde::Serialize for ConfiguredHosts {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.names.serialize(serializer)
+    }
+}
+
+impl ConfiguredHosts {
+    /// Visit the configured names in order for cross-application conflict checks.
+    /// An invalid entry carries the rejected text for the configuration diagnostic.
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = Result<&str, &str>> {
+        let len = self.invalid.map_or(self.names.len(), |last| last + 1);
+        self.names[..len].iter().enumerate().map(|(i, name)| {
+            if self.invalid == Some(i) {
+                Err(name.as_str())
+            } else {
+                Ok(name.as_str())
+            }
+        })
+    }
+
+    /// The complete normalized list is available only for a nonempty,
+    /// syntactically valid set with no duplicate names.
+    pub fn checked(&self) -> Option<&[String]> {
+        (!self.names.is_empty() && self.invalid.is_none() && !self.repeated).then_some(&self.names)
+    }
+}
+
 /// Parses request authority without confusing an IPv6 colon for a port separator.
 fn hostname(value: &str) -> Option<String> {
     if value.is_empty()

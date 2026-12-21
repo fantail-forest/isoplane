@@ -68,7 +68,7 @@ fn config(directory: &std::path::Path) -> CommandInputs {
     });
     let mut ledger = config.apps[0].clone();
     ledger.manifest.name = "ledger".into();
-    ledger.hosts = vec!["ledger.example".into()];
+    ledger.hosts = vec!["ledger.example".into()].into();
     config.apps.push(ledger);
     config
 }
@@ -165,7 +165,7 @@ async fn first_activation_that_cannot_commit_restores_the_previous_hosts_and_ver
     deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("alpha")).await;
     let previous = selection_bytes(&config, "quotes");
     let running = Serving::start(config.clone()).await;
-    config.apps[0].hosts = vec!["candidate.example".into()];
+    config.apps[0].hosts = vec!["candidate.example".into()].into();
     deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("beta")).await;
     let selected = config.data_dir.join("selected");
     let saved = config.data_dir.join("saved");
@@ -324,7 +324,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     );
     let mut conflicting = config.clone();
     conflicting.apps.retain(|app| app.manifest.name == "quotes");
-    conflicting.apps[0].hosts = vec!["ledger.example".into()];
+    conflicting.apps[0].hosts = vec!["ledger.example".into()].into();
     assert!(
         isoplane_standalone::testing::DeploymentProducer::deploy(
             isoplane_standalone::testing::DeployRequest {
@@ -592,7 +592,7 @@ async fn publication_replay_checks_the_complete_selection_and_supersession_rolls
     let directory = common::private_directory().unwrap();
     let mut config = config(directory.path());
     config.apps.truncate(1);
-    config.apps[0].hosts = vec!["first.test".into(), "old.test".into()];
+    config.apps[0].hosts = vec!["first.test".into(), "old.test".into()].into();
     let initial = isoplane_fixtures::mono_package("alpha");
     let replacement = isoplane_fixtures::mono_package("beta");
     deploy_bundle(&config, "quotes", &initial).await;
@@ -600,7 +600,7 @@ async fn publication_replay_checks_the_complete_selection_and_supersession_rolls
     let selected: serde_json::Value = serde_json::from_slice(&original).unwrap();
     let mut intent = PublicationIntent {
         owner: config.owner.clone(),
-        hosts: vec!["OLD.TEST".into(), "first.test".into()],
+        hosts: vec!["OLD.TEST".into(), "first.test".into()].into(),
         receipt: serde_json::from_value(selected["receipt"].clone()).unwrap(),
     };
     let running = Serving::start(config.clone()).await;
@@ -612,9 +612,9 @@ async fn publication_replay_checks_the_complete_selection_and_supersession_rolls
             draining: None
         }))
     );
-    intent.hosts.pop();
+    intent.hosts = vec!["OLD.TEST".into()].into();
     assert_eq!(routes.repeated(&intent), Err(PublicationError::Stale));
-    intent.hosts.push("old.test".into());
+    intent.hosts = vec!["OLD.TEST".into(), "old.test".into()].into();
     assert_eq!(
         routes.repeated(&intent),
         Err(PublicationError::InvalidHosts)
@@ -628,10 +628,10 @@ async fn publication_replay_checks_the_complete_selection_and_supersession_rolls
 
     // The first candidate has no clients. Replacing it must release the
     // decision waiter and transfer the original confirmed rollback set.
-    config.apps[0].hosts = vec!["pending.test".into()];
+    config.apps[0].hosts = vec!["pending.test".into()].into();
     let pending = deploy_bundle(&config, "quotes", &replacement).await;
     assert!(pending.activation_pending);
-    config.apps[0].hosts = vec!["last.test".into()];
+    config.apps[0].hosts = vec!["last.test".into()].into();
     let last = deploy_bundle(&config, "quotes", &replacement).await;
     assert_ne!(last.deployment, pending.deployment);
     assert!(last.activation_pending);

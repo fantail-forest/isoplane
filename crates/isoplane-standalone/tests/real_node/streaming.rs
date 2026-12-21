@@ -161,7 +161,7 @@ async fn a_parked_application_queues_within_its_budget_after_routing() {
     let (rig, gate) = start_with_config(|cfg| {
         let mut peer = cfg.apps[0].clone();
         peer.manifest.name = "peer".into();
-        peer.hosts = vec!["peer.example".into()];
+        peer.hosts = vec!["peer.example".into()].into();
         cfg.apps.push(peer);
     })
     .await;

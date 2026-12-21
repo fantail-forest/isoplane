@@ -2,7 +2,7 @@
 //! can mutate a selection or issue a lookup pin.
 #[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::identity::RegistrationTarget;
-use isoplane_providers::application_metadata_source::{RouteKey, RouteLookup};
+use isoplane_providers::application_metadata_source::RouteLookup;
 use std::sync::Arc;
 
 #[cfg(unix)]
@@ -41,26 +41,18 @@ pub enum RouteError {
     Closed,
 }
 
-/// Normalize one host from an installation request or the server configuration.
-fn configured_host(value: &str) -> Result<String, RouteError> {
-    RouteKey::configured(value).ok_or_else(|| RouteError::InvalidHost(value.to_owned()))
-}
-
-fn normalized(hosts: &[String]) -> Result<Vec<String>, RouteError> {
-    if hosts.is_empty() {
-        return Err(RouteError::Identity);
-    }
-    let mut unique = std::collections::HashSet::with_capacity(hosts.len());
-    hosts
-        .iter()
-        .map(|name| {
-            let key = configured_host(name)?;
-            if !unique.insert(key.clone()) {
-                return Err(RouteError::InvalidHost(name.clone()));
-            }
-            Ok(key)
-        })
-        .collect()
+#[cfg(any(test, feature = "test-util"))]
+fn normalized(names: &[String]) -> Result<Vec<String>, RouteError> {
+    let hosts =
+        isoplane_providers::application_metadata_source::ConfiguredHosts::from(names.to_vec());
+    hosts.checked().map(<[String]>::to_vec).ok_or_else(|| {
+        hosts
+            .entries()
+            .find_map(Result::err)
+            .map_or(RouteError::Identity, |host| {
+                RouteError::InvalidHost(host.into())
+            })
+    })
 }
 
 /// Control capability. Ingress receives only the read catalog.
