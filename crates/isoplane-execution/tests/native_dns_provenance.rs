@@ -4,7 +4,7 @@ use isoplane_contracts::guest::native_io::{
 use isoplane_execution::execution_engine::testing::LivePlatform;
 use isoplane_harness::Reactor;
 use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
-use isoplane_sandbox::wasm_sandbox::{ConnectionFactory, ConnectionOwner, DnsError};
+use isoplane_sandbox::wasm_sandbox::{ConnectionOwner, Connector, DnsError};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,9 +22,9 @@ impl Resolver for Dns {
     }
 }
 
-struct Connector(mpsc::UnboundedSender<SocketAddr>);
+struct RecordingConnector(mpsc::UnboundedSender<SocketAddr>);
 #[async_trait::async_trait]
-impl ConnectionFactory for Connector {
+impl Connector for RecordingConnector {
     async fn connect(
         &self,
         _: &ConnectionOwner,
@@ -57,7 +57,7 @@ impl Probe {
         let reactor = Reactor::with_application(
             InstanceId::issue().unwrap(),
             isoplane_harness::Network::with_resolver(Box::new(Dns(answer)))
-                .with_connections(Arc::new(Connector(tx))),
+                .with_connector(Arc::new(RecordingConnector(tx))),
             |policy| policy.allowlist = Some(vec![allowlist.into()]),
         );
         reactor.context.begin_dispatch(1, 1);

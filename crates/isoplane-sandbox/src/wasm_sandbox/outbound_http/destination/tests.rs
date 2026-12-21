@@ -1,5 +1,7 @@
 use super::*;
-use crate::wasm_sandbox::network::{testing::*, DnsError, Resolver};
+use crate::wasm_sandbox::network::{
+    testing::*, ConnectionOwner, DnsError, NetworkError, OutboundConnections, Reach, Resolver,
+};
 use parking_lot::Mutex;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{
@@ -12,7 +14,12 @@ async fn check_url(
     url: &str,
     reach: Reach<'_>,
 ) -> Result<SocketAddr, NetworkError> {
-    pin(service, &parse_url(url)?, reach).await
+    let owner = ConnectionOwner::new("fetch".into(), isoplane_contracts::identity::InstanceId(1))?
+        .with_exceptions(reach.exceptions.into());
+    let target = service
+        .pin(owner, endpoint(&parse_url(url)?)?, reach.allowlist)
+        .await?;
+    Ok(target.address())
 }
 
 /// Answers differently on each call, the shape of a DNS rebinding attack.

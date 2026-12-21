@@ -171,8 +171,7 @@ mod tests {
     use super::*;
     use crate::wasm_sandbox::network::ConnectAttempt;
     use crate::wasm_sandbox::network::{
-        ConnectionFactory, ConnectionOwner, ConnectionSettings, DnsError, OutboundConnections,
-        Resolver,
+        ConnectionOwner, ConnectionSettings, Connector, DnsError, OutboundConnections, Resolver,
     };
     use crate::wasm_sandbox::outbound_http::destination::prepare;
     use isoplane_contracts::guest::calls::FetchRequest;
@@ -204,7 +203,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl ConnectionFactory for NoNetwork {
+    impl Connector for NoNetwork {
         async fn connect(
             &self,
             _: &ConnectionOwner,
@@ -222,7 +221,7 @@ mod tests {
                 crate::wasm_sandbox::network::ConnectionLimits::uniform(8)
                     .expect("connection limits"),
             )
-            .with_connections(Arc::new(NoNetwork))
+            .with_connector(Arc::new(NoNetwork))
             .bind(),
         );
         let fetcher = PlainHttp::new(INLINE_BODY_LIMIT);

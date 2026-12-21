@@ -2,7 +2,7 @@
 //! evaluates the whole DNS answer, including mixed public and private IPs.
 use super::OutboundRequest;
 use crate::wasm_sandbox::api::FetchError;
-use crate::wasm_sandbox::network::{DenyReason, NetworkError, OutboundConnections, Reach};
+use crate::wasm_sandbox::network::{DenyReason, Destination};
 use std::net::SocketAddr;
 
 /// Parses an HTTP(S) fetch URL, refusing credentials in its authority.
@@ -33,7 +33,7 @@ pub(super) fn parse_url(url: &str) -> Result<url::Url, DenyReason> {
 /// the HTTP message go to the transport. The fragment stays local.
 pub(super) fn prepare(
     request: isoplane_contracts::guest::calls::FetchRequest<bytes::Bytes>,
-) -> Result<(url::Url, OutboundRequest), FetchError> {
+) -> Result<(Destination, OutboundRequest), FetchError> {
     let url =
         parse_url(&request.url).map_err(|reason| FetchError::InvalidRequest(reason.to_string()))?;
     if url.scheme() != "http" {
@@ -53,24 +53,24 @@ pub(super) fn prepare(
     let message = builder
         .body(request.body)
         .map_err(|error| FetchError::InvalidRequest(format!("bad request: {error}")))?;
-    Ok((url, message))
+    let target = endpoint(&url).map_err(|error| FetchError::InvalidRequest(error.to_string()))?;
+    Ok((target, message))
 }
 
-pub(super) async fn pin(
-    connections: &OutboundConnections,
-    parsed: &url::Url,
-    reach: Reach<'_>,
-) -> Result<SocketAddr, NetworkError> {
-    let host = match parsed.host() {
-        Some(url::Host::Domain(domain)) => domain.to_owned(),
-        Some(url::Host::Ipv4(address)) => address.to_string(),
-        Some(url::Host::Ipv6(address)) => address.to_string(),
-        None => return Err(DenyReason::Malformed("empty host".into()).into()),
-    };
+fn endpoint(parsed: &url::Url) -> Result<Destination, DenyReason> {
     let port = parsed
         .port_or_known_default()
         .ok_or_else(|| DenyReason::Malformed("missing port".into()))?;
-    connections.resolve_peer(&host, port, reach).await
+    match parsed.host() {
+        Some(url::Host::Domain(domain)) => Ok(Destination::Name(domain.to_owned(), port)),
+        Some(url::Host::Ipv4(address)) => {
+            Ok(Destination::Address(SocketAddr::new(address.into(), port)))
+        }
+        Some(url::Host::Ipv6(address)) => {
+            Ok(Destination::Address(SocketAddr::new(address.into(), port)))
+        }
+        None => Err(DenyReason::Malformed("empty host".into())),
+    }
 }
 
 #[cfg(test)]

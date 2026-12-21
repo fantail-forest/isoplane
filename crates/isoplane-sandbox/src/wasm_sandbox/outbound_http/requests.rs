@@ -4,7 +4,7 @@ use crate::wasm_sandbox::{
         FetchError, Operation, OperationError, OperationResult, OperationValue, ReadReservation,
         ResourceOwner, ResponseBody, ResultDelivery,
     },
-    network::{ConnectionOwner, DenyReason, NetworkError, Reach},
+    network::{ConnectionOwner, DenyReason, NetworkError},
     resources::{BodyClaim, BodyHandle, GuestResourceTable, ResourceError},
     streams::PendingFetch,
 };
@@ -117,20 +117,15 @@ impl<'a> OutboundHttp<'a> {
         let PendingFetch { request, metadata } = pending;
         let context = operation.connections();
         let transport = operation.http().ok_or(FetchError::Cancelled)?;
-        let (parsed, request) = super::destination::prepare(request)?;
-        let reach = Reach {
-            allowlist,
-            exceptions: owner.exceptions(),
-        };
-        let target = super::destination::pin(context, &parsed, reach).await?;
-        let attempt = context.begin_connect(owner).await?;
+        let (destination, request) = super::destination::prepare(request)?;
+        let connection = context.pin(owner, destination, allowlist).await?;
         let OutboundResponse {
             status,
             headers,
             body,
         } = context
             .lifetime()
-            .guard(transport.send(attempt.pin(target), request))
+            .guard(transport.send(connection, request))
             .await??;
         drop(metadata);
         let (body_handle, body_inline, claim) = match body {

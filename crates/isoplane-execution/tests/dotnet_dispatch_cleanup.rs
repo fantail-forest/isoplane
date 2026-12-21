@@ -69,7 +69,7 @@ fn cleanup_executor_with(
             Box::new(PendingResolver(work.clone())),
             isoplane_harness::uniform_connection_limits(32),
         )
-        .with_connections(Arc::new(PendingConnection(work)));
+        .with_connector(Arc::new(PendingConnection(work)));
         let services = Arc::new(
             isoplane_sandbox::wasm_sandbox::OperationServices::with_http(
                 egress,
@@ -241,7 +241,7 @@ impl isoplane_sandbox::wasm_sandbox::Resolver for PendingResolver {
 
 struct PendingConnection(Arc<PendingWork>);
 #[async_trait::async_trait]
-impl isoplane_sandbox::wasm_sandbox::ConnectionFactory for PendingConnection {
+impl isoplane_sandbox::wasm_sandbox::Connector for PendingConnection {
     async fn connect(
         &self,
         _owner: &isoplane_sandbox::wasm_sandbox::ConnectionOwner,

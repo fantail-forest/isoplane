@@ -1,14 +1,14 @@
 use std::net::SocketAddr;
 use tokio::net::TcpStream;
 
-use super::{ConnectionFactory, ConnectionOwner};
+use super::{ConnectionOwner, Connector};
 
-/// Native local networking for the local node and developer runtime.
+/// Native TCP for a host using the current network environment.
 #[derive(Default)]
-pub struct LocalConnections;
+pub struct TcpConnector;
 
 #[async_trait::async_trait]
-impl ConnectionFactory for LocalConnections {
+impl Connector for TcpConnector {
     async fn connect(
         &self,
         owner: &ConnectionOwner,
@@ -97,7 +97,7 @@ mod tests {
             isoplane_contracts::identity::InstanceId(1),
         )
         .unwrap();
-        let mut stream = policy.connect(&owner, destination).await.unwrap();
+        let mut stream = policy.dial(&owner, destination).await.unwrap();
         let (mut peer, _) = listener.accept().await.unwrap();
         stream.write_all(b"ipv4").await.unwrap();
         let mut received = [0; 4];
@@ -145,7 +145,7 @@ mod tests {
         .unwrap();
         assert!(
             matches!(
-                policy.connect(&stranger, peer).await,
+                policy.dial(&stranger, peer).await,
                 Err(NetworkError::Denied(_))
             ),
             "the public policy must refuse a loopback peer to an owner without an exception"
@@ -157,13 +157,13 @@ mod tests {
         .unwrap()
         .with_exceptions(std::sync::Arc::new([peer]));
         assert!(
-            policy.connect(&excepted, peer).await.is_ok(),
+            policy.dial(&excepted, peer).await.is_ok(),
             "an owner's exception must admit its exact peer"
         );
         let neighbour = SocketAddr::new(peer.ip(), peer.port().wrapping_add(1));
         assert!(
             matches!(
-                policy.connect(&excepted, neighbour).await,
+                policy.dial(&excepted, neighbour).await,
                 Err(NetworkError::Denied(_))
             ),
             "an exception must not admit another port on the same address"

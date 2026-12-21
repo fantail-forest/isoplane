@@ -3,7 +3,7 @@
 use super::{
     buffer_sizes, keep_alive,
     transfer::{Input, Output},
-    ConnectionPermit, Reach,
+    ConnectionOwner, ConnectionPermit, OutboundConnections, Reach,
 };
 use crate::wasm_sandbox::{
     api::{OperationKind, ReactorWork, ResourceOwner},
@@ -17,13 +17,32 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpStream;
 
+/// A successful connection owns exactly one charge. The endpoint can
+/// lend readiness tasks the stream without giving them the permit.
+struct SocketHandle {
+    stream: Arc<TcpStream>,
+    _permit: ConnectionPermit,
+}
+
+impl OutboundConnections {
+    async fn connect(
+        &self,
+        owner: ConnectionOwner,
+        destination: SocketAddr,
+    ) -> Result<SocketHandle, super::NetworkError> {
+        let attempt = self.begin_connect(owner).await?;
+        let stream = attempt.connect(destination).await?;
+        Ok(SocketHandle {
+            stream: Arc::new(stream),
+            _permit: attempt.established(),
+        })
+    }
+}
+
 enum Phase {
     New,
     Opening,
-    Connected {
-        stream: Arc<TcpStream>,
-        _permit: ConnectionPermit,
-    },
+    Connected(SocketHandle),
     Failed(Error),
     Closed,
 }
@@ -64,15 +83,15 @@ impl Endpoint {
 
     #[cfg(feature = "test-util")]
     pub(super) fn connected(stream: Arc<TcpStream>, permit: ConnectionPermit) -> Self {
-        Self::new(Phase::Connected {
+        Self::new(Phase::Connected(SocketHandle {
             stream,
             _permit: permit,
-        })
+        }))
     }
 
     pub(super) fn stream(&self) -> Result<Arc<TcpStream>, Error> {
         match &self.0.lock().phase {
-            Phase::Connected { stream, .. } => Ok(stream.clone()),
+            Phase::Connected(SocketHandle { stream, .. }) => Ok(stream.clone()),
             Phase::Failed(error) => Err(error.clone()),
             Phase::New => Err(Error::InvalidState("connect has not started")),
             Phase::Opening => Err(Error::WouldBlock),
@@ -80,17 +99,14 @@ impl Endpoint {
         }
     }
 
-    fn complete(&self, launched: Result<(Arc<TcpStream>, ConnectionPermit), Error>) -> bool {
+    fn complete(&self, launched: Result<SocketHandle, Error>) -> bool {
         let mut state = self.0.lock();
         if !matches!(state.phase, Phase::Opening) {
             return false;
         }
-        state.phase = match launched.and_then(|(stream, permit)| {
-            state.options.apply(&stream)?;
-            Ok(Phase::Connected {
-                stream,
-                _permit: permit,
-            })
+        state.phase = match launched.and_then(|socket| {
+            state.options.apply(&socket.stream)?;
+            Ok(Phase::Connected(socket))
         }) {
             Ok(connected) => connected,
             Err(error) => Phase::Failed(error),
@@ -206,7 +222,7 @@ impl TcpSocket {
 
     pub(super) fn no_delay(&self, enabled: Option<bool>) -> Result<bool, Error> {
         let mut state = self.endpoint.0.lock();
-        if let Phase::Connected { stream, .. } = &state.phase {
+        if let Phase::Connected(SocketHandle { stream, .. }) = &state.phase {
             if let Some(value) = enabled {
                 stream.set_nodelay(value)?;
             }
@@ -222,7 +238,7 @@ impl TcpSocket {
         let mut state = self.endpoint.0.lock();
         if let Some(change) = change {
             let next = state.options.keep_alive.with(change)?;
-            if let Phase::Connected { stream, .. } = &state.phase {
+            if let Phase::Connected(SocketHandle { stream, .. }) = &state.phase {
                 next.apply(stream)?;
             }
             state.options.keep_alive = next;
@@ -238,7 +254,7 @@ impl TcpSocket {
         let mut state = self.endpoint.0.lock();
         if let Some(requested) = requested {
             let next = state.options.buffers.with(buffer, requested)?;
-            if let Phase::Connected { stream, .. } = &state.phase {
+            if let Phase::Connected(SocketHandle { stream, .. }) = &state.phase {
                 next.apply(stream)?;
             }
             state.options.buffers = next;
@@ -255,7 +271,7 @@ impl Readiness for TcpSocket {
     fn ready(&self) -> Result<bool, Error> {
         Ok(matches!(
             self.endpoint.0.lock().phase,
-            Phase::Connected { .. } | Phase::Failed(_)
+            Phase::Connected(_) | Phase::Failed(_)
         ))
     }
 
@@ -270,7 +286,10 @@ impl Readiness for TcpSocket {
         let context = runtime.connections().clone();
         let endpoint = self.endpoint.clone();
         let registration = ReactorWork::launch(&runtime, OperationKind::Socket, async move {
-            let opened = context.open_tcp(owner, destination).await;
+            let opened = context
+                .connect(owner, destination)
+                .await
+                .map_err(Error::from);
             if let Err(error) = &opened {
                 tracing::warn!(%destination,%error,"outbound TCP connect failed");
             }

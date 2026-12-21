@@ -2,7 +2,7 @@ mod attempts;
 mod connection;
 mod dns;
 mod quota;
-pub use connection::LocalConnections;
+pub use connection::TcpConnector;
 mod error;
 use dns::SystemResolver;
 pub use error::NetworkError;
@@ -15,6 +15,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use tracing::Instrument;
+
+/// The fetch adapter has already decoded its authority and port.
+#[cfg(feature = "rust-guests")]
+pub(super) enum Destination {
+    Name(String, u16),
+    Address(SocketAddr),
+}
 
 /// A transport may open the selected numeric peer once. It receives no
 /// resolver and cannot change the destination while connecting.
@@ -39,14 +46,14 @@ impl PinnedConnection {
 }
 
 pub(super) use super::api::{
-    ConnectionFactory, ConnectionOwner, DenyReason, DestinationPolicy, DnsError, Reach, Resolver,
+    ConnectionOwner, Connector, DenyReason, DestinationPolicy, DnsError, Reach, Resolver,
 };
 
 /// Host input to a single set of guest services. There are no active
 /// sockets, permits or waiters until the sandbox binds these settings.
 pub struct ConnectionSettings {
     resolver: Box<dyn Resolver>,
-    connector: Arc<dyn ConnectionFactory>,
+    connector: Arc<dyn Connector>,
     destinations: Arc<dyn DestinationPolicy>,
     limits: ConnectionLimits,
 }
@@ -55,7 +62,7 @@ impl ConnectionSettings {
     pub fn new(resolver: Box<dyn Resolver>, limits: ConnectionLimits) -> Self {
         Self {
             resolver,
-            connector: Arc::new(LocalConnections),
+            connector: Arc::new(TcpConnector),
             destinations: Arc::new(PublicDestinations::default()),
             limits,
         }
@@ -65,7 +72,7 @@ impl ConnectionSettings {
         Ok(Self::new(Box::new(SystemResolver::new()?), limits))
     }
 
-    pub fn with_connections(mut self, connector: Arc<dyn ConnectionFactory>) -> Self {
+    pub fn with_connector(mut self, connector: Arc<dyn Connector>) -> Self {
         self.connector = connector;
         self
     }
@@ -162,7 +169,10 @@ impl ConnectAttempt {
         &self,
         destination: SocketAddr,
     ) -> Result<tokio::net::TcpStream, NetworkError> {
-        self.policy.connect(&self.owner, destination).await
+        self.policy
+            .lifetime
+            .guard(self.policy.dial(&self.owner, destination))
+            .await?
     }
 
     /// Ends the attempt and returns its open permit, for the host socket to hold.
@@ -224,16 +234,40 @@ impl OutboundConnections {
         Ok(addresses)
     }
 
-    /// A fetch must apply the request's own port to the entire answer.
-    /// Return a single destination only after every endpoint is authorized.
+    /// Resolve once before entering the connection queue. Only the checked
+    /// peer and a single attempt can be given to an HTTP transport.
     #[cfg(feature = "rust-guests")]
-    pub(super) async fn resolve_peer(
+    pub(super) async fn pin(
         &self,
-        name: &str,
-        port: u16,
+        owner: ConnectionOwner,
+        destination: Destination,
+        allowlist: Option<&[String]>,
+    ) -> Result<PinnedConnection, NetworkError> {
+        let reach = Reach {
+            allowlist,
+            exceptions: owner.exceptions(),
+        };
+        let peer = self
+            .lifetime
+            .guard(self.resolve_peer(destination, reach))
+            .await??;
+        Ok(self.begin_connect(owner).await?.pin(peer))
+    }
+
+    #[cfg(feature = "rust-guests")]
+    async fn resolve_peer(
+        &self,
+        destination: Destination,
         reach: Reach<'_>,
     ) -> Result<SocketAddr, NetworkError> {
-        let addresses = self.lifetime.guard(self.lookup(name, reach)).await??;
+        let (name, port) = match destination {
+            Destination::Address(peer) => {
+                self.check_socket(peer, reach)?;
+                return Ok(peer);
+            }
+            Destination::Name(name, port) => (name, port),
+        };
+        let addresses = self.lookup(&name, reach).await?;
         let mut peers = addresses.into_iter().map(|ip| SocketAddr::new(ip, port));
         let first = peers.next().ok_or(DnsError::NoAddress)?;
         for peer in std::iter::once(first).chain(peers) {
@@ -279,16 +313,18 @@ impl OutboundConnections {
         })
     }
 
-    async fn connect(
+    async fn dial(
         &self,
         owner: &ConnectionOwner,
         destination: SocketAddr,
     ) -> Result<tokio::net::TcpStream, NetworkError> {
         self.authorize(destination, owner.exceptions())?;
         let stream = self
-            .lifetime
-            .guard(self.shared.settings.connector.connect(owner, destination))
-            .await??;
+            .shared
+            .settings
+            .connector
+            .connect(owner, destination)
+            .await?;
         let peer = stream.peer_addr()?;
         if connection::canonical_destination(peer)?
             != connection::canonical_destination(destination)?
@@ -436,7 +472,7 @@ mod tests {
     async fn public_egress_refuses_transition_and_special_use_destinations_before_dialing() {
         struct UnexpectedDial;
         #[async_trait::async_trait]
-        impl ConnectionFactory for UnexpectedDial {
+        impl Connector for UnexpectedDial {
             async fn connect(
                 &self,
                 _: &ConnectionOwner,
@@ -461,7 +497,7 @@ mod tests {
             let ip: IpAddr = ip.parse().unwrap();
             let peer = SocketAddr::new(ip, 443);
             let policy = testing::settings(Fixed(vec![peer.ip()]))
-                .with_connections(Arc::new(UnexpectedDial))
+                .with_connector(Arc::new(UnexpectedDial))
                 .bind();
             assert!(
                 matches!(policy.resolve_name("service.example", Reach::default()).await,
@@ -469,7 +505,7 @@ mod tests {
                 "{peer}"
             );
             assert!(
-                matches!(policy.connect(&owner, peer).await,
+                matches!(policy.dial(&owner, peer).await,
                 Err(NetworkError::Denied(DenyReason::AddressDeniedByPolicy(address))) if address == ip),
                 "{peer}"
             );
@@ -711,7 +747,7 @@ mod tests {
     struct Gated(tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>);
 
     #[async_trait::async_trait]
-    impl ConnectionFactory for Gated {
+    impl Connector for Gated {
         async fn connect(
             &self,
             _: &ConnectionOwner,
@@ -756,7 +792,7 @@ mod tests {
                 })
                 .expect("fixture limits"),
             )
-            .with_connections(Arc::new(Gated(arrivals)))
+            .with_connector(Arc::new(Gated(arrivals)))
             .with_destinations(Arc::new(LocalDevelopmentDestinations))
             .bind(),
         );

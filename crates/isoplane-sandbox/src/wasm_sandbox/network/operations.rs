@@ -5,15 +5,13 @@ use super::{
     lookup::Lookup,
     tcp::TcpSocket,
     transfer::{Input, Output},
-    ConnectionOwner, ConnectionPermit, OutboundConnections,
+    OutboundConnections,
 };
 use crate::wasm_sandbox::{api::ResourceOwner, resources::HandleAccess};
 use isoplane_contracts::guest::native_io::{
     AddressFamily, ByteCount, Error, KeepAliveChange, ResourceHandle, Response, SocketBuffer,
 };
 use std::net::{Shutdown, SocketAddr};
-use std::sync::Arc;
-use tokio::net::TcpStream;
 
 pub(in crate::wasm_sandbox) enum SocketOperation {
     Resolve {
@@ -60,16 +58,6 @@ pub(in crate::wasm_sandbox) enum SocketOperation {
 }
 
 impl OutboundConnections {
-    pub(super) async fn open_tcp(
-        &self,
-        owner: ConnectionOwner,
-        destination: SocketAddr,
-    ) -> Result<(Arc<TcpStream>, ConnectionPermit), Error> {
-        let attempt = self.begin_connect(owner).await?;
-        let stream = attempt.connect(destination).await?;
-        Ok((Arc::new(stream), attempt.established()))
-    }
-
     pub(in crate::wasm_sandbox) fn operate(
         mut handles: HandleAccess<'_>,
         request: SocketOperation,

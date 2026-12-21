@@ -17,7 +17,7 @@ pub enum NetworkError {
     Refused(io::Error),
     #[error("{0}")]
     Io(io::Error),
-    #[error("connection factory opened {actual} instead of checked destination {expected}")]
+    #[error("connector opened {actual} instead of checked destination {expected}")]
     PeerMismatch {
         expected: SocketAddr,
         actual: SocketAddr,

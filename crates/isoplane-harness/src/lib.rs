@@ -100,11 +100,11 @@ impl Network {
     }
 
     /// Controls connection completion or transport buffering for networking tests.
-    pub fn with_connections(
+    pub fn with_connector(
         mut self,
-        connections: Arc<dyn isoplane_sandbox::wasm_sandbox::ConnectionFactory>,
+        connections: Arc<dyn isoplane_sandbox::wasm_sandbox::Connector>,
     ) -> Self {
-        self.0 = self.0.with_connections(connections);
+        self.0 = self.0.with_connector(connections);
         self
     }
 }

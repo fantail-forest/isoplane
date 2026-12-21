@@ -21,7 +21,7 @@ use peers::{
 struct RefusedConnections;
 
 #[async_trait::async_trait]
-impl isoplane_sandbox::wasm_sandbox::ConnectionFactory for RefusedConnections {
+impl isoplane_sandbox::wasm_sandbox::Connector for RefusedConnections {
     async fn connect(
         &self,
         _: &isoplane_sandbox::wasm_sandbox::ConnectionOwner,
@@ -149,7 +149,7 @@ in_mono_runtime! {
         let reactor = isoplane_harness::Reactor::with_network(
             isoplane_contracts::identity::InstanceId::issue().unwrap(),
             admitted::admitting(vec![refused], Box::new(no_dns::NoDns))
-                .with_connections(std::sync::Arc::new(RefusedConnections)),
+                .with_connector(std::sync::Arc::new(RefusedConnections)),
         );
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);

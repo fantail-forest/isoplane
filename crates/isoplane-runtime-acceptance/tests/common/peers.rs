@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use isoplane_contracts::identity::InstanceId;
 use isoplane_harness::Reactor;
-use isoplane_sandbox::wasm_sandbox::{ConnectionFactory, ConnectionOwner};
+use isoplane_sandbox::wasm_sandbox::{ConnectionOwner, Connector};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{oneshot, Notify};
@@ -28,7 +28,7 @@ pub fn reactor_for_peers_with_send_buffer(
     Reactor::with_network(
         InstanceId(owner),
         admitting(peers, Box::new(NoDns))
-            .with_connections(Arc::new(SmallSendBuffer(send_buffer_bytes))),
+            .with_connector(Arc::new(SmallSendBuffer(send_buffer_bytes))),
     )
 }
 
@@ -36,7 +36,7 @@ pub fn reactor_for_peers_with_send_buffer(
 struct SmallSendBuffer(u32);
 
 #[async_trait::async_trait]
-impl ConnectionFactory for SmallSendBuffer {
+impl Connector for SmallSendBuffer {
     async fn connect(
         &self,
         _: &ConnectionOwner,
@@ -57,7 +57,7 @@ pub fn reactor_observing_host_sockets(
     let host_sockets = Arc::new(HostSockets::default());
     let reactor = Reactor::with_network(
         InstanceId(owner),
-        admitting(peers, Box::new(NoDns)).with_connections(host_sockets.clone()),
+        admitting(peers, Box::new(NoDns)).with_connector(host_sockets.clone()),
     );
     (reactor, host_sockets)
 }
@@ -81,7 +81,7 @@ impl HostSockets {
 }
 
 #[async_trait::async_trait]
-impl ConnectionFactory for HostSockets {
+impl Connector for HostSockets {
     async fn connect(
         &self,
         _: &ConnectionOwner,

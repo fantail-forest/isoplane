@@ -169,7 +169,7 @@ pub use network::{
     NetworkAuthority, NetworkLimits, PreparationNetwork, PublicDestinations,
 };
 mod connector;
-pub use connector::{ConnectionFactory, ConnectionOwner, DnsError, Resolver};
+pub use connector::{ConnectionOwner, Connector, DnsError, Resolver};
 
 mod capture;
 pub use capture::{

@@ -43,13 +43,16 @@ impl ConnectionOwner {
     }
 
     /// Lets this owner reach `exceptions` where the node's destination policy refuses them.
-    pub fn with_exceptions(mut self, exceptions: std::sync::Arc<[SocketAddr]>) -> Self {
+    pub(in crate::wasm_sandbox) fn with_exceptions(
+        mut self,
+        exceptions: std::sync::Arc<[SocketAddr]>,
+    ) -> Self {
         self.exceptions = exceptions;
         self
     }
 
     /// Exact peers this owner may reach where the node's destination policy refuses them.
-    pub fn exceptions(&self) -> &[SocketAddr] {
+    pub(in crate::wasm_sandbox) fn exceptions(&self) -> &[SocketAddr] {
         &self.exceptions
     }
 
@@ -66,8 +69,9 @@ impl ConnectionOwner {
 
 /// Opens a checked destination within the deployment's networking environment.
 #[async_trait::async_trait]
-pub trait ConnectionFactory: Send + Sync + 'static {
-    /// Open host-owned TCP for this identity; dropping the future cancels the attempt.
+pub trait Connector: Send + Sync + 'static {
+    /// Open native TCP for this identity. Dropping the future cancels the attempt.
+    /// The sandbox verifies the peer and attaches the instance permit before use.
     async fn connect(
         &self,
         owner: &ConnectionOwner,

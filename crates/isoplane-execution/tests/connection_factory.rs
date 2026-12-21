@@ -141,7 +141,7 @@ async fn http_uses_the_injected_connection_provider_with_dispatch_identity() {
             isoplane_harness::uniform_connection_limits(1),
         )
         .with_destinations(Arc::new(ExactPeer(address)))
-        .with_connections(connections.clone()),
+        .with_connector(connections.clone()),
     );
     let fetcher = PlainHttp::new(1024);
     let response = tokio::time::timeout(
@@ -185,7 +185,7 @@ async fn http_refuses_a_connection_provider_that_returns_a_different_peer() {
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )
-        .with_connections(connections),
+        .with_connector(connections),
     );
     let fetcher = PlainHttp::new(1024);
     let result = tokio::time::timeout(
@@ -220,7 +220,7 @@ async fn http_denies_a_private_destination_before_invoking_the_connection_provid
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )
-        .with_connections(connections.clone()),
+        .with_connector(connections.clone()),
     );
     let fetcher = PlainHttp::new(1024);
     let result = fetcher

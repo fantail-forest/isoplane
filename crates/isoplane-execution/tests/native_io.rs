@@ -206,7 +206,7 @@ async fn socket_transfer(
         .expect("the test listener must have an endpoint");
     let connections = Arc::new(connection_factory::RecordingConnections::default());
     let policy = isoplane_harness::Network::with_resolver(Box::new(NoDns))
-        .with_connections(connections.clone())
+        .with_connector(connections.clone())
         .with_destinations(Arc::new(ExactPeer(peer)));
     let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(owner, policy);
@@ -566,7 +566,7 @@ in_mono_runtime! {
         let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
         let policy = isoplane_harness::Network::with_resolver(Box::new(NoDns))
             .with_destinations(Arc::new(ExactPeer(peer)))
-            .with_connections(Arc::new(RefusedConnections));
+            .with_connector(Arc::new(RefusedConnections));
         let owner = InstanceId::issue().unwrap();
         let reactor = Reactor::with_network(owner, policy);
         let context = &reactor.context;
@@ -955,7 +955,7 @@ impl Drop for PendingConnectionAttempt {
 }
 
 #[async_trait::async_trait]
-impl isoplane_sandbox::wasm_sandbox::ConnectionFactory for PendingConnections {
+impl isoplane_sandbox::wasm_sandbox::Connector for PendingConnections {
     async fn connect(
         &self,
         _: &isoplane_sandbox::wasm_sandbox::ConnectionOwner,
@@ -973,7 +973,7 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     let started = Arc::new(tokio::sync::Notify::new());
     let cancelled = Arc::new(tokio::sync::Notify::new());
-    let policy = isoplane_harness::Network::with_resolver(Box::new(NoDns)).with_connections(
+    let policy = isoplane_harness::Network::with_resolver(Box::new(NoDns)).with_connector(
         Arc::new(PendingConnections {
             started: started.clone(),
             cancelled: cancelled.clone(),
@@ -1039,7 +1039,7 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
 struct HeldConnections(tokio::sync::mpsc::UnboundedSender<()>);
 
 #[async_trait::async_trait]
-impl isoplane_sandbox::wasm_sandbox::ConnectionFactory for HeldConnections {
+impl isoplane_sandbox::wasm_sandbox::Connector for HeldConnections {
     async fn connect(
         &self,
         _: &isoplane_sandbox::wasm_sandbox::ConnectionOwner,
@@ -1059,7 +1059,7 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
         .in_progress;
     let (starts, mut started) = tokio::sync::mpsc::unbounded_channel();
     let policy = isoplane_harness::Network::with_resolver(Box::new(NoDns))
-        .with_connections(Arc::new(HeldConnections(starts)));
+        .with_connector(Arc::new(HeldConnections(starts)));
     let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(owner, policy);
     reactor.context.begin_slice(1, 1);
@@ -1292,7 +1292,7 @@ async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instanc
 struct RefusedConnections;
 
 #[async_trait::async_trait]
-impl isoplane_sandbox::wasm_sandbox::ConnectionFactory for RefusedConnections {
+impl isoplane_sandbox::wasm_sandbox::Connector for RefusedConnections {
     async fn connect(
         &self,
         _: &isoplane_sandbox::wasm_sandbox::ConnectionOwner,
@@ -1312,7 +1312,7 @@ async fn a_failed_connection_retains_readable_and_configurable_socket_options() 
     let reactor = Reactor::with_network(
         owner,
         isoplane_harness::Network::with_resolver(Box::new(NoDns))
-            .with_connections(Arc::new(RefusedConnections)),
+            .with_connector(Arc::new(RefusedConnections)),
     );
     reactor.context.begin_dispatch(1, 1);
     let mut bindings = reactor.context.bindings();
