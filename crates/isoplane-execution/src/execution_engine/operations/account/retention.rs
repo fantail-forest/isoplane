@@ -62,8 +62,7 @@ impl PendingOperations {
             let generation = state.generation(source);
             for (&id, entry) in &state.entries {
                 if entry.receiver == source
-                    && !entry.is_control()
-                    && entry.key.ticket().is_none_or(|ticket| {
+                    && entry.key.ticket().is_some_and(|ticket| {
                         ticket.owner == source && Some(ticket.generation) == generation
                     })
                 {

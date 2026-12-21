@@ -214,14 +214,8 @@ impl OperationCompletion for CompletionPort {
         if !self.live(&state) {
             return Err(OperationError::Cancelled);
         }
-        let ticket = |id| OperationTicket {
-            id,
-            owner: self.owner,
-            generation: self.generation,
-            kind,
-        };
         self.account
-            .register(&mut state, self.owner, self.limit, ticket)
+            .register(&mut state, self.owner, self.limit, kind, kind.import().name())
             .map_err(|error| {
                 tracing::debug!(?error,owner=?self.owner,import=kind.import().name(),"operation reservation refused");
                 OperationError::Quota

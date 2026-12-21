@@ -9,6 +9,22 @@ use isoplane_contracts::identity::DispatchId;
 use isoplane_sandbox::wasm_sandbox::OperationError;
 use isoplane_sandbox::wasm_sandbox::{CompletionStatus, OperationKind};
 
+impl Operation {
+    // Scripted labels identify telemetry only. Allocation, cancellation and
+    // transfer always use the same typed ticket as an actual guest.
+    fn waiting_for(&self, import: &str) -> bool {
+        match (&self.progress, self.key) {
+            (Progress::Pending(Some(wait)), _) => wait.import == import,
+            (Progress::Pending(None), OperationKey::Control { signal, .. }) => match signal {
+                ControlSignal::Continuation => import == "dispatch_ready",
+                ControlSignal::Cancellation => import == "ctx_cancel",
+                ControlSignal::Background => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 impl OperationAccount {
     // Scripted producers inspect the destination instead of notifying a scheduler.
     fn fixture_target(&self, status: CompletionStatus) -> WakeTarget {
@@ -81,12 +97,8 @@ impl PendingOperations {
             },
         };
         account
-            .register(&mut state, owner, limit, |id| OperationKey::Fixture {
-                id,
-                kind,
-                label: import,
-            })
-            .map(|key| key.id().number())
+            .register(&mut state, owner, limit, kind, import)
+            .map(|ticket| ticket.id.number())
     }
 
     pub fn alloc_cancellation(&self, instance: InstanceId, dispatch: u64) -> u64 {
@@ -219,7 +231,7 @@ impl PendingOperations {
                 .lock()
                 .entries
                 .values()
-                .filter(|op| op.pending() && op.key.label() == import)
+                .filter(|op| op.waiting_for(import))
                 .count()
         })
     }
@@ -238,9 +250,7 @@ impl PendingOperations {
             .entries
             .iter()
             .filter_map(|(id, op)| {
-                (op.pending()
-                    && op.receiver.dispatch().number() == dispatch
-                    && op.key.label() == import)
+                (op.receiver.dispatch().number() == dispatch && op.waiting_for(import))
                     .then_some(id.number())
             })
             .collect()

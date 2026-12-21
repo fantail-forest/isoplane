@@ -43,12 +43,6 @@ enum OperationKey {
         signal: ControlSignal,
         generation: OperationGeneration,
     },
-    #[cfg(any(test, feature = "test-util"))]
-    Fixture {
-        id: OperationId,
-        kind: OperationKind,
-        label: &'static str,
-    },
 }
 
 impl OperationKey {
@@ -56,28 +50,13 @@ impl OperationKey {
         match self {
             Self::Guest(ticket) => ticket.id,
             Self::Control { id, .. } => id,
-            #[cfg(any(test, feature = "test-util"))]
-            Self::Fixture { id, .. } => id,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Guest(ticket) => ticket.kind.import().name(),
-            Self::Control {
-                signal: ControlSignal::Continuation,
-                ..
-            } => "dispatch_ready",
-            Self::Control { .. } => "ctx_cancel",
-            #[cfg(any(test, feature = "test-util"))]
-            Self::Fixture { label, .. } => label,
         }
     }
 
     fn ticket(self) -> Option<OperationTicket> {
         match self {
             Self::Guest(ticket) => Some(ticket),
-            _ => None,
+            Self::Control { .. } => None,
         }
     }
 }
@@ -136,6 +115,8 @@ impl Drop for AttachedTask {
 }
 
 struct PendingWait {
+    #[cfg(any(test, feature = "test-util"))]
+    import: &'static str,
     span: tracing::Span,
     outcome: &'static str,
 }
@@ -174,12 +155,7 @@ impl Operation {
     }
 
     fn kind(&self) -> Option<OperationKind> {
-        match self.key {
-            OperationKey::Guest(ticket) => Some(ticket.kind),
-            OperationKey::Control { .. } => None,
-            #[cfg(any(test, feature = "test-util"))]
-            OperationKey::Fixture { kind, .. } => Some(kind),
-        }
+        self.key.ticket().map(|ticket| ticket.kind)
     }
 
     fn is_guest_work(&self) -> bool {
@@ -292,7 +268,7 @@ impl OperationSet {
                 }
             }
             OperationKey::Control { .. } => {}
-            _ => self.retained -= 1,
+            OperationKey::Guest(_) => self.retained -= 1,
         }
         Some(entry)
     }
