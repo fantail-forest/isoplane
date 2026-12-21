@@ -302,9 +302,6 @@ impl InstanceManager {
             if entry.is_closed() {
                 return Err(LifecycleError::Stale);
             }
-            if entry.single_use() {
-                return Err(LifecycleError::Denied);
-            }
             if Instant::now() >= deadline {
                 return Err(LifecycleError::Unavailable);
             }

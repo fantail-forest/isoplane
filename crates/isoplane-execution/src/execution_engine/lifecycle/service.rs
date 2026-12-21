@@ -36,9 +36,8 @@ impl DeploymentLifecycle {
     ) -> Result<PreparationReport, PreparationFailure> {
         let images = self.scope.source.reader().ok_or(LifecycleError::Denied)?;
         self.ensure_running()?;
-        let report = TemplatePreparation::read_ready(images.as_ref(), revision, runtime).await?;
-        self.ensure_running()?;
-        Ok(report)
+        let report = TemplatePreparation::read_ready(images.as_ref(), revision, runtime).await;
+        self.while_running(report).map_err(Into::into)
     }
 
     fn existing(
@@ -66,18 +65,16 @@ impl DeploymentLifecycle {
         source: RegistrationSource,
     ) -> Result<RevisionRegistration, LifecycleError> {
         let images = self.scope.source.reader().ok_or(LifecycleError::Denied)?;
-        let mode = match source {
-            RegistrationSource::Candidate => RegistrationMode::Candidate,
-            RegistrationSource::Selected(proof) => {
-                self.scope
-                    .selection
-                    .as_ref()
-                    .ok_or(LifecycleError::Denied)?
-                    .check(&proof, &template)?;
-                RegistrationMode::Selected
-            }
-        };
-        self.ensure_running()?;
+        let mode = self.while_running(match source {
+            RegistrationSource::Candidate => Ok(RegistrationMode::Candidate),
+            RegistrationSource::Selected(proof) => self
+                .scope
+                .selection
+                .as_ref()
+                .ok_or(LifecycleError::Denied)?
+                .check(&proof, &template)
+                .map(|()| RegistrationMode::Selected),
+        })?;
         if revision != &template.revision {
             return Err(LifecycleError::Stale);
         }
@@ -85,11 +82,11 @@ impl DeploymentLifecycle {
             return Ok(pin);
         }
         let read = ExecutableRead::bind(images.as_ref(), &template);
-        let generation = self.scope.instances.executable(read).await?;
+        let generation = self.scope.instances.executable(read).await;
         // A concurrent lookup may have completed during verification. Only
         // one publisher can allocate an id or prefetch a private mapping.
         let _exclusive = self.scope.register.lock();
-        self.ensure_running()?;
+        let generation = self.while_running(generation)?;
         if let Some(pin) = self.existing(&template, mode)? {
             return Ok(pin);
         }
@@ -101,6 +98,10 @@ impl DeploymentLifecycle {
         generation: &RegistrationId,
         deadline: Instant,
     ) -> Result<(), LifecycleError> {
+        if self.scope.source.debug_only() {
+            return Err(LifecycleError::Denied);
+        }
+        self.ensure_running()?;
         let entry = self.generation(generation).ok_or(LifecycleError::Stale)?;
         self.scope.instances.check_ready(&entry, deadline).await
     }
@@ -110,6 +111,7 @@ impl DeploymentLifecycle {
         generation: &RegistrationId,
         deadline: Instant,
     ) -> Result<DrainReport, LifecycleError> {
+        self.ensure_running()?;
         let Some(entry) = self.generation(generation) else {
             return Ok(DrainReport::default());
         };
@@ -199,17 +201,10 @@ mod tests {
             EngineSource::Registered(reader.clone()),
         )
         .unwrap();
-        let other = SelectionAuthority::issue().selected(&template).unwrap();
-        assert!(matches!(
-            engine
-                .register(
-                    &revision,
-                    template.clone(),
-                    RegistrationSource::Selected(other)
-                )
-                .await,
-            Err(LifecycleError::Denied)
-        ));
+        let other =
+            RegistrationSource::Selected(SelectionAuthority::issue().selected(&template).unwrap());
+        let unrelated = || engine.register(&revision, template.clone(), other.clone());
+        assert!(matches!(unrelated().await, Err(LifecycleError::Denied)));
         let proof = reader.authority.selected(&template).unwrap();
         let mut mismatch = template.clone();
         mismatch.manifest_sha256[0] ^= 1;
@@ -240,7 +235,7 @@ mod tests {
         assert_eq!(candidate().await.unwrap().id(), owner.id());
         assert!(matches!(
             engine
-                .register(&revision, mismatch, RegistrationSource::Candidate)
+                .register(&revision, mismatch.clone(), RegistrationSource::Candidate)
                 .await,
             Err(LifecycleError::Stale)
         ));
@@ -257,7 +252,7 @@ mod tests {
         );
         owner.retire();
         let ready = engine
-            .register(&revision, template.clone(), selected)
+            .register(&revision, template.clone(), selected.clone())
             .await
             .unwrap();
         assert_ne!(owner.id(), ready.id());
@@ -278,7 +273,18 @@ mod tests {
                 .map_err(|failure| failure.cause),
             Err(LifecycleError::Verification)
         ));
+        let expired = owner.id();
+        drop(owner);
         engine.shutdown_blocking();
         assert!(matches!(candidate().await, Err(LifecycleError::Stopped)));
+        assert!(matches!(unrelated().await, Err(LifecycleError::Denied)));
+        assert_eq!(
+            [
+                engine.register(&revision, mismatch, selected).await.err(),
+                engine.check_ready(&expired, Instant::now()).await.err(),
+                engine.drain(&expired, Instant::now()).await.err(),
+            ],
+            [Some(LifecycleError::Stopped); 3],
+        );
     }
 }

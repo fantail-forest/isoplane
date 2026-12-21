@@ -129,6 +129,15 @@ pub(super) struct DeploymentLifecycle<Scope = Registrations> {
 }
 
 impl<S> DeploymentLifecycle<S> {
+    // Readers and selection proofs can deny authority. Only authorized
+    // callers may observe shutdown, which takes precedence over stale inputs.
+    fn while_running<T>(&self, result: Result<T, LifecycleError>) -> Result<T, LifecycleError> {
+        match result {
+            Err(LifecycleError::Denied) => Err(LifecycleError::Denied),
+            result => self.ensure_running().and(result),
+        }
+    }
+
     fn ensure_running(&self) -> Result<(), LifecycleError> {
         if self.shutdown.load(Ordering::Acquire) {
             Err(LifecycleError::Stopped)

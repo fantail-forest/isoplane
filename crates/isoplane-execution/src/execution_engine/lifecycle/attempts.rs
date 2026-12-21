@@ -123,11 +123,10 @@ impl DeploymentLifecycle<Preparations> {
         runtime: &RuntimeVersion,
     ) -> PreparationResult {
         self.ensure_running()?;
-        let candidate = self.scope.templates.lookup(revision, runtime).await?;
+        let candidate = self.scope.templates.lookup(revision, runtime).await;
         let (waiter, leader) = {
             let mut active = self.scope.active.lock();
-            self.ensure_running()?;
-            let key = match candidate {
+            let key = match self.while_running(candidate)? {
                 Lookup::Ready(report) => return Ok(*report),
                 Lookup::Required(condition) => *condition,
             };
