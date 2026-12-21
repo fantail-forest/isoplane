@@ -117,8 +117,12 @@ fn retained_non_timer_work_arms_the_idle_stop() {
 
 #[tokio::test(start_paused = true)]
 async fn request_completion_starts_a_fresh_idle_window() {
+    use crate::execution_engine::background::BackgroundWork;
+    use isoplane_contracts::identity::InstanceId;
     use tokio::time::Instant;
-    let idle = IdleDeadline::default();
+
+    let (work, _) = BackgroundWork::bind(InstanceId::fixture(1), None, Default::default());
+    let idle = work.test_deadline();
     let limit = Duration::from_secs(300);
     idle.begin(Instant::now() + limit);
     tokio::time::advance(Duration::from_secs(200)).await;
@@ -126,8 +130,13 @@ async fn request_completion_starts_a_fresh_idle_window() {
     assert!(idle.stop_at().is_none());
     idle.begin(Instant::now() + limit);
     let next = Instant::now() + limit;
+    work.charge(Duration::from_millis(10));
     tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(idle.stop_at(), Some(next));
+    assert_eq!(
+        idle.stop_at(),
+        Some(next),
+        "background work cannot renew the idle window"
+    );
     assert!(
         !idle.admit(next),
         "an unprocessed timeout cannot extend the window"
