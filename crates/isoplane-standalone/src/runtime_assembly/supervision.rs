@@ -1,8 +1,5 @@
 use super::{LiveControl, RuntimeAssembly, Startup};
-use crate::{
-    diagnostics::DiagnosticsServer,
-    memory_pressure::{MemoryPressureMonitor, SamplingStatus},
-};
+use crate::{diagnostics::DiagnosticsServer, memory_pressure::SamplingStatus};
 use anyhow::Context;
 use std::{future::Future, io, sync::Arc};
 use tokio::{
@@ -71,13 +68,11 @@ impl RuntimeAssembly {
         let ready = CancellationToken::new();
         let diagnostics = Arc::new(DiagnosticsServer::new(
             diagnostic,
-            &self.settings.admin,
-            &self.settings.node,
+            &self.diagnostics,
+            &self.node,
             self.observer.clone(),
         ));
-        let engine = Arc::downgrade(&self.engine);
-        let monitor =
-            MemoryPressureMonitor::new(engine, self.capacity.clone(), &self.settings.host);
+        let monitor = self.pressure.clone();
         let stopping = self.stop.child_token();
         let pressure = tokio::spawn(async move {
             if let SamplingStatus::Unsupported(reason) = monitor.run(stopping).await {

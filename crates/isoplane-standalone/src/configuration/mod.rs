@@ -21,7 +21,6 @@ pub(crate) use profile::initialization_network;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -75,7 +74,7 @@ pub enum FieldViolation {
 
 /// A loaded, verified trust bundle stays pinned to one immutable input set.
 pub(crate) struct ValidatedConfiguration {
-    inputs: Arc<CommandInputs>,
+    inputs: CommandInputs,
     profile: SandboxProfile,
     guest_memory: GuestMemoryBytes,
     connections: ConnectionLimits,
@@ -83,9 +82,6 @@ pub(crate) struct ValidatedConfiguration {
 impl ValidatedConfiguration {
     pub(crate) fn inputs(&self) -> &CommandInputs {
         &self.inputs
-    }
-    pub(crate) fn shared_inputs(&self) -> Arc<CommandInputs> {
-        self.inputs.clone()
     }
     pub(crate) fn connections(&self) -> ConnectionLimits {
         self.connections
@@ -197,7 +193,7 @@ impl ServerConfiguration {
             .map_err(FieldViolation::Trust)?;
         let profile = profile::sandbox(&inputs.engine, memory, &trust);
         Ok(ValidatedConfiguration {
-            inputs: Arc::new(inputs),
+            inputs,
             profile,
             guest_memory: memory.guest,
             connections,

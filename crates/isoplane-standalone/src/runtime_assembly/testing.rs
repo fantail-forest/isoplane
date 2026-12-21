@@ -1,5 +1,6 @@
 //! Real server integration fixtures with explicit, test-only inspection.
 use super::*;
+use crate::configuration::CommandInputs;
 use isoplane_contracts::identity::{CodeTier, Revision};
 use isoplane_contracts::lifecycle::RevisionRegistration;
 use isoplane_local::catalog::testing::DeploymentPin;
@@ -13,6 +14,7 @@ pub(super) fn test_workers(host: &mut crate::configuration::ExecutionPolicy) {
 
 /// Keeps test-only installation and engine inspection out of the supervisor.
 pub struct StandaloneFixture {
+    configuration: ValidatedConfiguration,
     runtime: RuntimeAssembly,
     startup: tokio::sync::Mutex<FixtureStartup>,
 }
@@ -37,7 +39,7 @@ impl StandaloneFixture {
         let verified = ServerConfiguration::validate(config)?;
         let limits = IngressCapacityPolicy::derive(&verified, getrlimit(Resource::Nofile).current)?;
         let Bound { runtime, startup } = RuntimeAssembly::assemble(
-            verified,
+            &verified,
             limits,
             destinations,
             Arc::new(crate::observation::LocalExecutionObserver::new(
@@ -45,6 +47,7 @@ impl StandaloneFixture {
             )?),
         )?;
         Ok(Arc::new(Self {
+            configuration: verified,
             runtime,
             startup: tokio::sync::Mutex::new(FixtureStartup {
                 ready: None,
@@ -111,7 +114,7 @@ impl StandaloneFixture {
     }
     /// Read the validated host input used for fixture installation.
     pub fn settings(&self) -> &CommandInputs {
-        &self.runtime.settings
+        self.configuration.inputs()
     }
     /// Probe route publication against a test deployment.
     pub fn routes(&self) -> &RoutePublication {

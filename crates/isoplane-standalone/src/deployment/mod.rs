@@ -67,7 +67,7 @@ impl DeploymentProducer {
             .await
             .map_err(|_| SetupError::Worker)?
             .map_err(SetupError::from)?;
-        let cfg = verified.shared_inputs();
+        let cfg = verified.inputs();
         let app = cfg
             .apps
             .iter()
@@ -77,7 +77,8 @@ impl DeploymentProducer {
         if stop.is_cancelled() {
             return Err(DeployError::Cancelled);
         }
-        let producer = Self::acquire(&cfg).await?;
+        let producer = Self::acquire(cfg).await?;
+        let owner = cfg.owner.clone();
         let bundle = bundle.to_owned();
         let selected = app.clone();
         let policy = policy.clone();
@@ -85,7 +86,7 @@ impl DeploymentProducer {
         // A large package or a cold runtime must not keep the caller from
         // observing shutdown. Transfer the producer with this work so the
         // installation lock covers every read, including on cancellation.
-        let (producer, package, runtime) = tokio::task::spawn_blocking(move || {
+        let (producer, package, runtime, hosts) = tokio::task::spawn_blocking(move || {
             if cancelled.is_cancelled() {
                 return Err(DeployError::Cancelled);
             }
@@ -105,7 +106,7 @@ impl DeploymentProducer {
             let runtime =
                 runtime_assembly::deployment(&verified, &selected, &policy, &package, cancelled)
                     .map_err(SetupError::from)?;
-            Ok((producer, package, runtime))
+            Ok((producer, package, runtime, selected.hosts))
         })
         .await
         .map_err(|_| SetupError::Worker)??;
@@ -123,9 +124,7 @@ impl DeploymentProducer {
             let report = lifecycle(&stage)
                 .prepare(stage.revision(), stage.runtime())
                 .await?;
-            producer
-                .select(stage, report, &cfg.owner, &app.hosts, stop)
-                .await
+            producer.select(stage, report, &owner, &hosts, stop).await
         }
         .await;
         producer.lease.close().await;

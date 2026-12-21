@@ -25,7 +25,7 @@ fn open(root: &tempfile::TempDir) -> anyhow::Result<Bound> {
     let verified = ServerConfiguration::validate(config)?;
     let limits = IngressCapacityPolicy::derive(&verified, None)?;
     RuntimeAssembly::assemble(
-        verified,
+        &verified,
         limits,
         destinations,
         Arc::new(crate::observation::LocalExecutionObserver::new(

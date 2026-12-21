@@ -8,13 +8,14 @@ use crate::{
     capacity::{CapacityLimits, LocalExecutionCapacity},
     cli::ServeArgs,
     configuration::{
-        ApplicationPolicy, CommandInputs, PreparationPolicy, ServerConfiguration,
+        ApplicationPolicy, DiagnosticListener, PreparationPolicy, ServerConfiguration,
         ValidatedConfiguration,
     },
     control_channel::{
         ControlChannel, OperatorBinding, OperatorSocket, Restoring, Server, StartupReport,
     },
     ingress_capacity::{IngressCapacityPolicy, PublicCapacity},
+    memory_pressure::MemoryPressureMonitor,
     observation::{LocalExecutionObserver, TelemetryError},
 };
 use anyhow::Context;
@@ -122,8 +123,8 @@ pub(crate) async fn serve(
         }
         return Ok(());
     }
-    let settings = verified.shared_inputs();
-    let observer = tokio::task::spawn_blocking(move || {
+    let (verified, observer) = tokio::task::spawn_blocking(move || {
+        let settings = verified.inputs();
         LocalExecutionObserver::for_server(
             !args.plain_logs,
             std::io::stderr,
@@ -132,6 +133,7 @@ pub(crate) async fn serve(
             settings.otlp_traces_endpoint.as_ref(),
             settings.trace_limits,
         )
+        .map(|observer| (verified, observer))
     })
     .await??;
     RuntimeAssembly::run(verified, Arc::new(observer), signal).await
@@ -173,7 +175,10 @@ fn raise_and_log_open_file_limit() {
 }
 
 struct RuntimeAssembly {
-    settings: Arc<CommandInputs>,
+    node: String,
+    diagnostics: DiagnosticListener,
+    pressure: Arc<MemoryPressureMonitor>,
+    flush_timeout: Duration,
     limits: PublicCapacity,
     capacity: Arc<LocalExecutionCapacity>,
     observer: Arc<LocalExecutionObserver>,
@@ -251,7 +256,7 @@ impl RuntimeAssembly {
             .with_context(|| format!("binding diagnostic listener {}", inputs.admin.listen))?;
         let destinations = Arc::new(inputs.egress.clone());
         let bound = tokio::task::spawn_blocking(move || {
-            Self::assemble(verified, limits, destinations, observer)
+            Self::assemble(&verified, limits, destinations, observer)
         })
         .await??;
         Ok((bound, public, diagnostics))
@@ -263,6 +268,7 @@ impl RuntimeAssembly {
         signal: impl Future<Output = io::Result<()>>,
     ) -> anyhow::Result<()> {
         let timeout = verified.inputs().trace_limits.flush_timeout();
+        let proxy = verified.inputs().proxy.listen;
         let (mut bound, public, diagnostics) = match Self::open(verified, observer.clone()).await {
             Ok(bound) => bound,
             Err(primary) => {
@@ -277,7 +283,7 @@ impl RuntimeAssembly {
             let (report, operator) = Self::reconcile(&mut bound.startup).await?;
             let listeners = runtime.listen(public, diagnostics, operator, &mut bound.startup);
             tracing::info!(
-                node = %runtime.settings.node, proxy = %runtime.settings.proxy.listen,
+                node = %runtime.node, %proxy,
                 apps = report.restored, "local host serving"
             );
             runtime.supervise(listeners, signal).await
@@ -289,12 +295,12 @@ impl RuntimeAssembly {
     }
 
     fn assemble(
-        verified: ValidatedConfiguration,
+        verified: &ValidatedConfiguration,
         limits: PublicCapacity,
         destinations: Arc<dyn DestinationPolicy>,
         observer: Arc<LocalExecutionObserver>,
     ) -> anyhow::Result<Bound> {
-        let settings = verified.shared_inputs();
+        let settings = verified.inputs();
         let names: Vec<_> = settings
             .apps
             .iter()
@@ -311,7 +317,7 @@ impl RuntimeAssembly {
         let daemon = exclusion.daemon()?;
         let (binding, control) = OperatorBinding::bind(daemon)?;
         let sandbox = Arc::new(WasmSandbox::new(verified.profile().clone())?);
-        let inventory = ServerConfiguration::inventory(&verified)?;
+        let inventory = ServerConfiguration::inventory(verified)?;
         let pins = inventory
             .as_ref()
             .map(|inventory| inventory.policies(&settings.apps, &sandbox))
@@ -336,7 +342,7 @@ impl RuntimeAssembly {
                 .artifacts
                 .reader(&exclusion, sandbox.clone(), pins)
         }?;
-        let capacity = local_capacity(&verified);
+        let capacity = local_capacity(verified);
         let engine = ExecutionEngine::start(
             ExecutionConfig {
                 response_queue_bytes: settings.response_queue_bytes,
@@ -377,9 +383,14 @@ impl RuntimeAssembly {
             limits.requests,
             observer.clone(),
         );
+        let engine_control = Arc::downgrade(&engine);
+        let pressure = MemoryPressureMonitor::new(engine_control, capacity.clone(), &settings.host);
         Ok(Bound {
             runtime: Self {
-                settings,
+                node: settings.node.clone(),
+                diagnostics: settings.admin.clone(),
+                flush_timeout: settings.trace_limits.flush_timeout(),
+                pressure,
                 limits,
                 capacity,
                 observer,
@@ -448,8 +459,7 @@ impl RuntimeAssembly {
                 self.routes.shutdown().await;
                 let workers = self.engine.shutdown().await;
                 self.retirements.finish().await;
-                let flush =
-                    Self::flush(&self.observer, self.settings.trace_limits.flush_timeout()).await;
+                let flush = Self::flush(&self.observer, self.flush_timeout).await;
                 if let Err(error) = &flush {
                     eprintln!("telemetry shutdown failed: {error}");
                 }
