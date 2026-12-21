@@ -8,7 +8,7 @@ use isoplane_providers::artifact_manager::{
     ArtifactError, ArtifactManager, Executable, TemplateLease,
 };
 use isoplane_sandbox::wasm_sandbox::ServingTemplate;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 pub(super) type Image = Arc<ServingTemplate>;
 pub(super) type ImageLease = TemplateLease<Image>;
@@ -26,7 +26,7 @@ pub(super) mod production;
 /// The project handoff keeps the first lease until registration takes it.
 #[cfg(feature = "development")]
 struct ProjectImage {
-    lease: Weak<ImageLease>,
+    lease: std::sync::Weak<ImageLease>,
 }
 
 #[cfg(feature = "development")]
