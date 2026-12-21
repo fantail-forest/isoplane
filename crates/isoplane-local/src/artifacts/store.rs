@@ -76,7 +76,8 @@ use super::{
 };
 #[cfg(unix)]
 use crate::{
-    catalog::{DeploymentLock, DeploymentPin, DeploymentRecords, DurableReferences, RecordError},
+    artifacts::DeploymentPin,
+    catalog::{DeploymentLock, DeploymentRecords, DurableReferences, RecordError},
     protected::{Directory, FileId},
 };
 #[cfg(unix)]

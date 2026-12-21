@@ -84,9 +84,10 @@ impl CommandListener {
         if owner != self.installed.owner {
             return Err(ControlCause::Owner.into());
         }
-        ServerConfiguration::activation(&receipt.manifest, &hosts, self.memory_ceiling)
+        ServerConfiguration::activation(receipt.policy(), &hosts, self.memory_ceiling)
             .map_err(ControlCause::from)?;
-        self.installed.check_runtime(&receipt)?;
+        let template = receipt.template();
+        self.installed.check_runtime(&template)?;
         let intent = PublicationIntent {
             owner,
             hosts,
@@ -100,7 +101,6 @@ impl CommandListener {
             .candidate(intent.receipt.clone())
             .await
             .map_err(ControlCause::Candidate)?;
-        let template = pin.receipt().template();
         let registration = self
             .lifecycle
             .register(

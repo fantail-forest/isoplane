@@ -9,7 +9,7 @@ use isoplane_contracts::{
 /// An opaque directory name beneath this node's prepared-artifact registry.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct ArtifactLocator(String);
+pub(crate) struct ArtifactLocator(String);
 
 impl TryFrom<String> for ArtifactLocator {
     type Error = &'static str;
@@ -40,12 +40,12 @@ impl From<ArtifactLocator> for String {
 pub struct DeploymentReceipt<Seal = [u8; 32]> {
     pub(crate) inputs: StoredInputs,
     /// Immutable deployment version.
-    pub version: DeploymentId,
+    pub(crate) version: DeploymentId,
     /// Node-local artifact identity; never an arbitrary filesystem path.
-    pub artifact_key: ArtifactLocator,
+    pub(crate) artifact_key: ArtifactLocator,
     /// SHA256 of the complete prepared manifest.
     #[serde(with = "hex::serde")]
-    pub manifest_sha256: [u8; 32],
+    pub(crate) manifest_sha256: [u8; 32],
     /// Content digest of the owner-bound private settings snapshot alongside the artifact.
     #[serde(
         with = "hex::serde",
@@ -56,14 +56,15 @@ pub struct DeploymentReceipt<Seal = [u8; 32]> {
     )]
     pub(crate) settings_digest: Seal,
     /// Exact trusted producer provenance.
-    pub runtime_profile: isoplane_contracts::identity::RuntimeVersion,
+    pub(crate) runtime_profile: isoplane_contracts::identity::RuntimeVersion,
     /// Runtime policy and application registration data.
-    pub manifest: AppManifest,
+    pub(crate) manifest: AppManifest,
 }
 
+#[cfg(unix)]
 impl ArtifactLocator {
     /// A checked single directory component, independent of storage roots.
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -91,13 +92,19 @@ pub(super) struct StoredBase {
 
 #[cfg(unix)]
 impl StoredBase {
+    pub(super) fn local_name(key: &[u8; 32]) -> String {
+        format!("baseline-{}", hex::encode(key))
+    }
+
+    pub(super) fn release_name(key: &[u8; 32]) -> String {
+        format!("release-{}", hex::encode(key))
+    }
+
     pub(super) fn name(&self) -> String {
-        let kind = if self.release.is_some() {
-            "release"
-        } else {
-            "baseline"
-        };
-        format!("{kind}-{}", hex::encode(self.key))
+        match self.release {
+            Some(_) => Self::release_name(&self.key),
+            None => Self::local_name(&self.key),
+        }
     }
 }
 
@@ -191,6 +198,11 @@ impl StagedReceipt {
 }
 
 impl DeploymentReceipt {
+    /// Application policy carried by the exact prepared revision.
+    pub fn policy(&self) -> &AppManifest {
+        &self.manifest
+    }
+
     /// Project the sealed identity. The loader verifies both digests against the files.
     pub fn template(&self) -> TemplateReference {
         TemplateReference {

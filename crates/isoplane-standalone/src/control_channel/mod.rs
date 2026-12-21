@@ -4,7 +4,7 @@ use crate::configuration::InstalledSdks;
 use isoplane_contracts::config::{AppManifest, GuestMemoryBytes};
 use isoplane_contracts::{
     identity::DeploymentId,
-    lifecycle::{ApplicationLifecycle, LifecycleError},
+    lifecycle::{ApplicationLifecycle, LifecycleError, TemplateReference},
 };
 use isoplane_local::{
     artifacts::DeploymentReceipt,
@@ -191,18 +191,18 @@ struct Installation {
 }
 
 impl Installation {
-    fn check_runtime(&self, receipt: &DeploymentReceipt) -> Result<(), ControlCause> {
-        if receipt.version.as_str().trim().is_empty() {
+    fn check_runtime(&self, reference: &TemplateReference) -> Result<(), ControlCause> {
+        if reference.revision.version.as_str().trim().is_empty() {
             return Err(ControlCause::Receipt);
         }
-        let sdk = receipt
-            .runtime_profile
+        let sdk = reference
+            .runtime
             .shared_runtime_sdk_version()
             .ok_or(ControlCause::Platform)?;
         if !self.sdks.supports(sdk) {
             return Err(ControlCause::Runtime {
                 sdk: sdk.to_owned(),
-                version: receipt.version.clone(),
+                version: reference.revision.version.clone(),
             });
         }
         Ok(())

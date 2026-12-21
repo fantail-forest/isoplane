@@ -6,7 +6,7 @@ use isoplane_providers::artifact_manager::ArtifactError;
 #[cfg(feature = "development")]
 use isoplane_runtime_build::administration::StorageLease;
 #[cfg(unix)]
-use isoplane_sandbox::wasm_sandbox::{BaselineRequest, PreparedIdentity};
+use isoplane_sandbox::wasm_sandbox::BaselineRequest;
 use isoplane_sandbox::wasm_sandbox::{ImageMismatch, PreparedError, RuntimeImage, WasmSandbox};
 #[cfg(unix)]
 use std::path::PathBuf;
@@ -53,12 +53,6 @@ pub(super) fn write_error(error: PreparedError) -> ArtifactError {
 
 pub(super) fn storage(_: io::Error) -> ArtifactError {
     ArtifactError::Storage
-}
-
-/// The tuple also keys the project runtime retention lease.
-#[cfg(unix)]
-pub(super) fn name(identity: &PreparedIdentity) -> String {
-    format!("baseline-{}", hex::encode(identity.digest()))
 }
 
 impl LocalBaselineCache {

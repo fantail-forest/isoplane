@@ -1,7 +1,5 @@
 //! Local cache creation. A shared reader can observe only a verified
 //! winner. The exclusive creator rechecks both the receipt and backing.
-#[cfg(unix)]
-use super::name;
 use super::{read_error, storage, write_error, BaselineLease, LocalBaselineCache, Location};
 use isoplane_providers::artifact_manager::ArtifactError;
 use isoplane_runtime_build::baseline::{BaselineBuildError, BaselinePreparation, NativeStorage};
@@ -158,7 +156,7 @@ impl LocalBaselineCache {
         match &self.location {
             #[cfg(unix)]
             Location::Installation { registry, .. } => {
-                let name = name(_identity);
+                let name = crate::artifacts::receipt::StoredBase::local_name(&_identity.digest());
                 Entry {
                     directory: registry.join(&name),
                     lock: registry.join(format!(".{name}.lock")),

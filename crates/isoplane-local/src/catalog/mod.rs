@@ -104,15 +104,11 @@ mod records;
 #[cfg(unix)]
 pub(crate) type DeploymentRecords = records::DeploymentRecords<records::installation::Installation>;
 #[cfg(unix)]
-pub use crate::artifacts::DeploymentPin;
-#[cfg(unix)]
 pub(crate) use records::installation::{
-    io as record_io, DurableReferences, StagedRecord, Transaction,
+    io as record_io, DeploymentLock, DurableReferences, StagedRecord, Transaction,
 };
 #[cfg(unix)]
-pub use records::installation::{
-    DaemonLease, DeploymentLock, OperatorDirectory, RecordError, MAX_SELECTION_BYTES,
-};
+pub use records::installation::{DaemonLease, OperatorDirectory, RecordError, MAX_SELECTION_BYTES};
 
 #[cfg(unix)]
 pub use routes::publication::{PublicationError, PublicationIntent, PublicationLimit, RouteStatus};
@@ -139,6 +135,8 @@ pub use installation::{
 
 #[cfg(all(unix, feature = "test-util"))]
 pub mod testing {
+    pub use crate::protected::write_new;
+    pub type DeploymentPin = crate::artifacts::DeploymentPin;
     pub type DeploymentRecords = super::DeploymentRecords;
 
     pub fn collect(lock: &super::DeploymentLock) -> crate::artifacts::CollectionReport {

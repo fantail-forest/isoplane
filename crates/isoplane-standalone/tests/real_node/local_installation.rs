@@ -192,7 +192,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     let directory = common::private_directory().unwrap();
     let mut config = config(directory.path());
     let source = directory.path().join("quotes.json");
-    isoplane_local::protected::write_new(&source, br#"{"key":"captured-first"}"#).unwrap();
+    isoplane_local::catalog::testing::write_new(&source, br#"{"key":"captured-first"}"#).unwrap();
     config
         .application_settings
         .push(isoplane_local::settings::ApplicationSettings {
@@ -296,7 +296,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
             .body,
         "alpha:/settings-missing"
     );
-    isoplane_local::protected::write_new(&source, br#"{"key":"captured-second"}"#).unwrap();
+    isoplane_local::catalog::testing::write_new(&source, br#"{"key":"captured-second"}"#).unwrap();
     let mut oversized = config.clone();
     oversized.apps[0].manifest.bindings.fetch_allowlist =
         Some(vec!["large.example:443".into(); 64 * 1024].into());
@@ -623,7 +623,11 @@ async fn publication_replay_checks_the_complete_selection_and_supersession_rolls
     assert_eq!(routes.repeated(&intent), Err(PublicationError::Denied));
     intent.owner = config.owner.clone();
     intent.hosts = config.apps[0].hosts.clone();
-    intent.receipt.manifest.bindings.fetch_allowlist = Some(vec![].into());
+    let mut changed = selected["receipt"].clone();
+    let mut policy = intent.receipt.policy().clone();
+    policy.bindings.fetch_allowlist = Some(vec![].into());
+    changed["manifest"] = serde_json::to_value(policy).unwrap();
+    intent.receipt = serde_json::from_value(changed).unwrap();
     assert_eq!(routes.repeated(&intent), Err(PublicationError::Stale));
 
     // The first candidate has no clients. Replacing it must release the
@@ -670,7 +674,7 @@ async fn publication_replay_checks_the_complete_selection_and_supersession_rolls
 #[cfg(feature = "offline-publication")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pinned_release_serves_offline_and_live_deployments_without_a_signer_or_compiler() {
-    use isoplane_local::protected;
+    use isoplane_local::catalog::testing::write_new;
     use isoplane_standalone::testing::RuntimeRelease;
     use ring::signature::{Ed25519KeyPair, KeyPair};
     let directory = common::private_directory().unwrap();
@@ -679,7 +683,7 @@ async fn a_pinned_release_serves_offline_and_live_deployments_without_a_signer_o
     let key = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     let signer = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
     let key_path = directory.path().join("offline.der");
-    protected::write_new(&key_path, key.as_ref()).unwrap();
+    write_new(&key_path, key.as_ref()).unwrap();
     config.apps[0].runtime_release = Some(
         RuntimeRelease {
             name: "quotes-sdk".into(),

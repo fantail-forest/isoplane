@@ -3,7 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use clap::Parser;
-use isoplane_local::{artifacts, protected};
+use isoplane_local::{artifacts, read_private_file};
 use isoplane_runtime_build::{
     baseline::NativeStorage, runtime_publication::RuntimePublication,
     runtime_validation::BuildProfile,
@@ -51,7 +51,7 @@ async fn publish(
         module: request.source.policy.clone(),
     };
     let producer = {
-        let key = Zeroizing::new(protected::read(signing_key, 4097)?);
+        let key = Zeroizing::new(read_private_file(signing_key, 4097)?);
         RuntimePublication::authorize(authority.clone(), profile, &key)?
     };
     // SAFETY: the operator selects this private installation and its signing

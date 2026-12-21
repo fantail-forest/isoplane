@@ -415,10 +415,11 @@ async fn a_malformed_baseline_reference_is_refused_before_serving() {
         .pop()
         .unwrap()
         .backing;
+    let receipt = serde_json::to_value(pin.receipt()).unwrap();
     let link = site
         .root()
         .join("registry")
-        .join(pin.receipt().artifact_key.as_str())
+        .join(receipt["artifactKey"].as_str().unwrap())
         .join("baseline");
     std::fs::write(link, "../elsewhere").unwrap();
     // SAFETY: only the installation supplied this registry. Its native

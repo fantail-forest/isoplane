@@ -124,10 +124,10 @@ impl ArtifactWriter<ReleaseAuthority> {
     }
 
     fn lock(&self) -> Result<protected::Lock, ArtifactError> {
-        let name = hex::encode(self.authority.storage_key());
+        let name = super::StoredBase::release_name(&self.authority.storage_key());
         protected::Lock::acquire(
             &self.registry,
-            &format!(".release-{name}.lock"),
+            &format!(".{name}.lock"),
             protected::LockMode::Wait,
         )
         .map_err(private)?

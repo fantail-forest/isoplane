@@ -4,8 +4,8 @@ use super::{
     ArtifactError, BoundInputs, Destination, ExecutableLoader, LocalArtifactStore,
     PreparationArtifacts, Production, Publication, VerifiedOutput,
 };
+use crate::artifacts::DeploymentPin;
 use crate::artifacts::{loader::InstalledLoader, writer::ArtifactWriter};
-use crate::catalog::DeploymentPin;
 use crate::{
     artifacts::{release::InstalledRelease, LocalBaselineCache, RuntimeProvision},
     catalog::StagedRecord,

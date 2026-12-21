@@ -1,6 +1,10 @@
 //! Immutable releases live outside the local creation cache. The reader
 //! can neither compile a replacement nor install a different release.
-use super::{baseline::read_error, loader::private, receipt::StoredBase, BaselineLease};
+use super::{
+    baseline::{read_error, BaselineLease},
+    loader::private,
+    receipt::StoredBase,
+};
 use crate::protected;
 use isoplane_contracts::identity::BaselineId;
 use isoplane_providers::artifact_manager::{ArtifactError, Manifest, ReleaseAuthority};
@@ -37,7 +41,7 @@ impl InstalledRelease {
     /// become file paths, and application collection never removes releases.
     pub(super) fn at(registry: &Path, authority: impl Into<Arc<ReleaseAuthority>>) -> Self {
         let authority = authority.into();
-        let path = registry.join(format!("release-{}", hex::encode(authority.storage_key())));
+        let path = registry.join(StoredBase::release_name(&authority.storage_key()));
         Self { path, authority }
     }
 

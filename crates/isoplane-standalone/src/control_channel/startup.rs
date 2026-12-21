@@ -66,7 +66,7 @@ impl StartupReconciliation {
                 return Err(ControlCause::Drift(app.manifest.name.clone()));
             }
             let receipt = selection.backing.receipt();
-            self.installed.check_runtime(receipt)?;
+            self.installed.check_runtime(&selection.template)?;
             let intent = PublicationIntent {
                 owner: self.installed.owner.clone(),
                 hosts: app.hosts.clone(),

@@ -21,12 +21,12 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(feature = "offline-publication")]
 mod offline;
 
-pub(crate) struct ArtifactWriter<A = Producer> {
+pub(super) struct ArtifactWriter<A = Producer> {
     registry: Directory,
     authority: A,
 }
 
-pub(crate) struct Producer {
+pub(super) struct Producer {
     baseline: Option<StoredBase>,
     producer: std::sync::Arc<crate::catalog::DeploymentLock>,
 }

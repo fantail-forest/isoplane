@@ -57,6 +57,7 @@ impl DeploymentPin {
     }
 
     /// Whether registration needs a first-use decision or already has a durable selection.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn source(&self) -> RegistrationSource {
         self.source.clone()
     }

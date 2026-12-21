@@ -4,10 +4,12 @@ pub use isoplane_providers::artifact_manager::ArtifactError;
 
 mod receipt;
 #[cfg(unix)]
+pub(crate) use receipt::ArtifactLocator;
+pub use receipt::DeploymentReceipt;
+#[cfg(unix)]
 pub(crate) use receipt::StagedReceipt;
 #[cfg(all(unix, test))]
 pub(crate) use receipt::StoredInputs;
-pub use receipt::{ArtifactLocator, DeploymentReceipt};
 #[cfg(unix)]
 mod writer;
 #[cfg(all(unix, feature = "offline-publication"))]
@@ -20,7 +22,7 @@ pub(crate) use lease::{ArtifactLease, PendingClaim};
 #[cfg(unix)]
 mod pins;
 #[cfg(unix)]
-pub use pins::DeploymentPin;
+pub(crate) use pins::DeploymentPin;
 #[cfg(all(unix, test))]
 pub(crate) use writer::new_publication;
 #[cfg(any(unix, feature = "development"))]
@@ -29,17 +31,17 @@ mod loader;
 mod store;
 #[cfg(unix)]
 pub use pins::RegistrationPin;
+#[cfg(all(unix, any(test, feature = "test-util")))]
+pub(crate) use store::CollectionReport;
 #[cfg(unix)]
 pub(crate) use store::LocalArtifactStore;
 #[cfg(unix)]
 pub(crate) use store::RegistrationIndex;
 #[cfg(unix)]
-pub use store::{ArtifactRetirements, CollectionReport, InstalledArtifacts};
+pub use store::{ArtifactRetirements, InstalledArtifacts};
 
 #[cfg(any(unix, feature = "development"))]
 mod baseline;
-#[cfg(any(unix, feature = "development"))]
-pub use baseline::BaselineLease;
 #[cfg(unix)]
 use baseline::LocalBaselineCache;
 #[cfg(feature = "development")]

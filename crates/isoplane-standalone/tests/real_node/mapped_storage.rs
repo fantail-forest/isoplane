@@ -21,16 +21,21 @@ fn initialized(body: &[u8]) -> Vec<u8> {
     )
 }
 
-/// The published baseline of `deployed`, found under the node's data directory.
-fn baseline(data: &Path, deployed: &crate::common::preparation::Deployed) -> PathBuf {
-    let key =
-        serde_json::to_value(&deployed.prepared.artifact_key).expect("encode the artifact key");
-    let key = key.as_str().expect("an artifact key is a string");
+fn publication(data: &Path, deployed: &crate::common::preparation::Deployed) -> PathBuf {
+    let receipt = serde_json::to_value(&deployed.prepared).expect("encode the deployment receipt");
+    let key = receipt["artifactKey"]
+        .as_str()
+        .expect("an artifact key is a string");
     directories_under(data)
         .into_iter()
         .find(|path| path.file_name().is_some_and(|name| name == key))
-        .map(|path| path.join("prepared").join("baseline.bin"))
         .expect("the deployment's artifact directory must exist under the node's data")
+}
+
+fn baseline(data: &Path, deployed: &crate::common::preparation::Deployed) -> PathBuf {
+    publication(data, deployed)
+        .join("prepared")
+        .join("baseline.bin")
 }
 
 /// Deploys `name` as `acme`'s prepared application answering its own name.
@@ -140,12 +145,8 @@ async fn first_restore_requires_the_registered_settings_even_with_a_healthy_imag
     let directory = crate::common::private_directory().unwrap();
     let node = StandaloneFixture::build(config(directory.path())).unwrap();
     let deployment = deploy(&node, "quotes").await;
-    let envelope = node
-        .settings()
-        .data_dir
-        .join("registry")
-        .join(deployment.prepared.artifact_key.as_str())
-        .join("runtime-settings.json");
+    let envelope =
+        publication(&node.settings().data_dir, &deployment).join("runtime-settings.json");
     let rig = serve(node, directory).await;
     // Registration and image readback are complete. Only the stored
     // settings are missing when the first request needs a new instance.

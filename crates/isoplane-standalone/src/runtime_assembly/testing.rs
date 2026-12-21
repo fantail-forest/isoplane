@@ -2,7 +2,7 @@
 use super::*;
 use isoplane_contracts::identity::{CodeTier, Revision};
 use isoplane_contracts::lifecycle::RevisionRegistration;
-use isoplane_local::catalog::DeploymentPin;
+use isoplane_local::catalog::testing::DeploymentPin;
 
 #[cfg(test)]
 pub(super) fn test_workers(host: &mut crate::configuration::ExecutionPolicy) {

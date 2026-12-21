@@ -4,8 +4,12 @@
 pub mod catalog;
 pub mod trust;
 
-/// Owner-only filesystem operations used by local installation and settings.
-pub mod protected;
+#[cfg(any(unix, feature = "development"))]
+mod protected;
+#[cfg(all(unix, feature = "offline-publication"))]
+pub use protected::read as read_private_file;
+#[cfg(any(unix, feature = "development"))]
+pub use protected::PrivateFileError;
 
 /// Immutable application artifacts and private backing.
 pub mod artifacts;

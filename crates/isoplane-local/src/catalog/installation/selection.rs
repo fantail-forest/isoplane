@@ -6,10 +6,10 @@ use super::{
 };
 use crate::{
     artifacts::{
-        BundleStaging, DeploymentReceipt, InstallationPreparation, InstallationRequest,
-        LocalArtifactStore, PreparationArtifacts,
+        BundleStaging, DeploymentPin, DeploymentReceipt, InstallationPreparation,
+        InstallationRequest, LocalArtifactStore, PreparationArtifacts,
     },
-    catalog::{DeploymentPin, DeploymentRecords, RecordError},
+    catalog::{DeploymentRecords, RecordError},
 };
 use isoplane_contracts::{
     identity::{Revision, RuntimeVersion},
