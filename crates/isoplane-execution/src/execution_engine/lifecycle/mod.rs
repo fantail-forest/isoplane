@@ -19,6 +19,7 @@ impl RegistrationMode {
 mod fixtures;
 mod registration;
 pub use attempts::PreparationAccess;
+pub(super) use registration::{WorkLease, WorkSource};
 mod service;
 #[cfg(test)]
 mod tests;

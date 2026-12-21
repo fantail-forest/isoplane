@@ -17,7 +17,32 @@ struct Endpoint {
     lifecycle: Weak<DeploymentLifecycle>,
 }
 
+/// A retained task can join work on its own generation. Keeping the
+/// source on an idle store does not keep the store's pool alive.
+pub(in crate::execution_engine) struct WorkSource(Weak<Registration>);
+
+/// An active poll can outlive removal from both the pool and the
+/// registration index. Repeated drain calls must still find its charge.
+pub(in crate::execution_engine) struct WorkLease {
+    _work: tokio::sync::watch::Receiver<()>,
+    _owner: Arc<Registration>,
+}
+
+impl WorkSource {
+    pub(in crate::execution_engine) fn join(&self) -> Option<WorkLease> {
+        let owner = self.0.upgrade()?;
+        Some(WorkLease {
+            _work: owner.retain_work(),
+            _owner: owner,
+        })
+    }
+}
+
 impl Registration {
+    pub(in crate::execution_engine) fn work_source(self: &Arc<Self>) -> WorkSource {
+        WorkSource(Arc::downgrade(self))
+    }
+
     pub(in crate::execution_engine) fn target(
         self: &Arc<Self>,
         tier: CodeTier,

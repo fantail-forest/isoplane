@@ -3,6 +3,7 @@ use std::sync::Arc;
 use isoplane_contracts::guest::status::TrapCode;
 
 use crate::execution_engine::accounting::{reactor::Attribution, ApplicationUsage};
+use crate::execution_engine::background::BackgroundLifetime;
 use crate::execution_engine::operations::{ResidentOperations, ServingOperations};
 use crate::execution_engine::state::DispatchAddress;
 use isoplane_contracts::identity::{DispatchId, InstanceId, OperationId, Revision};
@@ -165,9 +166,15 @@ impl InstanceExecution {
         meters: Arc<ApplicationUsage>,
         runtime: Arc<ServingOperations>,
         requests_per_instance: std::num::NonZeroU16,
-        idle: Arc<crate::execution_engine::instances::IdleDeadline>,
+        lifetime: BackgroundLifetime,
     ) -> Self {
-        Self::assemble(platform, meters, Some(runtime), requests_per_instance, idle)
+        Self::assemble(
+            platform,
+            meters,
+            Some(runtime),
+            requests_per_instance,
+            lifetime,
+        )
     }
 
     fn assemble(
@@ -175,7 +182,7 @@ impl InstanceExecution {
         meters: Arc<ApplicationUsage>,
         runtime: Option<Arc<ServingOperations>>,
         requests_per_instance: std::num::NonZeroU16,
-        idle: Arc<crate::execution_engine::instances::IdleDeadline>,
+        lifetime: BackgroundLifetime,
     ) -> Self {
         let instance = platform.instance();
         let operations = runtime.as_ref().map(|host| {
@@ -192,7 +199,7 @@ impl InstanceExecution {
             operations
                 .as_ref()
                 .map(ResidentOperations::background_signals),
-            idle,
+            lifetime,
         ));
         let retained = operations.as_ref().and_then(|account| {
             let attribution = Attribution::new(&background);

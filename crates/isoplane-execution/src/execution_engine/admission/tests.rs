@@ -926,6 +926,46 @@ async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped(
 }
 
 #[tokio::test]
+async fn drain_waits_for_a_retained_poll_that_outlives_the_store() {
+    use crate::execution_engine::accounting::{
+        reactor::{Attribution, TaskUsage},
+        ApplicationUsage,
+    };
+    use isoplane_contracts::lifecycle::{ApplicationLifecycle, LifecycleError};
+    let engine = engine();
+    let pin = target(&engine, "first");
+    let id = local_id(&pin);
+    let accepted = submit(&engine, pin, (), MatchDeadline::None, Cancellation::new())
+        .await
+        .unwrap();
+    engine.scheduler.run_queued_dispatch();
+    let slot = engine
+        .slot(accepted.finish().await.instance.unwrap())
+        .unwrap();
+    let task = TaskUsage::new(
+        Arc::new(ApplicationUsage::new()),
+        Attribution::new(slot.background()),
+    );
+    let mut measured = false;
+    task.measure(async {
+        // Retire the idle store during this poll. Even a second drain
+        // must see the outstanding work until its charge has returned.
+        for _ in 0..2 {
+            let result = engine.drain(&id, Instant::now()).await;
+            assert!(
+                matches!(result, Err(LifecycleError::TimedOut(report)) if report.work == 1),
+                "{result:?}"
+            );
+        }
+        measured = true;
+    })
+    .await;
+    assert!(measured);
+    assert!(engine.drain(&id, Instant::now()).await.unwrap().is_empty());
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
+}
+
+#[tokio::test]
 async fn worker_failure_is_shared_with_concurrent_and_late_stop_callers() {
     let engine = engine();
     let worker = std::thread::spawn(|| panic!("failure outside guest execution"));

@@ -7,6 +7,7 @@ use tokio::time::Instant;
 
 use crate::execution_engine::accounting::reactor::{PollAccount, PollBlocked};
 use crate::execution_engine::instances::{IdleDeadline, IdleWindow};
+use crate::execution_engine::lifecycle::{WorkLease, WorkSource};
 use crate::execution_engine::operations::{RetainedOperations, RetainedWork};
 use crate::execution_engine::state::tasks::TaskScope;
 use crate::execution_engine::state::{ReadySignal, RequestBackgroundTurn};
@@ -24,6 +25,7 @@ const REFILL_DIVISOR: u64 = 2;
 struct Credit {
     retired: bool,
     active_polls: usize,
+    work: Option<WorkLease>,
     balance_ns: i64,
     updated: Instant,
     refill_remainder_ns: u64,
@@ -41,6 +43,7 @@ impl Credit {
         Self {
             retired: false,
             active_polls: 0,
+            work: None,
             balance_ns: INITIAL_NS,
             updated: now,
             refill_remainder_ns: 0,
@@ -119,11 +122,28 @@ impl BackgroundSignals {
     }
 }
 
+/// The instance owner supplies both bounds at activation. Only isolated
+/// fixtures can run without a registration.
+#[cfg_attr(any(test, feature = "test-util"), derive(Default))]
+pub(in crate::execution_engine) struct BackgroundLifetime {
+    idle: Arc<IdleDeadline>,
+    source: Option<WorkSource>,
+}
+
+impl BackgroundLifetime {
+    pub(in crate::execution_engine) fn new(idle: Arc<IdleDeadline>, source: WorkSource) -> Self {
+        Self {
+            idle,
+            source: Some(source),
+        }
+    }
+}
+
 pub(in crate::execution_engine) struct BackgroundWork {
     credit: Mutex<Credit>,
     instance: InstanceId,
     signals: Option<BackgroundSignals>,
-    idle: Arc<IdleDeadline>,
+    lifetime: BackgroundLifetime,
     requested: AtomicBool,
     refill_watch: AtomicBool,
     changed: tokio::sync::Notify,
@@ -133,7 +153,7 @@ impl BackgroundWork {
     pub(in crate::execution_engine) fn new(
         instance: InstanceId,
         signals: Option<BackgroundSignals>,
-        idle: Arc<IdleDeadline>,
+        lifetime: BackgroundLifetime,
     ) -> Self {
         let start = {
             let _clock = signals.as_ref().map(|host| host.reactor.enter());
@@ -143,7 +163,7 @@ impl BackgroundWork {
             credit: Mutex::new(Credit::new(start)),
             instance,
             signals,
-            idle,
+            lifetime,
             requested: AtomicBool::new(false),
             refill_watch: AtomicBool::new(false),
             changed: tokio::sync::Notify::new(),
@@ -152,7 +172,7 @@ impl BackgroundWork {
 
     #[cfg(test)]
     pub(in crate::execution_engine) fn test_deadline(&self) -> Arc<IdleDeadline> {
-        self.idle.clone()
+        self.lifetime.idle.clone()
     }
 
     pub(in crate::execution_engine) fn now(&self) -> Instant {
@@ -184,7 +204,7 @@ impl BackgroundWork {
             let Some(work) = work.upgrade() else {
                 return;
             };
-            if work.idle.if_current(&window, || {
+            if work.lifetime.idle.if_current(&window, || {
                 if work.now() >= window.deadline() {
                     return false;
                 }
@@ -251,7 +271,7 @@ impl BackgroundWork {
 
     fn notify(&self) -> bool {
         // A refill or donation may have arrived after the idle cutoff.
-        if self.idle.expired(self.now()) {
+        if self.lifetime.idle.expired(self.now()) {
             self.requested.store(false, Ordering::Release);
             return false;
         }
@@ -274,7 +294,7 @@ impl BackgroundWork {
         if !self.ready()
             || self.credit.lock().retired
             || tasks.stopped()
-            || self.idle.expired(self.now())
+            || self.lifetime.idle.expired(self.now())
         {
             return;
         }
@@ -411,7 +431,7 @@ impl RequestBackgroundTurn for BackgroundWork {
     fn request_turn(&self) -> bool {
         // Coalesced and throttled requests can return without a callback.
         // Check the manager's original deadline before accepting either.
-        if self.idle.expired(self.now()) {
+        if self.lifetime.idle.expired(self.now()) {
             return false;
         }
         {
@@ -433,7 +453,7 @@ impl PollAccount for BackgroundWork {
         // A retained task may wake independently of the store. The idle
         // cutoff applies even while the expiry worker is waiting for a turn.
         let now = self.now();
-        if credit.retired || self.idle.expired(now) {
+        if credit.retired || self.lifetime.idle.expired(now) {
             return Err(PollBlocked::Closed);
         }
         if credit.allowance(now).is_err() {
@@ -441,6 +461,13 @@ impl PollAccount for BackgroundWork {
             return Err(PollBlocked::Wait(Box::pin(async move {
                 self.wait_for_credit().await
             })));
+        }
+        // Count one background owner across overlapping polls. No join
+        // is held while a task is waiting for credit or for I/O.
+        if credit.active_polls == 0 {
+            if let Some(source) = &self.lifetime.source {
+                credit.work = Some(source.join().ok_or(PollBlocked::Closed)?);
+            }
         }
         credit.active_polls += 1;
         Ok(())
@@ -454,6 +481,11 @@ impl PollAccount for BackgroundWork {
             credit.unmeasured_intervals = credit.unmeasured_intervals.saturating_add(1);
         }
         credit.active_polls -= 1;
+        if credit.active_polls == 0 {
+            let work = credit.work.take();
+            drop(credit);
+            drop(work);
+        }
     }
 }
 

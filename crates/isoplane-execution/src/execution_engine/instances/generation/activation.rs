@@ -11,6 +11,7 @@ use crate::execution_engine::instances::{
     resident::ResidentInstance, IdleDeadline, InstanceManager,
 };
 use crate::execution_engine::{
+    background::BackgroundLifetime,
     lifecycle::Registration,
     state::{scope::InstanceExecution, PlacementError},
 };
@@ -57,7 +58,7 @@ impl InstanceManager {
             entry.usage(),
             self.runtime.clone(),
             self.occupancy.request_limit(),
-            idle.clone(),
+            BackgroundLifetime::new(idle.clone(), entry.work_source()),
         ));
         let mut request = ctx.reserve(backing);
         let generation = entry.generation();
