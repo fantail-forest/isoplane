@@ -1,18 +1,19 @@
+use isoplane_contracts::guest::WASM_PAGE_SIZE;
 use std::sync::Arc;
 
-/// The unit hibernation diffs in.
+/// Checkpoints and layered images compare memory in these page units.
 pub const IMAGE_PAGE_BYTES: usize = isoplane_contracts::guest::PAGE_SIZE;
 const COALESCE_GAP: usize = 32;
 const MAGIC: &[u8; 8] = b"ISOPSPR1";
 const HEADER_BYTES: usize = 32;
 const RUN_BYTES: usize = 24;
-const LAYER_ALIGNMENT: usize = 65536;
+const LAYER_ALIGNMENT: usize = WASM_PAGE_SIZE;
 const LAYER_MAGIC: &[u8; 8] = b"ISOPPKD1";
 /// A packed layer over a base image: its runs hold only the pages that
 /// differ from the base, and every gap reads the base.
 const OVERLAY_MAGIC: &[u8; 8] = b"ISOPOVL1";
 
-pub(crate) enum ImageStorage {
+pub(super) enum ImageStorage {
     Owned(Vec<u8>),
     /// Only Linux supports watched backing. Unregister the watch before
     /// releasing its address range.
@@ -25,7 +26,7 @@ pub(crate) enum ImageStorage {
 
 #[cfg(target_os = "linux")]
 impl ImageStorage {
-    pub(crate) fn mapped(bytes: memmap2::Mmap) -> std::io::Result<Self> {
+    pub(super) fn mapped(bytes: memmap2::Mmap) -> std::io::Result<Self> {
         let start = bytes.as_ptr() as usize;
         let watch =
             super::fault::Watch::new(start..start + bytes.len(), super::fault::Access::Read)?;
@@ -52,8 +53,18 @@ pub struct MemoryLayer {
     runs: Arc<[Run]>,
     payload_offset: usize,
     storage: Arc<ImageStorage>,
-    /// The image an overlay's gaps read from.
-    base: Option<Arc<MemoryLayer>>,
+    layout: Layout,
+}
+
+/// Only packed images have a contiguous prefix selected for warming.
+/// Gaps in an overlay refer to a complete packed base.
+#[derive(Clone)]
+enum Layout {
+    Sparse,
+    Packed {
+        hot_bytes: usize,
+        base: Option<Arc<MemoryLayer>>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -64,7 +75,7 @@ struct Run {
 }
 
 impl MemoryLayer {
-    pub(crate) fn from_layer(
+    pub(super) fn from_layer(
         dense: &[u8],
         selected: &[std::ops::Range<u64>],
     ) -> Result<Self, &'static str> {
@@ -93,14 +104,13 @@ impl MemoryLayer {
         if end < dense.len() {
             cold.push(end..dense.len());
         }
-        let encoded = encode_packed(LAYER_MAGIC, dense, dense.len(), hot, cold)?;
-        Self::from_storage(ImageStorage::Owned(encoded), dense.len())
+        Self::pack(dense, hot, cold, None, dense.len())
     }
 
     /// Captures `dense` as an overlay over `base`: only pages that differ
     /// from the base, and every page past its end, are stored. `selected`
     /// orders the pages initialization touched first, as for a layer.
-    pub(crate) fn from_overlay(
+    pub(super) fn from_overlay(
         dense: &[u8],
         base: &Arc<MemoryLayer>,
         selected: &[std::ops::Range<u64>],
@@ -143,32 +153,28 @@ impl MemoryLayer {
                 cold.push(cursor..range.end);
             }
         }
-        let encoded = encode_packed(OVERLAY_MAGIC, dense, dense.len(), hot, cold)?;
-        Self::from_storage_over(
-            ImageStorage::Owned(encoded),
-            Some(base.clone()),
-            max_memory_bytes,
-        )
+        Self::pack(dense, hot, cold, Some(base.clone()), max_memory_bytes)
     }
 
-    pub(crate) fn layer_prefetch(&self) -> std::ops::Range<u64> {
-        let mut count = [0; 8];
-        count.copy_from_slice(&self.encoded()[24..32]);
+    pub(super) fn layer_prefetch(&self) -> std::ops::Range<u64> {
         let start = self.payload_offset as u64;
-        start..start + u64::from_le_bytes(count)
+        match self.layout {
+            Layout::Packed { hot_bytes, .. } => start..start + hot_bytes as u64,
+            Layout::Sparse => start..start,
+        }
     }
 
     /// Where each range of memory maps from: this image's own file, as
     /// `source`, and for an overlay's gaps, its base's file as source 0.
     #[cfg(target_os = "linux")]
-    pub(crate) fn layer_extents(&self, source: usize) -> Vec<wasmtime::CowMemorySourceExtent> {
+    pub(super) fn layer_extents(&self, source: usize) -> Vec<wasmtime::CowMemorySourceExtent> {
         let own = |run: &Run| wasmtime::CowMemorySourceExtent {
             source,
             file_offset: (self.payload_offset + run.start) as u64,
             memory_offset: run.off,
             length: run.len,
         };
-        let Some(base) = &self.base else {
+        let Some(base) = self.base() else {
             return self.runs.iter().map(own).collect();
         };
         let from_base = base.layer_extents(0);
@@ -198,17 +204,24 @@ impl MemoryLayer {
         extents
     }
 
-    pub(crate) fn is_layer(&self) -> bool {
-        self.is_full_layer() || self.encoded().get(..8) == Some(OVERLAY_MAGIC.as_slice())
+    pub(super) fn is_layer(&self) -> bool {
+        matches!(self.layout, Layout::Packed { .. })
     }
 
     fn is_full_layer(&self) -> bool {
-        self.encoded().get(..8) == Some(LAYER_MAGIC.as_slice())
+        matches!(self.layout, Layout::Packed { base: None, .. })
+    }
+
+    fn base(&self) -> Option<&MemoryLayer> {
+        match &self.layout {
+            Layout::Sparse => None,
+            Layout::Packed { base, .. } => base.as_deref(),
+        }
     }
 
     /// Iterates stored regions in logical address order, without expanding zero gaps.
     #[cfg(any(test, feature = "test-util", not(target_os = "linux")))]
-    pub fn regions(&self) -> impl Iterator<Item = (usize, &[u8])> {
+    fn regions(&self) -> impl Iterator<Item = (usize, &[u8])> {
         self.runs.iter().map(|run| {
             (
                 run.off,
@@ -219,7 +232,7 @@ impl MemoryLayer {
     }
 
     /// Scans a dense image once during preparation.
-    pub fn from_dense(dense: &[u8]) -> Self {
+    pub(super) fn from_dense(dense: &[u8]) -> Self {
         let mut runs: Vec<Run> = Vec::new();
         let mut bytes: Vec<u8> = Vec::new();
         let mut i = 0usize;
@@ -253,271 +266,144 @@ impl MemoryLayer {
         }
         runs.shrink_to_fit();
         bytes.shrink_to_fit();
-        let mut encoded = Vec::with_capacity(HEADER_BYTES + runs.len() * RUN_BYTES + bytes.len());
-        encoded.extend_from_slice(MAGIC);
-        for value in [dense.len(), runs.len(), bytes.len()] {
-            encoded.extend_from_slice(&(value as u64).to_le_bytes());
-        }
-        for run in &runs {
-            for value in [run.off, run.start, run.len] {
-                encoded.extend_from_slice(&(value as u64).to_le_bytes());
-            }
-        }
+        let payload_offset = HEADER_BYTES + runs.len() * RUN_BYTES;
+        let mut encoded = Vec::with_capacity(payload_offset + bytes.len());
+        encoded.resize(payload_offset, 0);
         encoded.extend_from_slice(&bytes);
+        write_index(&mut encoded, &Layout::Sparse, dense.len(), &runs);
         Self {
             len: dense.len(),
-            payload_offset: HEADER_BYTES + runs.len() * RUN_BYTES,
+            payload_offset,
             runs: runs.into(),
-            storage: std::sync::Arc::new(ImageStorage::Owned(encoded)),
-            base: None,
+            storage: Arc::new(ImageStorage::Owned(encoded)),
+            layout: Layout::Sparse,
         }
     }
 
-    pub(crate) fn encoded(&self) -> &[u8] {
+    pub(super) fn encoded(&self) -> &[u8] {
         self.storage.as_ref().as_ref()
     }
 
-    pub(crate) fn from_storage(
-        storage: ImageStorage,
-        max_memory_bytes: usize,
-    ) -> Result<Self, &'static str> {
+    #[cfg(test)]
+    fn from_storage(storage: ImageStorage, max_memory_bytes: usize) -> Result<Self, &'static str> {
         Self::from_storage_over(storage, None, max_memory_bytes)
     }
 
-    /// Decodes stored image bytes; an overlay requires the `base` it was
-    /// captured over, and any other image refuses one.
-    pub(crate) fn from_storage_over(
+    /// Decode the header and index once. Comparisons, mappings and warming
+    /// consult the checked layout, even when the image is file-backed.
+    pub(super) fn from_storage_over(
         storage: ImageStorage,
         base: Option<Arc<MemoryLayer>>,
         max_memory_bytes: usize,
     ) -> Result<Self, &'static str> {
         let bytes = storage.as_ref();
-        if bytes.get(..8) == Some(OVERLAY_MAGIC.as_slice()) {
-            let base = base.ok_or("an overlay needs the base it was captured over")?;
-            if !base.is_full_layer() {
-                return Err("an overlay's base must be a complete layer");
-            }
-            return Self::decode_overlay(storage, base, max_memory_bytes);
-        }
-        if base.is_some() {
-            return Err("only an overlay reads a base image");
-        }
-        if bytes.get(..8) == Some(LAYER_MAGIC.as_slice()) {
-            let len = number(bytes, 8)?;
-            let run_count = number(bytes, 16)?;
-            let hot_bytes = number(bytes, 24)?;
-            let index_end = HEADER_BYTES
-                .checked_add(
-                    run_count
-                        .checked_mul(RUN_BYTES)
-                        .ok_or("layer index overflow")?,
-                )
-                .ok_or("layer index overflow")?;
-            let payload_offset = index_end
-                .checked_next_multiple_of(LAYER_ALIGNMENT)
-                .ok_or("layer header overflow")?;
-            if len == 0
-                || len > max_memory_bytes
-                || len % 65536 != 0
-                || hot_bytes > len
-                || hot_bytes % IMAGE_PAGE_BYTES != 0
-                || payload_offset.checked_add(len) != Some(bytes.len())
-                || bytes
-                    .get(index_end..payload_offset)
-                    .is_none_or(|header| header.iter().any(|b| *b != 0))
-            {
-                return Err("invalid packed layer dimensions or header");
-            }
-            let mut logical_end = 0usize;
-            let mut physical = Vec::new();
-            let mut runs = Vec::with_capacity(run_count);
-            for index in 0..run_count {
-                let position = HEADER_BYTES + index * RUN_BYTES;
-                let off = number(bytes, position)?;
-                let start = number(bytes, position + 8)?;
-                let size = number(bytes, position + 16)?;
-                if off != logical_end
-                    || off % IMAGE_PAGE_BYTES != 0
-                    || start % IMAGE_PAGE_BYTES != 0
-                    || size == 0
-                    || size % IMAGE_PAGE_BYTES != 0
-                {
-                    return Err("invalid packed layer extent alignment or coverage");
-                }
-                logical_end = off.checked_add(size).ok_or("layer memory overflow")?;
-                let end = start.checked_add(size).ok_or("layer payload overflow")?;
-                if logical_end > len || end > len {
-                    return Err("packed layer extent exceeds bounds");
-                }
-                physical.push(start..end);
-                runs.push(Run {
-                    off,
-                    start,
-                    len: size,
-                });
-            }
-            physical.sort_by_key(|range| range.start);
-            let mut physical_end = 0;
-            for range in physical {
-                if range.start != physical_end {
-                    return Err("packed layer payload overlaps or has gaps");
-                }
-                physical_end = range.end;
-            }
-            if logical_end != len || physical_end != len {
-                return Err("packed layer does not cover captured memory");
-            }
-            return Ok(Self {
-                len,
-                runs: runs.into(),
-                payload_offset,
-                storage: Arc::new(storage),
-                base: None,
-            });
-        }
-        if bytes.get(..8) != Some(MAGIC.as_slice()) {
-            return Err("invalid sparse baseline magic");
-        }
         let len = number(bytes, 8)?;
-        let run_count = number(bytes, 16)?;
-        let payload_bytes = number(bytes, 24)?;
-        let payload_offset = run_count
-            .checked_mul(RUN_BYTES)
-            .and_then(|n| n.checked_add(HEADER_BYTES))
-            .ok_or("sparse index overflow")?;
-        if len > max_memory_bytes || payload_offset.checked_add(payload_bytes) != Some(bytes.len())
+        let count = number(bytes, 16)?;
+        let size = number(bytes, 24)?;
+        let index_end = index_end(count)?;
+        let layout = match (bytes.first_chunk::<8>(), base) {
+            (Some(MAGIC), None) => {
+                if index_end.checked_add(size) != Some(bytes.len()) {
+                    return Err("sparse baseline length exceeds its bounds");
+                }
+                Layout::Sparse
+            }
+            (Some(LAYER_MAGIC), None) => Layout::Packed {
+                hot_bytes: size,
+                base: None,
+            },
+            (Some(OVERLAY_MAGIC), Some(base)) => {
+                if !base.is_full_layer() {
+                    return Err("an overlay's base must be a complete layer");
+                }
+                Layout::Packed {
+                    hot_bytes: size,
+                    base: Some(base),
+                }
+            }
+            (Some(OVERLAY_MAGIC), None) => {
+                return Err("an overlay needs the base it was captured over")
+            }
+            (_, Some(_)) => return Err("only an overlay reads a base image"),
+            _ => return Err("invalid sparse baseline magic"),
+        };
+        let payload_offset = match layout {
+            Layout::Sparse => index_end,
+            Layout::Packed { .. } => packed_offset(index_end)?,
+        };
+        if len > max_memory_bytes
+            || bytes
+                .get(index_end..payload_offset)
+                .is_none_or(|padding| padding.iter().any(|b| *b != 0))
         {
-            return Err("sparse baseline length exceeds its bounds");
+            return Err("invalid image dimensions or header");
         }
-        let mut previous_end = 0;
-        let mut payload_end = 0;
-        let mut runs = Vec::with_capacity(run_count);
-        for index in 0..run_count {
-            let position = HEADER_BYTES + index * RUN_BYTES;
-            let off = number(bytes, position)?;
-            let start = number(bytes, position + 8)?;
-            let size = number(bytes, position + 16)?;
-            let end = off
-                .checked_add(size)
-                .ok_or("sparse memory range overflow")?;
-            if size == 0 || off < previous_end || end > len || start != payload_end {
-                return Err("sparse regions are overlapping, unordered or out of bounds");
-            }
-            payload_end = start
-                .checked_add(size)
-                .ok_or("sparse payload range overflow")?;
-            if payload_end > payload_bytes {
-                return Err("sparse region exceeds payload");
-            }
-            previous_end = end;
+        let mut runs = Vec::with_capacity(count);
+        for record in bytes[HEADER_BYTES..index_end].as_chunks::<RUN_BYTES>().0 {
             runs.push(Run {
-                off,
-                start,
-                len: size,
+                off: number(record, 0)?,
+                start: number(record, 8)?,
+                len: number(record, 16)?,
             });
         }
-        if payload_end != payload_bytes {
-            return Err("sparse payload contains unindexed bytes");
-        }
+        layout.check(len, &runs, bytes.len() - payload_offset)?;
         Ok(Self {
             len,
             runs: runs.into(),
             payload_offset,
             storage: Arc::new(storage),
-            base: None,
+            layout,
         })
     }
 
-    fn decode_overlay(
-        storage: ImageStorage,
-        base: Arc<MemoryLayer>,
+    /// Write the selected ranges first and retain the logical index from capture.
+    fn pack(
+        dense: &[u8],
+        hot: Vec<std::ops::Range<usize>>,
+        cold: Vec<std::ops::Range<usize>>,
+        base: Option<Arc<MemoryLayer>>,
         max_memory_bytes: usize,
     ) -> Result<Self, &'static str> {
-        let bytes = storage.as_ref();
-        let len = number(bytes, 8)?;
-        let run_count = number(bytes, 16)?;
-        let hot_bytes = number(bytes, 24)?;
-        let index_end = HEADER_BYTES
-            .checked_add(
-                run_count
-                    .checked_mul(RUN_BYTES)
-                    .ok_or("overlay index overflow")?,
-            )
-            .ok_or("overlay index overflow")?;
-        let payload_offset = index_end
-            .checked_next_multiple_of(LAYER_ALIGNMENT)
-            .ok_or("overlay header overflow")?;
-        let payload_bytes = bytes
-            .len()
-            .checked_sub(payload_offset)
-            .ok_or("overlay is shorter than its index")?;
-        if len == 0
-            || len > max_memory_bytes
-            || len % 65536 != 0
-            || hot_bytes > payload_bytes
-            || hot_bytes % IMAGE_PAGE_BYTES != 0
-            || bytes
-                .get(index_end..payload_offset)
-                .is_none_or(|header| header.iter().any(|b| *b != 0))
-        {
-            return Err("invalid overlay dimensions or header");
+        let len = dense.len();
+        if len > max_memory_bytes {
+            return Err("layer exceeds memory limit");
         }
-        let mut runs = Vec::with_capacity(run_count);
-        let mut physical = Vec::with_capacity(run_count);
-        let mut logical_end = 0usize;
-        for index in 0..run_count {
-            let position = HEADER_BYTES + index * RUN_BYTES;
-            let off = number(bytes, position)?;
-            let start = number(bytes, position + 8)?;
-            let size = number(bytes, position + 16)?;
-            if off < logical_end
-                || off % IMAGE_PAGE_BYTES != 0
-                || start % IMAGE_PAGE_BYTES != 0
-                || size == 0
-                || size % IMAGE_PAGE_BYTES != 0
-                || (off > logical_end && off > base.len())
-            {
-                return Err("invalid overlay extent alignment, order or gap");
-            }
-            logical_end = off.checked_add(size).ok_or("overlay memory overflow")?;
-            let end = start.checked_add(size).ok_or("overlay payload overflow")?;
-            if logical_end > len || end > payload_bytes {
-                return Err("overlay extent exceeds bounds");
-            }
-            physical.push(start..end);
+        let hot_bytes = hot.iter().map(|range| range.len()).sum::<usize>();
+        let count = hot.len() + cold.len();
+        let payload_offset = packed_offset(index_end(count)?)?;
+        let payload_bytes = hot_bytes + cold.iter().map(|range| range.len()).sum::<usize>();
+        let mut encoded = Vec::with_capacity(
+            payload_offset
+                .checked_add(payload_bytes)
+                .ok_or("layer size overflow")?,
+        );
+        encoded.resize(payload_offset, 0);
+        let mut runs = Vec::with_capacity(count);
+        for range in hot.into_iter().chain(cold) {
             runs.push(Run {
-                off,
-                start,
-                len: size,
+                off: range.start,
+                start: encoded.len() - payload_offset,
+                len: range.len(),
             });
+            encoded.extend_from_slice(&dense[range]);
         }
-        if logical_end < len && len > base.len() {
-            return Err("overlay leaves memory past its base unstored");
-        }
-        physical.sort_by_key(|range| range.start);
-        let mut physical_end = 0;
-        for range in physical {
-            if range.start != physical_end {
-                return Err("overlay payload overlaps or has gaps");
-            }
-            physical_end = range.end;
-        }
-        if physical_end != payload_bytes {
-            return Err("overlay payload contains unindexed bytes");
-        }
+        runs.sort_unstable_by_key(|run| run.off);
+        let layout = Layout::Packed { hot_bytes, base };
+        layout.check(len, &runs, payload_bytes)?;
+        write_index(&mut encoded, &layout, len, &runs);
         Ok(Self {
             len,
             runs: runs.into(),
             payload_offset,
-            storage: Arc::new(storage),
-            base: Some(base),
+            storage: Arc::new(ImageStorage::Owned(encoded)),
+            layout,
         })
     }
 
     /// Whether a read of this image's mapped storage failed, so a comparison
     /// or copy made from it since is wrong.
-    pub fn storage_failed(&self) -> bool {
-        if self.base.as_ref().is_some_and(|base| base.storage_failed()) {
+    pub(in crate::wasm_sandbox) fn storage_failed(&self) -> bool {
+        if self.base().is_some_and(Self::storage_failed) {
             return true;
         }
         match self.storage.as_ref() {
@@ -541,7 +427,7 @@ impl MemoryLayer {
         let Some(off) = page.checked_mul(IMAGE_PAGE_BYTES) else {
             return false;
         };
-        if let Some(base) = &self.base {
+        if let Some(base) = self.base() {
             let index = self.runs.partition_point(|run| run.off + run.len <= off);
             return match self.runs.get(index).filter(|run| run.off <= off) {
                 Some(run) => {
@@ -588,10 +474,10 @@ impl MemoryLayer {
     /// Writes the image over the start of `memory`, as far as the shorter of
     /// the two reaches: an overlay's base first, then this image's own
     /// regions, with zeros wherever neither stores anything.
-    pub(crate) fn write_to(&self, memory: &mut [u8]) {
+    pub(super) fn write_to(&self, memory: &mut [u8]) {
         let end = self.len.min(memory.len());
         let mut written = 0;
-        if let Some(base) = &self.base {
+        if let Some(base) = self.base() {
             base.write_to(&mut memory[..end]);
             written = base.len.min(end);
         }
@@ -610,40 +496,104 @@ impl MemoryLayer {
     }
 }
 
-/// Encodes a packed layer or overlay: `hot` ranges of `dense` first, then
-/// `cold`, with an index of every range sorted by memory offset.
-fn encode_packed(
-    magic: &[u8; 8],
-    dense: &[u8],
-    len: usize,
-    hot: Vec<std::ops::Range<usize>>,
-    cold: Vec<std::ops::Range<usize>>,
-) -> Result<Vec<u8>, &'static str> {
-    let hot_bytes = hot.iter().map(|range| range.len()).sum::<usize>();
-    let mut runs = Vec::new();
-    let mut payload = Vec::new();
-    for range in hot.into_iter().chain(cold) {
-        runs.push(Run {
-            off: range.start,
-            start: payload.len(),
-            len: range.len(),
-        });
-        payload.extend_from_slice(&dense[range]);
+impl Layout {
+    /// Each run is ordered in guest memory. Packed files may reorder runs
+    /// physically, but must cover every payload byte exactly once. A logical
+    /// gap is zero in a sparse image and must belong to the base in an overlay.
+    fn check(&self, len: usize, runs: &[Run], payload_bytes: usize) -> Result<(), &'static str> {
+        let base_len = match self {
+            Self::Sparse => None,
+            Self::Packed { hot_bytes, base } => {
+                if len == 0
+                    || !len.is_multiple_of(WASM_PAGE_SIZE)
+                    || *hot_bytes > payload_bytes
+                    || !hot_bytes.is_multiple_of(IMAGE_PAGE_BYTES)
+                    || (base.is_none() && payload_bytes != len)
+                {
+                    return Err("invalid packed layer dimensions or header");
+                }
+                Some(base.as_ref().map_or(0, |base| base.len()))
+            }
+        };
+        let mut logical_end = 0;
+        let mut payload_end = 0;
+        let mut physical = Vec::new();
+        for &Run {
+            off,
+            start,
+            len: size,
+        } in runs
+        {
+            if size == 0 || off < logical_end {
+                return Err("empty, overlapping or unordered memory runs");
+            }
+            let end = start.checked_add(size).ok_or("image payload overflow")?;
+            if let Some(covered) = base_len {
+                if !off.is_multiple_of(IMAGE_PAGE_BYTES)
+                    || !start.is_multiple_of(IMAGE_PAGE_BYTES)
+                    || !size.is_multiple_of(IMAGE_PAGE_BYTES)
+                    || (off > logical_end && off > covered)
+                {
+                    return Err("invalid packed layer alignment or gap");
+                }
+                physical.push(start..end);
+            } else {
+                if start != payload_end {
+                    return Err("sparse payload overlaps or has gaps");
+                }
+                payload_end = end;
+            }
+            logical_end = off.checked_add(size).ok_or("image memory overflow")?;
+            if logical_end > len || end > payload_bytes {
+                return Err("image extent exceeds bounds");
+            }
+        }
+        if let Some(covered) = base_len {
+            if logical_end < len && len > covered {
+                return Err("overlay leaves memory past its base unstored");
+            }
+            physical.sort_unstable_by_key(|range| range.start);
+            for range in physical {
+                if range.start != payload_end {
+                    return Err("packed layer payload overlaps or has gaps");
+                }
+                payload_end = range.end;
+            }
+        }
+        if payload_end != payload_bytes {
+            return Err("image payload contains unindexed bytes");
+        }
+        Ok(())
     }
-    runs.sort_by_key(|run| run.off);
-    let header_bytes = HEADER_BYTES
-        .checked_add(
-            runs.len()
-                .checked_mul(RUN_BYTES)
-                .ok_or("layer index overflow")?,
-        )
-        .ok_or("layer index overflow")?;
-    let payload_offset = header_bytes
+}
+
+fn index_end(count: usize) -> Result<usize, &'static str> {
+    count
+        .checked_mul(RUN_BYTES)
+        .and_then(|size| HEADER_BYTES.checked_add(size))
+        .ok_or("image index overflow")
+}
+
+fn packed_offset(index_end: usize) -> Result<usize, &'static str> {
+    index_end
         .checked_next_multiple_of(LAYER_ALIGNMENT)
-        .ok_or("layer header overflow")?;
-    let mut encoded = vec![0; payload_offset];
+        .ok_or("layer header overflow")
+}
+
+fn write_index(encoded: &mut [u8], layout: &Layout, len: usize, runs: &[Run]) {
+    let (magic, size) = match layout {
+        Layout::Sparse => (MAGIC, encoded.len() - HEADER_BYTES - runs.len() * RUN_BYTES),
+        Layout::Packed {
+            hot_bytes,
+            base: None,
+        } => (LAYER_MAGIC, *hot_bytes),
+        Layout::Packed {
+            hot_bytes,
+            base: Some(_),
+        } => (OVERLAY_MAGIC, *hot_bytes),
+    };
     encoded[..8].copy_from_slice(magic);
-    for (offset, value) in [(8, len), (16, runs.len()), (24, hot_bytes)] {
+    for (offset, value) in [(8, len), (16, runs.len()), (24, size)] {
         encoded[offset..offset + 8].copy_from_slice(&(value as u64).to_le_bytes());
     }
     for (index, run) in runs.iter().enumerate() {
@@ -652,8 +602,6 @@ fn encode_packed(
             encoded[offset..offset + 8].copy_from_slice(&(value as u64).to_le_bytes());
         }
     }
-    encoded.extend_from_slice(&payload);
-    Ok(encoded)
 }
 
 fn number(bytes: &[u8], offset: usize) -> Result<usize, &'static str> {
