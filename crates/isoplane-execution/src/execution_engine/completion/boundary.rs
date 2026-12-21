@@ -1,7 +1,6 @@
 use crate::execution_engine::accounting::statistics::Count;
 use std::{sync::Arc, time::Duration};
 
-use isoplane_contracts::guest::status::PollStatus;
 use isoplane_sandbox::wasm_sandbox::{Completion, EntryError, SliceReport};
 
 use super::{BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason};
@@ -90,13 +89,14 @@ impl InvocationCompletion {
         // A dispatch completes only with a response it created. Several
         // dispatches can share this instance's handle table, so one that names
         // another's response fails, and that response stays with its owner.
-        let slice_completion = match out.status {
-            PollStatus::Done { response }
+        let response_handle = out.response();
+        let slice_completion = match response_handle {
+            Some(response)
                 if slice_completion == Completion::Done
-                    && slot.scopes().platform().is_foreign(did, response) =>
+                    && slot.scopes().streams().is_foreign(did, response) =>
             {
                 tracing::warn!(
-                    tenant = %entry.tenant(), instance = %slot.id(), dispatch = did.number(), response,
+                    tenant = %entry.tenant(), instance = %slot.id(), dispatch = did.number(), response = response.number(),
                     "completion named another dispatch's response"
                 );
                 Completion::Failed
@@ -108,7 +108,7 @@ impl InvocationCompletion {
             .scopes()
             .dispatch(did)
             .filter(|dispatch| dispatch.has_reply())
-            .and_then(|_| slot.scopes().platform().finished_stream(did));
+            .and_then(|_| slot.scopes().streams().finished_stream(did));
         let completion = if slice_completion == Completion::Cancelled
             && !slot
                 .scopes()
@@ -152,10 +152,7 @@ impl InvocationCompletion {
                 // Open response handles retain the active dispatch. A streaming
                 // caller consumes the transport; buffered callers keep their
                 // existing snapshot reply semantics.
-                let response_handle = match out.status {
-                    PollStatus::Done { response } if response != 0 => Some(response),
-                    _ => closed_response,
-                };
+                let response_handle = response_handle.or(closed_response);
                 let streams = slot
                     .scopes()
                     .dispatch(did)
@@ -163,7 +160,7 @@ impl InvocationCompletion {
                 use isoplane_sandbox::wasm_sandbox::ReplyOutput;
                 let (streaming_open, reply) = match slot
                     .scopes()
-                    .platform()
+                    .streams()
                     .collect_reply(response_handle, streams)
                 {
                     ReplyOutput::Empty => (

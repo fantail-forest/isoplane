@@ -182,6 +182,17 @@ pub struct SliceReport {
     pub overage_ns: u64,
 }
 
+impl SliceReport {
+    /// Decode the one returned handle at the guest boundary. No response is
+    /// named on a parked, failed or bodyless return.
+    pub fn response(&self) -> Option<super::super::ResponseHandle> {
+        match self.status {
+            PollStatus::Done { response } => super::super::ResponseHandle::from_guest(response),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

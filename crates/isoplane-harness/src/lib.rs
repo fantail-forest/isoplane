@@ -221,8 +221,8 @@ impl Reactor {
     pub fn response_body(&self, index: u32) -> Vec<u8> {
         self.context
             .test_platform()
-            .inspect_responses()
-            .get(index)
+            .streams()
+            .peek(index)
             .unwrap_or_else(|| panic!("the guest must have created response {index}"))
             .body()
     }
@@ -602,7 +602,7 @@ impl ReturnedGuest {
         };
         self.context
             .test_platform()
-            .inspect_responses()
+            .streams()
             .take(response)
             .unwrap_or_else(|| panic!("{what} must produce a response"))
     }

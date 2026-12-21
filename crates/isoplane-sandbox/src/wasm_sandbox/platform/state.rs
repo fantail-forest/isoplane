@@ -4,7 +4,7 @@ mod scopes;
 use crate::wasm_sandbox::{
     platform::NativeResources,
     resources::{GuestResourceLimits, ResourceCount, ResourceLimits},
-    streams::handles::ReplyHandles,
+    streams::RequestStreams,
 };
 use isoplane_contracts::lifecycle::TemplateReference;
 use isoplane_contracts::{
@@ -48,7 +48,7 @@ pub struct InstancePlatform {
     allowlist: Option<Vec<String>>,
     grant: HostGrant,
     guest_resources: GuestResourceLimits,
-    pub(super) responses: Mutex<ReplyHandles>,
+    streams: RequestStreams,
     pub(super) resources: NativeResources,
     clock_ms: AtomicU64,
     trap_latch: Mutex<Option<TrapCode>>,
@@ -73,9 +73,9 @@ impl InstancePlatform {
         &self.guest_resources
     }
 
-    #[cfg(feature = "test-util")]
-    pub fn inspect_responses(&self) -> parking_lot::MutexGuard<'_, ReplyHandles> {
-        self.responses.lock()
+    /// Settlement can use the stream interface without the table or its lock.
+    pub fn streams(&self) -> &RequestStreams {
+        &self.streams
     }
 
     /// Freeze the complete host policy from one lease. An attempted restore
@@ -167,10 +167,10 @@ impl InstancePlatform {
             guest_resources: limits,
             clock_ms: AtomicU64::new(0),
             trap_latch: Mutex::new(None),
-            responses: Mutex::new(ReplyHandles::new(
+            streams: RequestStreams::new(
                 limits.response_handles,
                 tenancy.limits.instance_memory_max,
-            )),
+            ),
             resources: NativeResources::new(
                 instance,
                 ResourceLimits {
@@ -212,10 +212,8 @@ impl InstancePlatform {
     #[cfg(feature = "test-util")]
     pub fn configure_resources(&mut self, limits: GuestResourceLimits) {
         self.guest_resources = limits;
-        self.responses = Mutex::new(ReplyHandles::new(
-            limits.response_handles,
-            self.limits.instance_memory_max,
-        ));
+        self.streams =
+            RequestStreams::new(limits.response_handles, self.limits.instance_memory_max);
         self.resources = NativeResources::new(
             self.instance,
             ResourceLimits {
@@ -263,22 +261,6 @@ impl InstancePlatform {
     #[cfg(feature = "test-util")]
     pub fn native_resources(&self) -> &NativeResources {
         &self.resources
-    }
-
-    pub fn is_foreign(&self, dispatch: DispatchId, handle: u32) -> bool {
-        self.responses.lock().is_foreign(dispatch, handle)
-    }
-
-    pub fn finished_stream(&self, dispatch: DispatchId) -> Option<u32> {
-        self.responses.lock().finished_stream(dispatch)
-    }
-
-    pub fn collect_reply(
-        &self,
-        handle: Option<u32>,
-        attached: bool,
-    ) -> crate::wasm_sandbox::ReplyOutput {
-        self.responses.lock().collect(handle, attached)
     }
 }
 

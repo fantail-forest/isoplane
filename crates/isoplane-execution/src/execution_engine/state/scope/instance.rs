@@ -6,14 +6,14 @@ use super::runtime::ResidentOperations;
 use super::OperationRuntime;
 use crate::execution_engine::accounting::{reactor::Attribution, ApplicationUsage};
 use crate::execution_engine::state::DispatchAddress;
-use isoplane_contracts::identity::{DispatchId, InstanceId};
+use isoplane_contracts::identity::{DispatchId, InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::DispatchScope;
 
 #[cfg(feature = "test-util")]
 use isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy;
 #[cfg(test)]
 use isoplane_sandbox::wasm_sandbox::GuestResourceLimits;
-use isoplane_sandbox::wasm_sandbox::{IdleTimers, InstancePlatform};
+use isoplane_sandbox::wasm_sandbox::{IdleTimers, InstancePlatform, RequestStreams};
 
 /// A wake can select only a scope that was installed on first entry.
 /// Borrow the instance through the exclusive lease until the result has
@@ -42,8 +42,20 @@ pub struct InstanceExecution {
 }
 
 impl InstanceExecution {
-    pub(in crate::execution_engine) fn platform(&self) -> &InstancePlatform {
-        &self.platform
+    pub(in crate::execution_engine) fn streams(&self) -> &RequestStreams {
+        self.platform.streams()
+    }
+
+    pub(in crate::execution_engine) fn revision(&self) -> &Revision {
+        self.platform.revision()
+    }
+
+    pub(in crate::execution_engine) fn tenant(&self) -> &str {
+        self.platform.tenant()
+    }
+
+    pub(in crate::execution_engine) fn memory_limit(&self) -> u64 {
+        self.platform.limits().instance_memory_max
     }
 
     pub(in crate::execution_engine) fn reserve(

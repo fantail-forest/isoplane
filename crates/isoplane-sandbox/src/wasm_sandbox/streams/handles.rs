@@ -1,3 +1,4 @@
+use super::ResponseHandle;
 use isoplane_contracts::identity::DispatchId;
 use std::collections::HashMap;
 use std::mem::size_of;
@@ -71,9 +72,9 @@ impl AsRef<[u8]> for PendingPayload {
 
 /// Bounds host response buffers independently of the guest's linear memory.
 /// The byte ceiling is the application's effective instance-memory limit.
-pub struct ReplyHandles {
+pub(super) struct ReplyHandles {
     next: u32,
-    open: HashMap<u32, Response>,
+    open: HashMap<ResponseHandle, Response>,
     max_count: usize,
     max_bytes: usize,
     retained_bytes: usize,
@@ -175,7 +176,7 @@ impl ReplyHandles {
         &mut self,
         dispatch: DispatchId,
         mut head: ResponseHead,
-    ) -> Result<u32, ResponseError> {
+    ) -> Result<ResponseHandle, ResponseError> {
         self.check_count()?;
         // Deserializers may leave spare collection capacity; retain only the data.
         head.headers = head.headers.into_boxed_slice().into_vec();
@@ -188,7 +189,7 @@ impl ReplyHandles {
         let bytes = response.retained_bytes();
         self.check_bytes(bytes)?;
         self.next += 1;
-        let handle = self.next;
+        let handle = ResponseHandle::from_guest(self.next).expect("monotonic handles start at one");
         self.retained_bytes += bytes;
         self.open.insert(handle, response);
         Ok(handle)
@@ -196,7 +197,7 @@ impl ReplyHandles {
 
     /// Appends only after checking the aggregate byte ceiling, without retaining
     /// a separate allocation or metadata entry for each write.
-    pub fn write(&mut self, handle: u32, chunk: &[u8]) -> Result<usize, ResponseError> {
+    pub fn write(&mut self, handle: ResponseHandle, chunk: &[u8]) -> Result<usize, ResponseError> {
         let response = self.open.get(&handle).ok_or(ResponseError::NoSuchHandle)?;
         if response.finished {
             return Err(ResponseError::AlreadyFinished);
@@ -227,7 +228,7 @@ impl ReplyHandles {
     }
 
     /// Closes a live response against further writes.
-    pub fn finish(&mut self, handle: u32) -> Result<(), ResponseError> {
+    pub fn finish(&mut self, handle: ResponseHandle) -> Result<(), ResponseError> {
         let response = self
             .open
             .get_mut(&handle)
@@ -237,19 +238,19 @@ impl ReplyHandles {
     }
 
     /// Looks up a retained response.
-    pub fn get(&self, handle: u32) -> Option<&Response> {
+    pub fn get(&self, handle: ResponseHandle) -> Option<&Response> {
         self.open.get(&handle)
     }
 
     /// Transfers a response and releases its retained-byte and count allowances.
-    pub fn take(&mut self, handle: u32) -> Option<Response> {
+    pub fn take(&mut self, handle: ResponseHandle) -> Option<Response> {
         let response = self.open.remove(&handle)?;
         self.retained_bytes -= response.retained_bytes();
         Some(response)
     }
 
     /// Transfers a retained body to its requester with its byte charge.
-    pub fn take_body(&mut self, handle: u32) -> Option<Bytes> {
+    pub fn take_body(&mut self, handle: ResponseHandle) -> Option<Bytes> {
         let response = self.open.get_mut(&handle)?;
         let body = std::mem::take(&mut response.head.body);
         self.retained_bytes -= body.capacity();
@@ -301,14 +302,14 @@ impl ReplyHandles {
 
     /// Whether `handle` names a response that a dispatch other than `dispatch`
     /// created. An unknown handle is not foreign.
-    pub fn is_foreign(&self, dispatch: DispatchId, handle: u32) -> bool {
+    pub fn is_foreign(&self, dispatch: DispatchId, handle: ResponseHandle) -> bool {
         self.open
             .get(&handle)
             .is_some_and(|response| response.dispatch != dispatch)
     }
 
     /// A finished streaming response of `dispatch`.
-    pub fn finished_stream(&self, dispatch: DispatchId) -> Option<u32> {
+    pub fn finished_stream(&self, dispatch: DispatchId) -> Option<ResponseHandle> {
         self.open.iter().find_map(|(handle, response)| {
             (response.dispatch == dispatch && response.head.streaming && response.finished)
                 .then_some(*handle)
@@ -335,7 +336,7 @@ impl ReplyHandles {
 
     /// Whether a streaming response can still receive writes.
     #[cfg(test)]
-    pub fn is_streaming(&self, handle: u32) -> bool {
+    pub fn is_streaming(&self, handle: ResponseHandle) -> bool {
         self.open
             .get(&handle)
             .is_some_and(|response| response.head.streaming && !response.finished)
@@ -690,7 +691,8 @@ mod tests {
         let mut t = ReplyHandles::default();
         assert_ne!(
             t.create(DispatchId::from_number(1), head(false))
-                .expect("create"),
+                .expect("create")
+                .number(),
             0,
             "0 means `no response` in PollStatus::Done"
         );
@@ -730,7 +732,7 @@ mod tests {
             "a finished response takes no more chunks"
         );
         assert_eq!(
-            t.write(999, &[1]),
+            t.write(ResponseHandle::from_guest(999).unwrap(), &[1]),
             Err(ResponseError::NoSuchHandle),
             "an unknown handle is refused"
         );

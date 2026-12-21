@@ -200,15 +200,15 @@ impl ResidentInstance {
     }
 
     pub(in crate::execution_engine) fn revision(&self) -> &Revision {
-        self.scopes.platform().revision()
+        self.scopes.revision()
     }
 
     pub(in crate::execution_engine) fn tenant(&self) -> &str {
-        self.scopes.platform().tenant()
+        self.scopes.tenant()
     }
 
     pub(super) fn memory_limit(&self) -> u64 {
-        self.scopes.platform().limits().instance_memory_max
+        self.scopes.memory_limit()
     }
 
     pub(in crate::execution_engine) fn scopes(&self) -> &InstanceExecution {

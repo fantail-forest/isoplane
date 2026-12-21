@@ -2,7 +2,7 @@
 //! current scope. An import can target a peer without changing that selection.
 use crate::wasm_sandbox::{
     api::{ControlSignal, OperationContext},
-    streams::{ReplyStream, RequestStreams, UploadReader},
+    streams::{Exchange, ReplyStream, UploadReader},
     NetworkLifetime,
 };
 use isoplane_contracts::identity::{DispatchId, InvocationId};
@@ -24,7 +24,7 @@ use cancellation::Cancellation;
 pub struct DispatchScope {
     cancellation: Cancellation,
     operations: Option<OperationContext>,
-    pub(in crate::wasm_sandbox::platform) streams: RequestStreams,
+    exchange: Exchange,
     log_bytes: AtomicU32,
     log_level_reported: AtomicBool,
     #[cfg(feature = "rust-guests")]
@@ -37,7 +37,7 @@ impl DispatchScope {
     }
     /// A turn that carries no caller-owned HTTP exchange.
     pub fn new(dispatch: DispatchId) -> Self {
-        Self::bind(RequestStreams::new(dispatch))
+        Self::bind(Exchange::new(dispatch))
     }
 
     pub fn request(
@@ -46,37 +46,41 @@ impl DispatchScope {
         upload: Option<Arc<UploadReader>>,
         reply: Option<Arc<ReplyStream>>,
     ) -> Self {
-        Self::bind(RequestStreams::request(dispatch, invocation, upload, reply))
+        Self::bind(Exchange::request(dispatch, invocation, upload, reply))
+    }
+
+    pub(in crate::wasm_sandbox::platform) fn exchange(&self) -> &Exchange {
+        &self.exchange
     }
 
     pub fn id(&self) -> DispatchId {
-        self.streams.dispatch()
+        self.exchange.dispatch()
     }
     pub fn close_upload(&self) {
-        self.streams.close_upload()
+        self.exchange.close_upload()
     }
     pub fn has_reply(&self) -> bool {
-        self.streams.reply().is_some()
+        self.exchange.reply().is_some()
     }
     pub fn reply_for(&self, invocation: InvocationId) -> Option<Arc<ReplyStream>> {
-        self.streams.reply_for(invocation)
+        self.exchange.reply_for(invocation)
     }
     pub fn take_reply(&self) -> Option<Arc<ReplyStream>> {
-        self.streams.take_reply()
+        self.exchange.take_reply()
     }
 
     #[cfg(feature = "test-util")]
     pub fn attach_upload(&self, upload: Arc<UploadReader>) {
-        self.streams.attach_upload(upload)
+        self.exchange.attach_upload(upload)
     }
     #[cfg(feature = "test-util")]
     pub fn attach_reply(&self, reply: Arc<ReplyStream>) {
-        self.streams.attach_reply(reply)
+        self.exchange.attach_reply(reply)
     }
 
-    fn bind(streams: RequestStreams) -> Self {
+    fn bind(exchange: Exchange) -> Self {
         Self {
-            streams,
+            exchange,
             cancellation: Cancellation::default(),
             operations: None,
             log_bytes: AtomicU32::new(0),
@@ -208,7 +212,7 @@ impl InstancePlatform {
             self.spans.clear();
         }
         self.resources.revoke();
-        self.responses.lock().clear();
+        self.streams.clear();
     }
 
     /// Use a fresh observation scope for the turn. Its operation context
@@ -331,7 +335,7 @@ impl InstancePlatform {
                 }
             }
         }
-        self.responses.lock().end_dispatch(dispatch);
+        self.streams.end_dispatch(dispatch);
     }
 
     #[cfg(feature = "test-util")]

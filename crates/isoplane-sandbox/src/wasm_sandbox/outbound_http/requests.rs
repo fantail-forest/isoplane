@@ -6,7 +6,7 @@ use crate::wasm_sandbox::{
     },
     network::{ConnectionOwner, DenyReason, NetworkError, Reach},
     resources::{BodyClaim, BodyHandle, GuestResourceTable, ResourceError},
-    streams::handles::PendingFetch,
+    streams::PendingFetch,
 };
 use isoplane_contracts::guest::result::{BodyChunk, FetchResponse, FutureError};
 use parking_lot::Mutex;

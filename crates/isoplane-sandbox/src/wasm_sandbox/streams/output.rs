@@ -1,6 +1,6 @@
 //! The completion owner can collect a buffered result or observe that
 //! streaming is still in progress. It never takes the guest handle table.
-use super::handles::ReplyHandles;
+use super::{RequestStreams, ResponseHandle};
 use bytes::Bytes;
 use isoplane_contracts::streams::ReplyHead;
 
@@ -11,16 +11,14 @@ pub enum ReplyOutput {
     Streaming(Option<(ReplyHead, Bytes)>),
 }
 
-impl ReplyHandles {
-    pub(in crate::wasm_sandbox) fn collect(
-        &mut self,
-        handle: Option<u32>,
-        attached: bool,
-    ) -> ReplyOutput {
+impl RequestStreams {
+    /// The execution owner takes an available response while settling a slice.
+    pub fn collect_reply(&self, handle: Option<ResponseHandle>, attached: bool) -> ReplyOutput {
         let Some(handle) = handle else {
             return ReplyOutput::Empty;
         };
-        let Some(response) = self.get(handle) else {
+        let mut replies = self.replies.lock();
+        let Some(response) = replies.get(handle) else {
             return ReplyOutput::Empty;
         };
         if response.head.streaming && !response.finished {
@@ -34,10 +32,10 @@ impl ReplyHandles {
                 )
             }));
         }
-        let Some(body) = self.take_body(handle) else {
+        let Some(body) = replies.take_body(handle) else {
             return ReplyOutput::Empty;
         };
-        let Some(response) = self.take(handle) else {
+        let Some(response) = replies.take(handle) else {
             return ReplyOutput::Empty;
         };
         ReplyOutput::Buffered(

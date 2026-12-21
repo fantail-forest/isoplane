@@ -16,7 +16,7 @@ mod tests {
         );
         let response = context
             .test_platform()
-            .inspect_responses()
+            .streams()
             .create(
                 DispatchId::from_number(1),
                 isoplane_contracts::guest::invocation::ResponseHead {
@@ -29,11 +29,7 @@ mod tests {
             .expect("retain response");
         context.test_platform().revoke();
         assert_eq!(context.test_platform().trace_usage(), (0, 0));
-        assert!(context
-            .test_platform()
-            .inspect_responses()
-            .get(response)
-            .is_none());
+        assert!(context.test_platform().streams().peek(response).is_none());
     }
 
     #[test]

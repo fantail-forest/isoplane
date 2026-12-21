@@ -209,7 +209,7 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
     let slot = executor
         .slot(result.instance)
         .expect("the producing instance");
-    let mut responses = slot.test_context().test_platform().inspect_responses();
+    let responses = slot.test_context().test_platform().streams();
     let next_response = || ResponseHead {
         status: 200,
         headers: vec![],
@@ -226,7 +226,6 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
         .create(DispatchId::from_number(2), next_response())
         .expect("dropping the result returns capacity to its producer");
     responses.take(handle).unwrap();
-    drop(responses);
     executor.shutdown_blocking();
 }
 

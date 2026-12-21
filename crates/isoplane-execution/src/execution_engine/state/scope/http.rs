@@ -265,7 +265,7 @@ mod tests {
             assert_eq!(
                 context
                     .test_platform()
-                    .inspect_responses()
+                    .streams()
                     .take(handle as u32)
                     .expect("response")
                     .head
@@ -304,7 +304,7 @@ mod tests {
         );
         let r = c
             .test_platform()
-            .inspect_responses()
+            .streams()
             .take(h as u32)
             .expect("the response");
         assert_eq!(r.head.status, 201, "the head is the guest's");

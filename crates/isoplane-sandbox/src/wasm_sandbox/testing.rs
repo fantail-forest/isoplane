@@ -21,5 +21,5 @@ pub use super::{
     store::{
         reservation::ReservedMapping, ActivationImage, InstanceSource, PrivateStore, StoreBackend,
     },
-    streams::handles::{ReplyHandles, Response, ResponseError},
+    streams::{Response, ResponseError},
 };

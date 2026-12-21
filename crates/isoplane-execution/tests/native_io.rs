@@ -114,7 +114,7 @@ in_mono_runtime! {
                 );
             };
             let body = context
-                .test_platform().inspect_responses()
+                .test_platform().streams()
                 .take(response)
                 .expect("the timer probe must produce a response")
                 .body();
@@ -271,8 +271,8 @@ async fn socket_transfer(
             assert_eq!(
                 context
                     .test_platform()
-                    .inspect_responses()
-                    .get(1)
+                    .streams()
+                    .peek(1)
                     .expect("the half-close fixture must respond")
                     .body(),
                 b"70696E67",
@@ -395,8 +395,8 @@ in_mono_runtime! {
         );
         assert_eq!(
             context
-                .test_platform().inspect_responses()
-                .get(1)
+                .test_platform().streams()
+                .peek(1)
                 .expect("the DNS handler must produce a response")
                 .body(),
             b"93.184.216.34",
@@ -493,8 +493,8 @@ in_mono_runtime! {
         );
         assert_eq!(
             context
-                .test_platform().inspect_responses()
-                .get(1)
+                .test_platform().streams()
+                .peek(1)
                 .expect("the cancellation handler must respond")
                 .body(),
             b"cancelled",
@@ -520,8 +520,8 @@ fn managed_network_refusal(runtime: GuestRuntime, path: &str, expected: &[u8]) {
     assert_eq!(
         context
             .test_platform()
-            .inspect_responses()
-            .get(1)
+            .streams()
+            .peek(1)
             .expect("the refusal fixture must report its exception")
             .body(),
         expected,
@@ -588,8 +588,8 @@ in_mono_runtime! {
             "the connection refusal must reach the restored managed continuation: {outcome:?}; logs: {:?}", context.logs());
         assert_eq!(
             context
-                .test_platform().inspect_responses()
-                .get(1)
+                .test_platform().streams()
+                .peek(1)
                 .expect("the connection fixture must report its error")
                 .body(),
             b"ConnectionRefused",
@@ -718,8 +718,8 @@ async fn assert_stream_failure(
     assert_eq!(
         context
             .test_platform()
-            .inspect_responses()
-            .get(1)
+            .streams()
+            .peek(1)
             .expect("the managed stream must report its outcome")
             .body(),
         expected,
@@ -804,8 +804,8 @@ async fn managed_dns_error(
     assert_eq!(
         context
             .test_platform()
-            .inspect_responses()
-            .get(1)
+            .streams()
+            .peek(1)
             .expect("the DNS fixture must respond")
             .body(),
         expected,

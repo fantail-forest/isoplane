@@ -1,7 +1,7 @@
 use super::{DispatchScope, InstancePlatform};
 use std::sync::Arc;
 
-use crate::wasm_sandbox::{GuestImport, PlatformServices};
+use crate::wasm_sandbox::{GuestImport, PlatformServices, RequestStreams, ResponseHandle};
 use isoplane_contracts::guest::imports::{self, HostImport, ImportKind};
 use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::TrapCode;
@@ -170,20 +170,20 @@ impl PlatformServices for ServingPlatform {
                 self.platform
                     .dispatch(DispatchId::from_number(call.scalars[1])),
                 OperationKind::UploadRead,
-                |operation, owner| owner.streams.read(operation, call.scalars[0]),
+                |operation, owner| {
+                    RequestStreams::begin_read(owner.exchange(), operation, call.scalars[0] as i32)
+                },
             ),
             HostImport::RespWrite => {
-                let handle = call.scalars[0] as u32;
-                let owner = self
-                    .platform
-                    .responses
-                    .lock()
-                    .get(handle)
-                    .and_then(|response| self.platform.dispatch(response.dispatch));
+                let Some(handle) = ResponseHandle::from_guest(call.scalars[0] as u32) else {
+                    return INVALID_FUTURE;
+                };
+                let streams = self.platform.streams();
+                let owner = streams
+                    .owner(&handle)
+                    .and_then(|id| self.platform.dispatch(id));
                 self.launch(owner, OperationKind::ResponseWrite, |operation, owner| {
-                    owner
-                        .streams
-                        .write(&self.platform.responses, operation, handle, call.payload)
+                    streams.write(owner.exchange(), operation, &handle, call.payload)
                 })
             }
             #[cfg(feature = "rust-guests")]
@@ -222,7 +222,7 @@ impl PlatformServices for ServingPlatform {
                             "malformed fetch request".into(),
                         )));
                     };
-                    let Some(pending) = self.platform.responses.lock().retain_fetch(req) else {
+                    let Some(pending) = self.platform.streams().retain_fetch(req) else {
                         return operation.complete(ResultRecord::Err(FutureError::BufferLimit));
                     };
                     self.platform.resources.http(self).fetch(operation, pending)
@@ -287,7 +287,7 @@ impl PlatformServices for ServingPlatform {
             HostImport::RespNew => {
                 self.resp_new(call.payload, DispatchId::from_number(call.scalars[0]))
             }
-            HostImport::RespFinish => self.resp_finish(call.scalars),
+            HostImport::RespFinish => self.resp_finish(call.scalars[0] as u32),
 
             other => {
                 tracing::error!(import = other.name(), "sync import with no route");
@@ -372,7 +372,7 @@ impl ServingPlatform {
         if let Some(present) = self
             .platform
             .dispatch(owner)
-            .and_then(|owner| owner.streams.can_have_body().ok())
+            .and_then(|owner| owner.exchange().can_have_body().ok())
         {
             return i64::from(present);
         }
@@ -385,12 +385,12 @@ impl ServingPlatform {
         let Some(dispatch) = self.platform.dispatch(owner) else {
             return 0;
         };
-        match dispatch.streams.start(
-            &self.platform.responses,
+        match self.platform.streams().start(
+            dispatch.exchange(),
             payload,
             self.platform.context_for(&dispatch),
         ) {
-            Ok(handle) => i64::from(handle),
+            Ok(handle) => i64::from(handle.number()),
             Err(error) => self.response_refused(owner, error),
         }
     }
@@ -398,9 +398,9 @@ impl ServingPlatform {
     fn response_refused(
         &self,
         owner: DispatchId,
-        error: crate::wasm_sandbox::streams::handles::ResponseError,
+        error: crate::wasm_sandbox::streams::ResponseError,
     ) -> i64 {
-        use crate::wasm_sandbox::streams::handles::ResponseError;
+        use crate::wasm_sandbox::streams::ResponseError;
         let code = match error {
             ResponseError::Malformed(_)
             | ResponseError::NoSuchHandle
@@ -417,9 +417,11 @@ impl ServingPlatform {
         0
     }
 
-    pub(super) fn resp_finish(&self, scalars: [u64; 3]) -> i64 {
-        let h = scalars[0] as u32;
-        match self.platform.responses.lock().finish(h) {
+    fn resp_finish(&self, number: u32) -> i64 {
+        let Some(handle) = ResponseHandle::from_guest(number) else {
+            return -1;
+        };
+        match self.platform.streams().finish(&handle) {
             Ok(()) => 0,
             Err(_) => -1,
         }
