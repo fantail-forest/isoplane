@@ -3,7 +3,9 @@
 use super::{BaselineLease, LocalBaselineCache, Location};
 use crate::artifacts::failure::{read_error, storage, write_error};
 use isoplane_providers::artifact_manager::ArtifactError;
-use isoplane_runtime_build::baseline::{BaselineBuildError, BaselinePreparation, NativeStorage};
+use isoplane_runtime_build::baseline::{
+    BaselineBuildError, BaselineImage, BaselinePreparation, NativeStorage,
+};
 use isoplane_sandbox::wasm_sandbox::{
     BaselineRequest, ImageSelection, PreparedError, PreparedIdentity, RestoredImage, RuntimeImage,
 };
@@ -44,7 +46,22 @@ fn build_error(error: BaselineBuildError) -> ArtifactError {
     }
 }
 
-#[derive(Clone)]
+enum Access {
+    Ready(RestoredImage),
+    Retry,
+    Create(Box<Creation>),
+}
+
+/// Only the caller holding this identity's exclusive lease can publish.
+struct Creation {
+    cache: LocalBaselineCache,
+    entry: Entry,
+    identity: PreparedIdentity,
+    compiler: NativeStorage,
+    scratch: Option<tempfile::TempDir>,
+    _exclusive: File,
+}
+
 struct Entry {
     directory: PathBuf,
     lock: PathBuf,
@@ -236,31 +253,107 @@ impl LocalBaselineCache {
         }
     }
 
-    /// Recheck the winner after taking exclusive ownership. The compiler
-    /// cannot publish. Dropping the caller during a build releases authority.
-    async fn create(
-        &self,
-        entry: &Entry,
-        request: &BaselineRequest,
-        identity: PreparedIdentity,
-    ) -> Result<bool, AcquisitionError> {
-        if self.existing(entry, identity)?.is_some() {
-            return Ok(false);
+    /// A writer may need this same pool to compile or finish publishing.
+    /// Never hold a worker waiting for another owner to release the file.
+    fn inspect(self, identity: PreparedIdentity) -> Result<Access, ArtifactError> {
+        let entry = self.entry(&identity);
+        let shared = entry.open()?;
+        match fs4::FileExt::try_lock_shared(&shared) {
+            Ok(()) if entry.current(&shared)? => {}
+            Ok(()) | Err(fs4::TryLockError::WouldBlock) => return Ok(Access::Retry),
+            Err(fs4::TryLockError::Error(error)) => return Err(storage(error)),
         }
-        if entry.present()? && entry.receipt.is_some() {
+        if let Some(mut template) = self.existing(&entry, identity)? {
+            template.retain_storage(Arc::new(shared));
+            match self.location {
+                #[cfg(feature = "development")]
+                Location::Project(lease) => template.retain_storage(lease),
+                #[cfg(unix)]
+                Location::Installation { .. } => {}
+            }
+            return Ok(Access::Ready(template));
+        }
+        let damaged = entry.receipt.is_none() && entry.present()?;
+        drop(shared);
+
+        let exclusive = entry.open()?;
+        match fs4::FileExt::try_lock(&exclusive) {
+            Ok(()) if entry.current(&exclusive)? => {}
+            // A live mapping can prevent repair of a disposable entry indefinitely.
+            Err(fs4::TryLockError::WouldBlock) if damaged => {
+                return Err(ArtifactError::Unavailable)
+            }
+            Ok(()) | Err(fs4::TryLockError::WouldBlock) => return Ok(Access::Retry),
+            Err(fs4::TryLockError::Error(error)) => return Err(storage(error)),
+        }
+        if self.existing(&entry, identity)?.is_some() {
+            return Ok(Access::Retry);
+        }
+        if entry.receipt.is_some() && entry.present()? {
             // A rename may have succeeded before the receipt was flushed.
             // Recover that exact verified image without replaying startup.
-            let digest = self.read(entry, identity, None)?.manifest_sha256()?;
+            let digest = self.read(&entry, identity, None)?.manifest_sha256()?;
             entry.remember(&digest)?;
-            return Ok(false);
+            return Ok(Access::Retry);
         }
-        let (compiler, scratch): (NativeStorage, Option<tempfile::TempDir>) = match &self.location {
+        let creation = Creation::begin(self, entry, identity, exclusive)?;
+        Ok(Access::Create(Box::new(creation)))
+    }
+
+    pub(super) async fn acquire_with_diagnostics(
+        &self,
+        request: BaselineRequest,
+    ) -> Result<BaselineLease, AcquisitionError> {
+        let identity = request
+            .source
+            .check_engine(&self.engine)
+            .map_err(|_| ArtifactError::Incompatible)?;
+        let mut compiled = false;
+        loop {
+            let cache = self.clone();
+            let access = tokio::task::spawn_blocking(move || cache.inspect(identity))
+                .await
+                .map_err(|_| ArtifactError::Unavailable)??;
+            match access {
+                Access::Ready(template) => {
+                    let image = RuntimeImage::loaded(self.engine.clone(), template, &request)
+                        .map_err(|_| ArtifactError::Corrupt)?;
+                    return Ok(BaselineLease { image, compiled });
+                }
+                // An OS file lock has no asynchronous notification. Back off
+                // between attempts without imposing a deadline on the builder.
+                Access::Retry => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
+                Access::Create(creation) => {
+                    let built = BaselinePreparation::new(&creation.compiler)
+                        .build(request.clone())
+                        .await?;
+                    let cancelled = tokio_util::sync::CancellationToken::new();
+                    let _abandon = cancelled.clone().drop_guard();
+                    compiled |=
+                        tokio::task::spawn_blocking(move || creation.publish(built, cancelled))
+                            .await
+                            .map_err(|_| ArtifactError::Unavailable)??;
+                }
+            }
+        }
+    }
+}
+
+impl Creation {
+    fn begin(
+        cache: LocalBaselineCache,
+        entry: Entry,
+        identity: PreparedIdentity,
+        exclusive: File,
+    ) -> Result<Self, ArtifactError> {
+        let (compiler, scratch): (NativeStorage, Option<tempfile::TempDir>) = match &cache.location
+        {
             #[cfg(unix)]
             Location::Installation { provision, .. } => match provision {
                 #[cfg(feature = "local-build")]
                 crate::artifacts::RuntimeProvision::Local(compiler) => (compiler.clone(), None),
                 crate::artifacts::RuntimeProvision::Released(_) => {
-                    return Err(ArtifactError::Denied.into())
+                    return Err(ArtifactError::Denied)
                 }
             },
             #[cfg(feature = "development")]
@@ -288,90 +381,49 @@ impl LocalBaselineCache {
                 (cache, Some(directory))
             }
         };
-        let built = BaselinePreparation::new(&compiler)
-            .build(request.clone())
-            .await?;
-        if built.baseline.identity() != identity {
+        Ok(Self {
+            cache,
+            entry,
+            identity,
+            compiler,
+            scratch,
+            _exclusive: exclusive,
+        })
+    }
+
+    /// Until publication starts a cancelled acquisition can abandon its
+    /// private build. Once visible, finish verification and the receipt.
+    fn publish(
+        self,
+        built: BaselineImage,
+        cancelled: tokio_util::sync::CancellationToken,
+    ) -> Result<bool, AcquisitionError> {
+        if built.baseline.identity() != self.identity {
             return Err(ArtifactError::Corrupt.into());
         }
         let compiled = built.product.initialized.compiled;
         let product = self
+            .cache
             .engine
-            .decode_capture(&built.product, identity, None)
+            .decode_capture(&built.product, self.identity, None)
             .map_err(read_error)?;
         drop(built);
-        drop(compiler);
-        if let Some(directory) = scratch {
+        drop(self.compiler);
+        if let Some(directory) = self.scratch {
             if let Err(error) = directory.close() {
                 tracing::warn!(%error,"runtime compiler scratch cleanup failed");
             }
         }
         let digest = product.manifest_sha256().map_err(read_error)?;
-        product.publish(&entry.directory).map_err(write_error)?;
-        self.read(entry, identity, Some(digest))?;
-        entry.remember(&digest)?;
-        Ok(compiled)
-    }
-
-    pub(super) async fn acquire_with_diagnostics(
-        &self,
-        request: BaselineRequest,
-    ) -> Result<BaselineLease, AcquisitionError> {
-        let identity = request
-            .source
-            .check_engine(&self.engine)
-            .map_err(|_| ArtifactError::Incompatible)?;
-        let entry = self.entry(&identity);
-        let mut compiled = false;
-        loop {
-            let read = self.clone();
-            let path = entry.clone();
-            let verified = tokio::task::spawn_blocking(move || {
-                let file = path.open()?;
-                fs4::FileExt::lock_shared(&file).map_err(storage)?;
-                if !path.current(&file)? {
-                    return Ok(None);
-                }
-                read.existing(&path, identity).map(|hit| Some((file, hit)))
-            })
-            .await
-            .map_err(|_| ArtifactError::Unavailable)??;
-            let Some((shared, hit)) = verified else {
-                continue;
-            };
-            if let Some(mut template) = hit {
-                template.retain_storage(Arc::new(shared));
-                match &self.location {
-                    #[cfg(feature = "development")]
-                    Location::Project(lease) => template.retain_storage(lease.clone()),
-                    #[cfg(unix)]
-                    Location::Installation { .. } => {}
-                }
-                let image = RuntimeImage::loaded(self.engine.clone(), template, &request)
-                    .map_err(|_| ArtifactError::Corrupt)?;
-                return Ok(BaselineLease { image, compiled });
-            }
-            let damaged = entry.receipt.is_none() && entry.present()?;
-            drop(shared);
-            let exclusive = entry.open()?;
-            match fs4::FileExt::try_lock(&exclusive) {
-                Ok(()) => {}
-                Err(fs4::TryLockError::WouldBlock) => {
-                    // A long-lived reader of a damaged disposable entry
-                    // must not turn repair into an unbounded busy loop.
-                    if damaged {
-                        return Err(ArtifactError::Unavailable.into());
-                    }
-                    tokio::task::yield_now().await;
-                    continue;
-                }
-                Err(fs4::TryLockError::Error(error)) => return Err(storage(error).into()),
-            }
-            if !entry.current(&exclusive)? {
-                continue;
-            }
-            compiled |= self.create(&entry, &request, identity).await?;
+        if cancelled.is_cancelled() {
+            return Err(BaselineBuildError::Cancelled.into());
         }
+        product
+            .publish(&self.entry.directory)
+            .map_err(write_error)?;
+        self.cache.read(&self.entry, self.identity, Some(digest))?;
+        self.entry.remember(&digest)?;
+        Ok(compiled)
     }
 }
 

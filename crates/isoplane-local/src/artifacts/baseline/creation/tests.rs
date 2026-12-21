@@ -50,17 +50,42 @@ fn cache(root: &std::path::Path, request: &BaselineRequest) -> LocalBaselineCach
     }
 }
 
-#[tokio::test]
-async fn simultaneous_misses_build_once_and_never_run_the_application() {
+#[test]
+fn simultaneous_misses_build_once_and_never_run_the_application() {
     let root = tempfile::tempdir().unwrap();
     let request = request();
     let a = cache(root.path(), &request);
     let b = cache(root.path(), &request);
-    let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
-        tokio::join!(a.acquire(request.clone()), b.acquire(request.clone()))
-    })
-    .await
-    .expect("one writer must release both readers");
+    // The preceding creator must be able to check for a visible result
+    // and release its lock, even with only one storage worker.
+    let entry = a.entry(&request.source.identity().unwrap());
+    let previous = entry.open().unwrap();
+    fs4::FileExt::try_lock(&previous).unwrap();
+    let reconcile = async move {
+        let visible = tokio::task::spawn_blocking(move || entry.present())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!visible);
+        drop(previous);
+    };
+    let (a, b, ()) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                tokio::join!(
+                    biased;
+                    a.acquire(request.clone()),
+                    b.acquire(request.clone()),
+                    reconcile
+                )
+            })
+            .await
+            .expect("one writer must release both readers")
+        });
     let ((a, _), (b, _)) = (a.unwrap(), b.unwrap());
     assert_ne!(a.compiled, b.compiled);
     assert_eq!(a.image.identity(), b.image.identity());
