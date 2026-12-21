@@ -2,6 +2,7 @@
 //! release never has a path to the local compiler, including on a miss.
 #[cfg(unix)]
 use super::receipt::StoredBase;
+#[cfg(unix)]
 use isoplane_providers::artifact_manager::ArtifactError;
 #[cfg(feature = "development")]
 use isoplane_runtime_build::administration::StorageLease;

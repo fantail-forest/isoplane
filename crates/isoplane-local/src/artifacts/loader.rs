@@ -29,6 +29,9 @@ pub(super) type InstalledLoader = ExecutableLoader<installed::Installation>;
 pub(super) struct VerifiedOutput {
     pub(super) descriptor: Descriptor,
     pub(super) product: PreparedTemplate,
+    // Project sessions reuse the capture directly. Installed deployments
+    // open their own mapping from the staged, verified backing.
+    #[cfg(feature = "development")]
     pub(super) template: RestoredImage,
     pub(super) digest: [u8; 32],
 }
@@ -108,6 +111,7 @@ impl ExecutableLoader<ApplicationPlan> {
             Ok(VerifiedOutput {
                 descriptor,
                 product,
+                #[cfg(feature = "development")]
                 template,
                 digest,
             })
