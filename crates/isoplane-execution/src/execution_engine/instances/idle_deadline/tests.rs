@@ -3,8 +3,11 @@ use std::time::Duration;
 
 use crate::execution_engine::{admission::fixtures::RequestRoute, ExecutionConfig};
 
-#[test]
-fn retained_non_timer_work_arms_the_idle_stop() {
+fn warm() -> (
+    Arc<crate::execution_engine::ExecutionEngine>,
+    Arc<Registration>,
+    Arc<ResidentInstance>,
+) {
     use crate::execution_engine::fixtures::{app, executor, http};
     use crate::fakes::FakeBehaviour;
     use isoplane_test_support::wait_for;
@@ -23,6 +26,56 @@ fn retained_non_timer_work_arms_the_idle_stop() {
         Duration::from_secs(10)
     ));
     let slot = executor.slot(result.instance).expect("warm instance");
+    let entry = executor.lifecycle.current(&module).unwrap();
+    (executor, entry, slot)
+}
+
+fn assert_poll_refused(slot: &ResidentInstance) {
+    use crate::execution_engine::accounting::{
+        reactor::{Attribution, TaskUsage},
+        ApplicationUsage,
+    };
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+    };
+    let task = TaskUsage::new(
+        Arc::new(ApplicationUsage::new()),
+        Attribution::new(slot.background()),
+    );
+    let mut ran = false;
+    {
+        let mut work = pin!(task.measure(async { ran = true }));
+        assert!(work
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_ready());
+    }
+    assert!(!ran, "retained reactor work ran after cutoff");
+}
+
+#[test]
+fn drain_closes_retained_work_even_while_reclamation_holds_an_idle_store() {
+    use isoplane_contracts::lifecycle::ApplicationLifecycle;
+    let (engine, entry, slot) = warm();
+    let claim = engine
+        .instances
+        .placement(&entry)
+        .claim_idle(slot.id())
+        .unwrap();
+
+    let drained = futures::executor::block_on(engine.drain(&entry.id(), std::time::Instant::now()));
+    assert!(drained.unwrap().is_empty());
+    assert_poll_refused(&slot);
+    drop(claim);
+    engine.shutdown_blocking();
+}
+
+#[test]
+fn retained_non_timer_work_arms_the_idle_stop() {
+    use isoplane_test_support::wait_for;
+    let (executor, entry, slot) = warm();
     executor
         .futures()
         .alloc(
@@ -44,28 +97,7 @@ fn retained_non_timer_work_arms_the_idle_stop() {
 
         // Keep the turn while the expiry worker waits. A retained task
         // with available credit must already be unable to run.
-        use crate::execution_engine::accounting::{
-            reactor::{Attribution, TaskUsage},
-            ApplicationUsage,
-        };
-        use std::{
-            future::Future,
-            pin::pin,
-            task::{Context, Waker},
-        };
-        let task = TaskUsage::new(
-            Arc::new(ApplicationUsage::new()),
-            Attribution::new(slot.background()),
-        );
-        let mut ran = false;
-        {
-            let mut work = pin!(task.measure(async { ran = true }));
-            assert!(work
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_ready());
-        }
-        assert!(!ran, "retained reactor work ran past the idle deadline");
+        assert_poll_refused(&slot);
 
         slot.background().charge(Duration::from_secs(30));
         assert_eq!(
@@ -74,7 +106,6 @@ fn retained_non_timer_work_arms_the_idle_stop() {
             "a throttled callback cannot request a turn at the idle deadline"
         );
     }
-    let entry = executor.lifecycle.current(&module).unwrap();
     executor.instances.watch_idle(&slot, &entry);
     assert!(wait_for(
         || executor.slot(slot.id()).is_none(),

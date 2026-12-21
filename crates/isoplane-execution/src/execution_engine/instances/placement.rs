@@ -141,6 +141,8 @@ impl InstanceManager {
             return Err(PlacementError::Stale.into());
         }
         let lease = self.reserve_request(slot, request)?;
+        // Invalidate the idle window under the same guard as retirement.
+        let _placement = self.placement(request.entry());
         self.check(request)?;
         if !self.admit_start(slot, source) {
             return if request.instance().is_some() {

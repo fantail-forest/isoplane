@@ -216,8 +216,16 @@ impl InstanceManager {
     /// revision has a different idle set and cannot inherit its work.
     pub(super) fn retire(&self, entry: &Arc<Registration>) {
         entry.generation().retire();
+        // A background turn may have removed an idle store just before
+        // the pool closed. Wait for its owner to join the generation.
+        let _placement = self.placement(entry);
         for slot in self.residents.in_generation(entry) {
             slot.retire();
+            // An idle reclamation claim or pending reuse can delay actual
+            // disposal. Do not let its reactor restart after drain.
+            if slot.idle.has_window() && !self.occupied(slot.id()) {
+                slot.background().retire();
+            }
             if slot.state() == LifecycleTier::Discarded {
                 self.residents.forget(&slot);
             }

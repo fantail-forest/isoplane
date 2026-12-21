@@ -66,6 +66,10 @@ impl IdleDeadline {
         }
     }
 
+    pub(super) fn has_window(&self) -> bool {
+        self.0.lock().is_some()
+    }
+
     #[cfg(test)]
     pub(super) fn stop_at(&self) -> Option<Instant> {
         self.0.lock().as_ref().map(|window| window.stop_at)
