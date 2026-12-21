@@ -1,7 +1,7 @@
 use isoplane_sandbox::wasm_sandbox::SliceEntry;
 
 use super::SliceScheduler;
-use crate::execution_engine::completion::{InvocationCompletion, TurnRecovery};
+use crate::execution_engine::completion::TurnRecovery;
 use crate::execution_engine::{
     operations,
     state::{ExecutionLease, WakeClass},
@@ -21,22 +21,20 @@ impl SliceScheduler {
         execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
     ) -> bool {
-        let Some(plan) = self.instances.plan_background(execution, self.wall_cap) else {
+        if !execution.can_continue() || !execution.background().eligible() {
             return false;
-        };
+        }
         let Some(permit) = self.claim_pending(execution) else {
             return true;
         };
-        let Some((guard, owner)) = plan.enter(permit, InvocationCompletion::background_owner)
+        let Some((guard, owner)) =
+            self.instances
+                .start_background(execution, permit, self.wall_cap, recovery)
         else {
             return false;
         };
-        owner.acquired(execution.id(), "background");
-        *recovery = Some(TurnRecovery::active(&owner));
-        owner.add_thread_wait(execution.background().begin_turn());
         execution.record_wake(WakeClass::Background);
         self.note_dispatch();
-        execution.start_background();
         owner.in_scope(|| {
             let ready = self
                 .operations

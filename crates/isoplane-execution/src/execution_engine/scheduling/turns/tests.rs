@@ -1289,6 +1289,42 @@ fn clock_loss_with_a_ready_operation_ends_every_affected_owner_once() {
 }
 
 #[test]
+fn a_retained_poll_spending_the_grant_before_entry_preserves_idle_work_and_request_reuse() {
+    use crate::execution_engine::accounting::reactor::PollAccount;
+    let engine = executor(ExecutionConfig {
+        exec_threads: 0,
+        ..crate::fakes::execution_config("retained-poll")
+    });
+    let module = app(&engine, "retained-poll", FakeBehaviour::done());
+    let (start, response, first) = job(&engine, &module, 1, None);
+    engine.scheduler.run_dispatch(start);
+    assert_eq!(response.try_recv().unwrap().status, 200);
+    let slot = engine.slot(first.instance().unwrap()).unwrap();
+
+    {
+        let work = slot.background();
+        work.request();
+        assert!(work.clone().enter().is_ok());
+        let turn = slot.lock_execution();
+        assert!(turn.background().eligible());
+        let permit = WasmSandbox::claim(turn.store()).expect("exclusive store");
+        // Retained host work and the store can run concurrently.
+        work.leave(Some(30_000_000_000));
+        assert!(engine
+            .instances
+            .start_background(&turn, permit, engine.scheduler.wall_cap, &mut None)
+            .is_none());
+        assert!(work.ready(), "the pending callback must survive throttling");
+    }
+    assert_eq!(engine.idle_instances(&module), Some(1));
+    let (start, response, second) = job(&engine, &module, 2, None);
+    engine.scheduler.run_dispatch(start);
+    assert_eq!(response.try_recv().unwrap().status, 200);
+    assert_eq!(second.instance(), first.instance());
+    engine.shutdown_blocking();
+}
+
+#[test]
 fn a_background_clock_refusal_withdraws_an_idle_store_without_inventing_a_turn() {
     let engine = executor(ExecutionConfig {
         exec_threads: 0,

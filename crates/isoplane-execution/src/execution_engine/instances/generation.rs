@@ -1,6 +1,6 @@
 //! Per-generation placement and reuse. Withdrawing a publication closes
 //! issuance. Accepted pins still own the image and can finish their work.
-use crate::execution_engine::accounting::{statistics::Count, CorrelationExhausted};
+use crate::execution_engine::accounting::statistics::Count;
 use std::{
     sync::{Arc, Weak},
     time::Instant,
@@ -8,12 +8,11 @@ use std::{
 
 use isoplane_contracts::{
     capacity::{CapacityError, CapacityRequest, WorkClass},
-    guest::invocation::GuestDispatch,
     identity::{DispatchId, InstanceId, Revision},
     lifecycle::{DrainReport, LifecycleError},
 };
 use isoplane_providers::artifact_manager::ExecutableRead;
-use isoplane_sandbox::wasm_sandbox::{Prefetched, RemainingBudget, ServingTemplate, SlicePermit};
+use isoplane_sandbox::wasm_sandbox::{Prefetched, ServingTemplate, SlicePermit};
 use parking_lot::Mutex;
 
 use super::{
@@ -23,7 +22,7 @@ use super::{
     InstanceManager,
 };
 use crate::execution_engine::{
-    completion::InvocationOwner,
+    completion::{InvocationOwner, TurnRecovery},
     lifecycle::{Registration, WorkLease},
     reclamation,
     state::{
@@ -333,86 +332,56 @@ impl InstanceManager {
         true
     }
 
-    /// Check the live registration and allowance under the exclusive turn.
-    /// Planning leaves demand intact until the scheduler claims the store.
-    pub(in crate::execution_engine) fn plan_background<'a>(
-        &'a self,
-        execution: &'a super::ExecutionLease<'_>,
+    /// Recheck the current grant under placement after the store is
+    /// claimed. Retained polls can spend credit while a worker waits.
+    /// A declined turn consumes neither demand nor an idle reservation.
+    pub(in crate::execution_engine) fn start_background<'s>(
+        &self,
+        execution: &super::ExecutionLease<'_>,
+        permit: SlicePermit<'s>,
         wall_cap: u32,
-    ) -> Option<BackgroundPlan<'a>> {
+        recovery: &mut Option<TurnRecovery>,
+    ) -> Option<(SlicePermit<'s>, Arc<InvocationOwner>)> {
         let slot = execution.resident();
-        if !slot.state().is_resident() {
+        if !permit.permits(slot.id()) {
             return None;
         }
-        let (record, budget) = slot.background().plan(wall_cap)?;
         let entry = self.residents.registration(slot.id())?;
-        Some(BackgroundPlan {
-            manager: self,
-            slot,
-            entry,
-            record,
-            budget,
-        })
-    }
-}
-
-/// Holds the eligible generation for just this turn. The scheduler can
-/// abandon the plan without spending credit or taking the idle store.
-pub(in crate::execution_engine) struct BackgroundPlan<'a> {
-    manager: &'a InstanceManager,
-    slot: &'a Arc<ResidentInstance>,
-    entry: Arc<Registration>,
-    record: GuestDispatch,
-    budget: RemainingBudget,
-}
-
-impl BackgroundPlan<'_> {
-    /// Transfer an eligible idle store directly to the shared set. Only
-    /// the owner of its slice reservation can make this transition.
-    pub(in crate::execution_engine) fn enter<'store>(
-        self,
-        permit: SlicePermit<'store>,
-        open: impl FnOnce(
-            Arc<Registration>,
-            &GuestDispatch,
-            RemainingBudget,
-        ) -> Result<Arc<InvocationOwner>, CorrelationExhausted>,
-    ) -> Option<(SlicePermit<'store>, Arc<InvocationOwner>)> {
-        let Self {
-            manager,
-            slot,
-            entry,
-            record,
-            budget,
-        } = self;
-        let mut shared = manager.placement(&entry);
-        let idle = !manager.occupied(slot.id());
-        if !permit.permits(slot.id()) || (idle && !shared.take_idle(slot.id(), &permit)) {
+        let mut placement = self.placement(&entry);
+        let budget = slot.background().grant(wall_cap)?;
+        let idle = !self.occupied(slot.id());
+        if idle && !placement.take_idle(slot.id(), &permit) {
             return None;
         }
         if slot.idle_expired() {
             drop(permit);
-            drop(shared);
+            drop(placement);
             if idle {
-                manager.stop_idle(&entry, slot.clone());
+                self.stop_idle(&entry, slot.clone());
             }
             return None;
         }
-        let owner = match open(entry.clone(), &record, budget) {
+        let owner = match InvocationOwner::background(entry.clone(), budget) {
             Ok(owner) => owner,
             Err(error) => {
                 tracing::error!(instance = %slot.id(), %error, "background accounting refused a turn");
                 drop(permit);
                 if idle {
-                    manager.release_to_pool(shared, slot);
+                    self.release_to_pool(placement, slot);
                 }
                 return None;
             }
         };
-        manager
-            .occupancy
+        self.occupancy
             .insert_active(slot.id(), InFlight::background(owner.clone()), false);
-        shared.offer(slot);
+        placement.offer(slot);
+        drop(placement);
+
+        owner.acquired(slot.id(), "background");
+        // An unwinding guest binding must leave an identifiable owner.
+        *recovery = Some(TurnRecovery::active(&owner));
+        owner.add_thread_wait(slot.background().begin_turn());
+        slot.scopes().start_background();
         Some((permit, owner))
     }
 }

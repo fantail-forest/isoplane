@@ -23,7 +23,10 @@ pub use clock::{wall_millis, OccupancyInterval};
 
 use isoplane_contracts::{
     dispatch::Refusal,
-    guest::{invocation::GuestDispatch, status::TrapCode},
+    guest::{
+        invocation::{DispatchKind, GuestDispatch},
+        status::TrapCode,
+    },
     identity::{
         DispatchId, DispatchToken, InstanceId, InvocationId, RegistrationAuthority,
         RegistrationIdentity,
@@ -242,16 +245,26 @@ pub(super) struct ExecutionAccounting {
 impl ExecutionAccounting {
     pub(super) fn start(
         source: Arc<GenerationAccounting>,
-        record: &GuestDispatch,
-        invocation: Option<InvocationId>,
+        invocation: Option<(InvocationId, &GuestDispatch)>,
         budget: RemainingBudget,
     ) -> Result<Self, CorrelationExhausted> {
         let token = DispatchToken::issue().ok_or(CorrelationExhausted)?;
-        let work = invocation.map_or(ExecutionWork::Background(token), ExecutionWork::Invocation);
+        let (work, dispatch_id, kind) = match invocation {
+            Some((id, record)) => (
+                ExecutionWork::Invocation(id),
+                record.dispatch_id,
+                record.kind.label(),
+            ),
+            None => (
+                ExecutionWork::Background(token),
+                DispatchId::BACKGROUND,
+                DispatchKind::Background.label(),
+            ),
+        };
         let revision = source.target.revision();
         let span = tracing::info_span!("dispatch",tenant=%source.tenant,app=%revision.app,
-            version=%revision.version,dispatch_id=record.dispatch_id.number(),dispatch_token=token.sequence(),
-            dispatch_kind=record.kind.label(),instance=tracing::field::Empty);
+            version=%revision.version,dispatch_id=dispatch_id.number(),dispatch_token=token.sequence(),
+            dispatch_kind=kind,instance=tracing::field::Empty);
         Ok(Self {
             attribution: Default::default(),
             started_ns: source.timestamp(),
@@ -259,8 +272,8 @@ impl ExecutionAccounting {
             work,
             token,
             span,
-            dispatch_id: record.dispatch_id,
-            kind: record.kind.label(),
+            dispatch_id,
+            kind,
             subscriber: tracing::dispatcher::get_default(Clone::clone),
             budget,
         })

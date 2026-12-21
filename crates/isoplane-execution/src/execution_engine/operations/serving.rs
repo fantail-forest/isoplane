@@ -48,7 +48,6 @@ pub(in crate::execution_engine) struct RetainedSignals {
     account: Weak<OperationAccount>,
     services: Weak<OperationServices>,
     wake: Arc<dyn ReadySignal>,
-    limit: u32,
 }
 
 impl RetainedSignals {
@@ -60,10 +59,6 @@ impl RetainedSignals {
 
     pub(in crate::execution_engine) fn has_retained(&self) -> bool {
         self.account.upgrade().is_some_and(|a| a.has_retained())
-    }
-
-    pub(in crate::execution_engine) fn limit(&self) -> u32 {
-        self.limit
     }
 
     pub(in crate::execution_engine) fn connections(&self) -> u64 {
@@ -93,7 +88,6 @@ impl ResidentOperations {
             account: Arc::downgrade(&self.account),
             services: Arc::downgrade(&self.host.services),
             wake: self.host.wake.clone(),
-            limit: self.retained_limit,
         }
     }
 

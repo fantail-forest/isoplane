@@ -85,14 +85,6 @@ impl InvocationCompletion {
         self.operations
             .settle_fixture(self.cancellation.wake.clone(), id, result);
     }
-
-    pub(super) fn background_owner(
-        entry: Arc<Registration>,
-        record: &GuestDispatch,
-        budget: RemainingBudget,
-    ) -> Result<Arc<InvocationOwner>, CorrelationExhausted> {
-        InvocationOwner::new(entry, record, budget, None)
-    }
 }
 
 #[cfg(test)]
@@ -115,7 +107,7 @@ impl Receipt {
         record: &GuestDispatch,
         budget: RemainingBudget,
     ) -> Result<Arc<InvocationOwner>, CorrelationExhausted> {
-        InvocationOwner::new(self.placement.entry().clone(), record, budget, Some(self))
+        InvocationOwner::new(self.placement.entry().clone(), budget, Some((self, record)))
     }
 
     fn open(
@@ -187,24 +179,29 @@ pub(super) struct InvocationOwner {
 }
 
 impl InvocationOwner {
+    pub(super) fn background(
+        entry: Arc<Registration>,
+        budget: RemainingBudget,
+    ) -> Result<Arc<Self>, CorrelationExhausted> {
+        Self::new(entry, budget, None)
+    }
+
     fn new(
         entry: Arc<Registration>,
-        record: &GuestDispatch,
         budget: RemainingBudget,
-        receipt: Option<Receipt>,
+        request: Option<(Receipt, &GuestDispatch)>,
     ) -> Result<Arc<Self>, CorrelationExhausted> {
-        let invocation = receipt
+        let invocation = request
             .as_ref()
-            .map(|receipt| receipt.placement.invocation());
-        let accounting =
-            ExecutionAccounting::start(entry.accounting(), record, invocation, budget)?;
+            .map(|(receipt, record)| (receipt.placement.invocation(), *record));
+        let accounting = ExecutionAccounting::start(entry.accounting(), invocation, budget)?;
         let ownership = WorkLease::new(entry.clone());
         Ok(Arc::new(Self {
             accounting,
             entry,
             state: Mutex::new(State {
                 ownership: Some(ownership),
-                receipt,
+                receipt: request.map(|(receipt, _)| receipt),
                 record: ExecutionRecord::default(),
                 outcome: None,
                 donation: None,

@@ -13,10 +13,7 @@ use crate::execution_engine::operations::{
 };
 use crate::execution_engine::state::tasks::TaskScope;
 use crate::execution_engine::state::RequestBackgroundTurn;
-use isoplane_contracts::{
-    guest::invocation::{DispatchKind, GuestDispatch},
-    identity::{DispatchId, InstanceId},
-};
+use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::{IdleTimers, OperationContext, RemainingBudget};
 
 const INITIAL_NS: i64 = 5_000_000_000;
@@ -119,6 +116,12 @@ impl BackgroundLifetime {
     }
 }
 
+enum Demand {
+    Inactive,
+    Throttled,
+    Eligible(Duration),
+}
+
 pub(in crate::execution_engine) struct BackgroundWork {
     credit: Mutex<Credit>,
     instance: InstanceId,
@@ -191,7 +194,7 @@ impl BackgroundWork {
         {
             self.report(tenant, revision);
         }
-        self.schedule(tasks);
+        self.turns().schedule(tasks);
     }
 
     fn next_timer(timers: Option<IdleTimers>, stop_at: Instant) -> Option<Instant> {
@@ -219,7 +222,7 @@ impl BackgroundWork {
                 .idle
                 .claim_callback(&window, || work.request())
             {
-                work.schedule(&scope);
+                work.turns().schedule(&scope);
             }
         }))
     }
@@ -233,34 +236,38 @@ impl BackgroundWork {
             || self.signals.as_ref().is_some_and(RetainedSignals::ready)
     }
 
-    /// Report the currently spendable grant without consuming demand.
-    /// A failed store claim must leave the next turn eligible.
-    pub(in crate::execution_engine) fn plan(
-        &self,
-        slice_wall_ms_cap: u32,
-    ) -> Option<(GuestDispatch, RemainingBudget)> {
-        let pending_futures_limit = self.signals.as_ref()?.limit();
-        if !self.ready() || self.credit.lock().retired {
-            return None;
+    pub(super) fn turns(self: &Arc<Self>) -> BackgroundTurns<'_> {
+        BackgroundTurns(self)
+    }
+
+    fn demand(&self) -> Demand {
+        if self.signals.is_none() || !self.ready() {
+            return Demand::Inactive;
         }
-        let allowance = self.allowance().ok()?;
-        // The guest field is in milliseconds. Carry the rounded fraction
+        let mut credit = self.credit.lock();
+        if credit.retired {
+            return Demand::Inactive;
+        }
+        match credit.allowance(self.lifetime.idle.now()) {
+            Ok(credit) => Demand::Eligible(credit),
+            Err(_) => Demand::Throttled,
+        }
+    }
+
+    /// Take the current reading only after a store claim. An unsuccessful
+    /// placement leaves demand intact and will get a new reading next time.
+    pub(super) fn grant(&self, slice_wall_ms_cap: u32) -> Option<RemainingBudget> {
+        let Demand::Eligible(allowance) = self.demand() else {
+            return None;
+        };
+        // The slice limit is in milliseconds. Carry the rounded fraction
         // as already spent so that resuming never creates fresh credit.
         let occupancy_ms = allowance.as_nanos().div_ceil(1_000_000) as u32;
-        let budget = RemainingBudget {
+        Some(RemainingBudget {
             occupancy_ms,
             slice_wall_ms_cap,
             spent_ns: u64::from(occupancy_ms) * 1_000_000 - allowance.as_nanos() as u64,
-        };
-        let record = GuestDispatch {
-            dispatch_id: DispatchId::BACKGROUND,
-            kind: DispatchKind::Background,
-            cancel_future: isoplane_contracts::identity::OperationId::NONE,
-            occupancy_budget_ms: occupancy_ms,
-            pending_futures_limit,
-            now_ms: crate::execution_engine::accounting::wall_millis(),
-        };
-        Some((record, budget))
+        })
     }
 
     pub(in crate::execution_engine) fn observe_queue(&self) {
@@ -291,33 +298,6 @@ impl BackgroundWork {
             }
         }
         true
-    }
-
-    /// Refill waits live with the allowance. One observer per instance can
-    /// arm a timer, and a donation wakes it without waiting for the timer.
-    pub(in crate::execution_engine) fn schedule(self: &Arc<Self>, tasks: &TaskScope) {
-        if !self.ready()
-            || self.credit.lock().retired
-            || tasks.stopped()
-            || self.lifetime.idle.live_time().is_none()
-        {
-            return;
-        }
-        if self.allowance().is_ok() {
-            self.notify();
-            return;
-        }
-        if self.refill_watch.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let work = self.clone();
-        tasks.spawn(async move {
-            work.wait_for_credit().await;
-            work.refill_watch.store(false, Ordering::Release);
-            if !work.credit.lock().retired && work.ready() {
-                work.notify();
-            }
-        });
     }
 
     async fn wait_for_credit(&self) {
@@ -432,6 +412,44 @@ impl BackgroundWork {
             refill_interval_ns = 1_000_000_000 * REFILL_DIVISOR,
             throttled_ns = credit.throttled.as_nanos() as u64,
             "instance background allowance");
+    }
+}
+
+/// A scheduler can check for a turn or schedule a fresh visit. Only
+/// placement can take a grant and consume demand on the claimed store.
+pub(super) struct BackgroundTurns<'a>(&'a Arc<BackgroundWork>);
+
+impl BackgroundTurns<'_> {
+    pub(super) fn eligible(&self) -> bool {
+        matches!(self.0.demand(), Demand::Eligible(_))
+    }
+
+    /// Refill waits live with the allowance. One observer per instance can
+    /// arm a timer, and a donation wakes it without waiting for the timer.
+    pub(super) fn schedule(self, tasks: &TaskScope) {
+        let work = self.0;
+        if tasks.stopped() || work.lifetime.idle.live_time().is_none() {
+            return;
+        }
+        match work.demand() {
+            Demand::Inactive => return,
+            Demand::Eligible(_) => {
+                work.notify();
+                return;
+            }
+            Demand::Throttled => {}
+        }
+        if work.refill_watch.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let work = work.clone();
+        tasks.spawn(async move {
+            work.wait_for_credit().await;
+            work.refill_watch.store(false, Ordering::Release);
+            if !work.credit.lock().retired && work.ready() {
+                work.notify();
+            }
+        });
     }
 }
 

@@ -62,21 +62,15 @@ impl InstanceLease<Exclusive<'_>> {
         self.0.last_wake.set(class);
     }
 
-    /// Install the background scope only after idle eligibility, store
-    /// ownership and recovery of the accounting owner are established.
-    pub(in crate::execution_engine) fn start_background(&self) {
-        self.0.slot.scopes.start_background();
-    }
-
     /// Scheduling more work is meaningful only if settlement kept the store.
     pub(in crate::execution_engine) fn can_continue(&self) -> bool {
-        self.0.slot.state() != LifecycleTier::Discarded
+        self.0.slot.state().is_resident()
     }
 
     pub(in crate::execution_engine) fn background(
         &self,
-    ) -> &Arc<crate::execution_engine::background::BackgroundWork> {
-        self.0.slot.background()
+    ) -> crate::execution_engine::background::BackgroundTurns<'_> {
+        self.0.slot.background().turns()
     }
 
     pub(in crate::execution_engine) fn store(&self) -> &InstanceStore {
