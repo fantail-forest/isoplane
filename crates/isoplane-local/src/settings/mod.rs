@@ -1,4 +1,5 @@
 //! Source access, capture and activation are distinct capabilities.
+#[cfg(unix)]
 mod envelope;
 #[cfg(unix)]
 pub(crate) use envelope::SealTarget;
@@ -6,6 +7,7 @@ pub(crate) use envelope::SealTarget;
 pub(crate) use isoplane_contracts::lifecycle::SettingsDigest;
 mod reader;
 
+#[cfg(unix)]
 use crate::artifacts::DeploymentReceipt;
 use isoplane_contracts::identity::Revision;
 use isoplane_contracts::lifecycle::{TemplateReference, TemplateScope};
@@ -13,6 +15,7 @@ use isoplane_contracts::lifecycle::{TemplateReference, TemplateScope};
 use reader::PrivateSource;
 use reader::SettingsReader;
 pub use reader::{validate, ApplicationSettings, SourceError};
+#[cfg(unix)]
 use std::path::Path;
 use {
     isoplane_contracts::identity::HostGrant,
@@ -61,6 +64,7 @@ enum Binding {
         settings: SettingsSnapshot,
         session_owner: Option<String>,
     },
+    #[cfg(unix)]
     Sealed(std::sync::Arc<envelope::Installed>),
 }
 
@@ -89,43 +93,10 @@ impl LocalSecretStore {
         ),
         SettingsError,
     > {
-        let installed = Self::sealed(owner, registry, receipt)?;
+        let installed = std::sync::Arc::new(envelope::Installed::bind(owner, registry, receipt)?);
         let reader = Self(Binding::Sealed(installed.clone()));
-        let binding = Binding::Sealed(installed);
-        let reference = receipt.template();
-        let epoch = receipt.condition().settings;
-        let owner = owner.to_owned();
-        let recheck = move || {
-            let grant = SettingsReader::host_grant(&binding, &reference.revision, &reference)?;
-            grant.verify(&owner, &reference)?;
-            if grant.epoch() != epoch {
-                return Err(SettingsError::WrongEpoch);
-            }
-            Ok(())
-        };
-        Ok((reader, recheck))
+        Ok((reader, move || installed.revalidate()))
     }
-
-    fn sealed(
-        owner: &str,
-        registry: &Path,
-        receipt: &DeploymentReceipt,
-    ) -> Result<std::sync::Arc<envelope::Installed>, SettingsError> {
-        Ok(std::sync::Arc::new(envelope::Installed::bind(
-            owner, registry, receipt,
-        )?))
-    }
-}
-
-/// Bind one read-only grant source to the exact installed receipt.
-pub fn installed(
-    owner: &str,
-    registry: &Path,
-    receipt: &DeploymentReceipt,
-) -> Result<impl ApplicationSecretSource, SettingsError> {
-    Ok(LocalSecretStore(Binding::Sealed(LocalSecretStore::sealed(
-        owner, registry, receipt,
-    )?)))
 }
 
 #[async_trait::async_trait]
@@ -139,16 +110,6 @@ impl ApplicationSecretSource for LocalSecretStore {
         revision: &Revision,
         receipt: &TemplateReference,
     ) -> Result<HostGrant, SettingsError> {
-        if let Binding::Sealed(binding) = &self.0 {
-            let reference = receipt.clone();
-            let requested = revision.clone();
-            let sealed = Binding::Sealed(binding.clone());
-            return tokio::task::spawn_blocking(move || {
-                SettingsReader::host_grant(&sealed, &requested, &reference)
-            })
-            .await
-            .map_err(|_| SettingsError::Unavailable)?;
-        }
-        SettingsReader::host_grant(&self.0, revision, receipt)
+        SettingsReader::host_grant(&self.0, revision, receipt).await
     }
 }

@@ -10,4 +10,5 @@ pub mod protected;
 /// Immutable application artifacts and private backing.
 pub mod artifacts;
 /// Frozen deployment settings and exact destination grants.
+#[cfg(any(unix, feature = "development"))]
 pub mod settings;

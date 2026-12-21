@@ -1,5 +1,4 @@
 use super::*;
-#[cfg(unix)]
 use crate::artifacts::StagedReceipt;
 use crate::protected::{self, PrivateFileError};
 use isoplane_providers::application_secret_source::GuestSettings;
@@ -48,14 +47,12 @@ fn classify(error: PrivateFileError) -> SettingsError {
 
 /// This borrow pins the publication and its exact manifest until the
 /// envelope digest has been installed in the pending receipt.
-#[cfg(unix)]
 pub(crate) struct SealTarget<'a> {
     owner: &'a str,
     publication: &'a crate::artifacts::ArtifactLease,
     receipt: &'a mut StagedReceipt,
 }
 
-#[cfg(unix)]
 impl<'a> SealTarget<'a> {
     pub(crate) fn new(
         owner: &'a str,
@@ -70,7 +67,6 @@ impl<'a> SealTarget<'a> {
     }
 }
 
-#[cfg(unix)]
 impl SettingsCapture {
     pub(crate) fn seal(
         settings: &SettingsSnapshot,
@@ -120,6 +116,7 @@ impl SettingsCapture {
 pub(super) struct Installed {
     owner: String,
     reference: TemplateReference,
+    epoch: isoplane_contracts::identity::SettingsEpoch,
     path: PathBuf,
     policy: [u8; 32],
 }
@@ -139,9 +136,16 @@ impl Installed {
         Ok(Self {
             owner: owner.to_owned(),
             reference: receipt.template(),
+            epoch: receipt.condition().settings,
             path: root.join(receipt.artifact_key.as_str()).join(FILE),
             policy: policy(receipt)?,
         })
+    }
+
+    /// Called by the loader on its storage worker, with the original backing pinned.
+    pub(super) fn revalidate(&self) -> Result<(), SettingsError> {
+        self.verify(&self.reference.revision, &self.reference)
+            .map(drop)
     }
 
     pub(super) fn verify(
@@ -179,12 +183,12 @@ impl Installed {
             configuration,
             envelope.allowed_destinations,
         )?;
-        if snapshot.epoch() != envelope.epoch {
+        if snapshot.epoch() != envelope.epoch || envelope.epoch != self.epoch {
             return Err(SettingsError::WrongEpoch);
         }
         snapshot.authorize_installed(&self.owner, receipt)
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;

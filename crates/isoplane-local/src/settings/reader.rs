@@ -89,8 +89,10 @@ impl SettingsReader {
         binding: &Binding,
         revision: &Revision,
     ) -> Result<SettingsSnapshot, SettingsError> {
-        let Binding::Frozen { settings, .. } = binding else {
-            return Err(SettingsError::Denied);
+        let settings = match binding {
+            Binding::Frozen { settings, .. } => settings,
+            #[cfg(unix)]
+            Binding::Sealed(_) => return Err(SettingsError::Denied),
         };
         if settings.revision().app != revision.app {
             return Err(SettingsError::Denied);
@@ -101,13 +103,21 @@ impl SettingsReader {
         Ok(settings.clone())
     }
 
-    pub(super) fn host_grant(
+    pub(super) async fn host_grant(
         binding: &Binding,
         revision: &Revision,
         receipt: &TemplateReference,
     ) -> Result<HostGrant, SettingsError> {
         match binding {
-            Binding::Sealed(installed) => installed.verify(revision, receipt),
+            #[cfg(unix)]
+            Binding::Sealed(installed) => {
+                let installed = installed.clone();
+                let receipt = receipt.clone();
+                let revision = revision.clone();
+                tokio::task::spawn_blocking(move || installed.verify(&revision, &receipt))
+                    .await
+                    .map_err(|_| SettingsError::Unavailable)?
+            }
             Binding::Frozen {
                 session_owner: Some(owner),
                 settings,
