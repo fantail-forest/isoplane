@@ -174,6 +174,14 @@ fn a_bounded_step_releases_idle_residency_and_preserves_started_work() {
     let executor = test_executor();
     let (active, _response) = active(&executor, "active", 1);
     let idle = idle(&executor, "idle", 2);
+    // The store can already be parked while the worker is still settling
+    // its turn. Skip it until the worker completes the handoff.
+    let turn = idle.lock_execution();
+    assert!(
+        executor.reclamation_candidates().is_empty(),
+        "an owned turn is not an idle pressure candidate"
+    );
+    drop(turn);
     assert_eq!(executor.reclaim_step(), ReclaimProgress::Released);
     assert_eq!(executor.reclaim_step(), ReclaimProgress::Exhausted);
     assert_eq!(

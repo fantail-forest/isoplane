@@ -1,8 +1,8 @@
 //! A resident belongs to one registration until removal. Never hold this
 //! directory across a queue lookup, an instance claim, I/O or teardown.
-use super::{LifecycleTier, Registration, ResidentInstance, WakeHandle};
+use super::{resident::ParkBoundary, Registration, ResidentInstance, WakeHandle};
 use crate::execution_engine::{accounting::statistics::ExecutionMetrics, state};
-use isoplane_contracts::identity::{InstanceId, RegistrationId};
+use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::ServingTemplate;
 use parking_lot::Mutex;
 use std::{
@@ -14,15 +14,6 @@ use std::{
 pub(super) struct Resident {
     pub(super) slot: Arc<ResidentInstance>,
     pub(super) registration: Arc<Registration>,
-}
-
-/// A pressure sample must not retain a store or its executable. The queue
-/// is consulted after this observation, then both are rechecked at eviction.
-pub(super) struct ParkBoundary {
-    pub(super) instance: InstanceId,
-    pub(super) generation: RegistrationId,
-    pub(super) last_used_ms: u64,
-    pub(super) parks: u64,
 }
 
 #[derive(Default)]
@@ -85,13 +76,7 @@ impl Residents {
         self.entries
             .lock()
             .values()
-            .filter(|resident| resident.slot.state() == LifecycleTier::Parked)
-            .map(|resident| ParkBoundary {
-                instance: resident.slot.id(),
-                generation: resident.registration.id(),
-                last_used_ms: resident.slot.last_used_ms(),
-                parks: resident.slot.parks(),
-            })
+            .filter_map(|resident| resident.slot.park_boundary(resident.registration.id()))
             .collect()
     }
 

@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 
 use super::InstanceLease;
 use crate::execution_engine::state::{scope::InstanceExecution, WakeClass};
-use isoplane_contracts::identity::{InstanceId, Revision};
+use isoplane_contracts::identity::{InstanceId, RegistrationId, Revision};
 
 /// Lifecycle state shared with the host interface.
 pub(in crate::execution_engine) use isoplane_contracts::config::LifecycleTier;
@@ -211,6 +211,15 @@ impl Drop for WakeReservation {
     }
 }
 
+/// A pressure sample must not retain a store or its executable. The queue
+/// is consulted after this observation, then both are rechecked at eviction.
+pub(super) struct ParkBoundary {
+    pub(super) instance: InstanceId,
+    pub(super) generation: RegistrationId,
+    pub(super) last_used_ms: u64,
+    pub(super) parks: u64,
+}
+
 pub struct ResidentInstance {
     scopes: Arc<InstanceExecution>,
     store: InstanceStore,
@@ -337,6 +346,21 @@ impl ResidentInstance {
         metrics: &crate::execution_engine::accounting::statistics::ExecutionMetrics,
     ) {
         self.store.observe_residence(metrics.population());
+    }
+
+    /// Parking precedes the end of settlement. Do not report a resource
+    /// still owned by a worker, or wait for it under the directory lock.
+    pub(super) fn park_boundary(&self, generation: RegistrationId) -> Option<ParkBoundary> {
+        let turn = self.execution.try_lock()?;
+        if turn.owned || self.state() != LifecycleTier::Parked {
+            return None;
+        }
+        Some(ParkBoundary {
+            instance: self.id(),
+            generation,
+            last_used_ms: self.last_used_ms(),
+            parks: self.parks(),
+        })
     }
 
     /// Last store transition, for the instance manager.
