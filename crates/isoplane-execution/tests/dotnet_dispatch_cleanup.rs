@@ -5,6 +5,7 @@ mod managed;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_contracts::identity::Revision;
+use isoplane_contracts::streams::HttpHead;
 use isoplane_execution::execution_engine::{
     testing::RequestRoute, ExecutionConfig, ExecutionEngine,
 };
@@ -318,9 +319,9 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
         ] {
             let work = Arc::new(PendingWork::default());
             let (executor, module) = cleanup_executor(GuestRuntime::Mono, work.clone(), "/dns");
-            let request = |path: &str| HttpRequest {
+            let request = |path: &str| HttpHead {
                 method: "GET".into(),
-                url: format!("https://cleanup.test{path}"),
+                uri: format!("https://cleanup.test{path}"),
                 path: path.into(),
                 query: vec![],
                 headers: vec![],
@@ -335,7 +336,7 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                         RequestRoute::Handler {
                             route: waiting_request.path.clone(),
                         },
-                        waiting_executor.http_record(&waiting_module, waiting_request),
+                        waiting_executor.http_record(&waiting_module, waiting_request.into()),
                         Duration::from_secs(60),
                     )
                     .await
@@ -349,7 +350,7 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                 .dispatch(
                     &module,
                     RequestRoute::Handler { route: path.into() },
-                    executor.http_record(&module, failed_request),
+                    executor.http_record(&module, failed_request.into()),
                     Duration::from_secs(60),
                 )
                 .await
@@ -392,7 +393,7 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                     target,
                     Invocation::http(
                         isoplane_contracts::identity::InvocationId::issue().unwrap(),
-                        request(path).into(),
+                        request(path),
                         isoplane_contracts::streams::Upload::new(
                             false,
                             Some(Box::new(EmptyUpload)),
@@ -845,9 +846,9 @@ async fn upload(
         .unwrap()
         .pin(Arc::new(()))
         .unwrap();
-    let request = HttpRequest {
+    let request = HttpHead {
         method: "POST".into(),
-        url: format!("https://upload.test{path}"),
+        uri: format!("https://upload.test{path}"),
         path: path.into(),
         query: vec![],
         headers: vec![],
@@ -858,7 +859,7 @@ async fn upload(
         target,
         Invocation::http(
             isoplane_contracts::identity::InvocationId::issue().unwrap(),
-            request.into(),
+            request,
             isoplane_contracts::streams::Upload::new(true, Some(body)),
             permit,
         ),

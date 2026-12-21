@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use isoplane_contracts::dispatch::Invocation;
 use isoplane_contracts::dispatch::InvocationDispatcher;
-use isoplane_contracts::guest::invocation::{HttpRequest, ResponseHead};
+use isoplane_contracts::guest::invocation::ResponseHead;
 use isoplane_contracts::identity::CodeTier;
-use isoplane_contracts::streams::{Disposition, Reply};
+use isoplane_contracts::streams::{Disposition, HttpHead, Reply};
 use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine};
 use isoplane_sandbox::wasm_sandbox::{SandboxProfile, WasmSandbox};
 use {
@@ -111,14 +111,13 @@ async fn response_program_with(
         target,
         Invocation::http(
             isoplane_contracts::identity::InvocationId::issue().unwrap(),
-            (HttpRequest {
+            HttpHead {
                 method: "GET".into(),
-                url: "http://app.example/".into(),
+                uri: "http://app.example/".into(),
                 path: "/".into(),
                 query: vec![],
                 headers: vec![],
-            })
-            .into(),
+            },
             isoplane_contracts::streams::Upload::new(false, Some(Box::new(NoUpload))),
             permit,
         ),

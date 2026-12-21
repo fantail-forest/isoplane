@@ -24,18 +24,6 @@ impl From<HttpHead> for crate::guest::invocation::HttpRequest {
     }
 }
 
-impl From<crate::guest::invocation::HttpRequest> for HttpHead {
-    fn from(request: crate::guest::invocation::HttpRequest) -> Self {
-        Self {
-            method: request.method,
-            uri: request.url,
-            path: request.path,
-            query: request.query,
-            headers: request.headers,
-        }
-    }
-}
-
 /// A possibility of payload is independent of its exact length. The reader
 /// belongs to this invocation and cannot be rewound for a second attempt.
 pub struct Upload {

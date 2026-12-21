@@ -3,6 +3,7 @@ use isoplane_test_support::WAT_DISPATCH_ID;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_contracts::guest::result::{FutureError, ResultRecord, WakeRecord};
+use isoplane_contracts::streams::HttpHead;
 use isoplane_execution::execution_engine::testing::RequestRoute;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use std::sync::Arc;
@@ -177,14 +178,13 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
         target,
         Invocation::http(
             isoplane_contracts::identity::InvocationId::issue().unwrap(),
-            (HttpRequest {
+            HttpHead {
                 method: "POST".into(),
-                url: "http://upload.test/".into(),
+                uri: "http://upload.test/".into(),
                 path: "/".into(),
                 query: vec![],
                 headers: vec![],
-            })
-            .into(),
+            },
             isoplane_contracts::streams::Upload::new(
                 true,
                 Some(Box::new(UnreadUpload(Some(dropped)))),
@@ -263,14 +263,13 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
             target,
             Invocation::http(
                 isoplane_contracts::identity::InvocationId::issue().unwrap(),
-                (HttpRequest {
+                HttpHead {
                     method: "POST".into(),
-                    url: "http://upload.test/".into(),
+                    uri: "http://upload.test/".into(),
                     path: "/".into(),
                     query: vec![],
                     headers: vec![],
-                })
-                .into(),
+                },
                 isoplane_contracts::streams::Upload::new(
                     can_have_body,
                     Some(Box::new(UploadChunks(Default::default()))),

@@ -5,14 +5,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use isoplane_contracts::{
-    guest::invocation::DispatchKind, identity::CodeTier, streams::BodyReader,
-};
+use isoplane_contracts::{identity::CodeTier, streams::BodyReader};
 
 use crate::{
     execution_engine::{
         completion::TerminalReason,
-        fixtures::{app, executor, http},
+        fixtures::{app, executor, head},
         instances,
         reclamation::ReclaimProgress,
         shutdown::ShutdownStatus,
@@ -42,12 +40,9 @@ async fn submit(
 }
 
 fn work(target: &InvocationTarget, permit: impl Send + Sync + 'static) -> Invocation {
-    let DispatchKind::Http(request) = http(1).kind else {
-        panic!("HTTP fixture")
-    };
     Invocation::http(
         isoplane_contracts::identity::InvocationId::issue().unwrap(),
-        request.into(),
+        head(),
         isoplane_contracts::streams::Upload::new(false, Some(Box::new(Empty))),
         isoplane_contracts::dispatch::WorkPermit::hold(target, Box::new(permit)),
     )
