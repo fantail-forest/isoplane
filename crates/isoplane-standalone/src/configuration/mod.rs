@@ -11,6 +11,7 @@ pub(crate) use inventory::{IDENTITY, INVENTORY};
 #[cfg(feature = "offline-publication")]
 pub(crate) mod offline;
 mod releases;
+#[cfg(any(test, feature = "test-util"))]
 pub use releases::RuntimeRelease;
 mod profile;
 use isoplane_contracts::config::AppManifest;
@@ -172,7 +173,7 @@ impl ServerConfiguration {
                 inputs.engine.memory_limit_mib << 20,
             )?;
             if let Some(pin) = &app.runtime_release {
-                pin.validate()?;
+                pin.approval()?;
             } else if !cfg!(feature = "local-build") {
                 return Err(FieldViolation::Preparation(format!(
                     "application `{}` requires apps.runtime_release because this host was built without local-build",

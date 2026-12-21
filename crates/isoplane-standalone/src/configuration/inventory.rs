@@ -78,15 +78,7 @@ impl RuntimeInventory {
                 identity,
                 path: root.join(RUNTIME_MODULE),
             };
-            runtime.verified_bytes().map_err(|reason| match reason {
-                RuntimeRead::Read(source) => ConfigurationError::Read {
-                    path: runtime.path.clone(),
-                    source,
-                },
-                RuntimeRead::Changed => InvalidInventory(format!(
-                    "runtime for SDK {version} differs from its identity"
-                )),
-            })?;
+            runtime.read()?;
             entries.insert(version, runtime);
         }
         Ok(Self(entries))
@@ -94,11 +86,22 @@ impl RuntimeInventory {
 
     /// Limit package selection to the explicitly approved SDK. An
     /// incompatible package cannot silently switch to a different release.
-    pub(crate) fn restrict(mut self, pin: Option<&super::RuntimeRelease>) -> Self {
+    pub(crate) fn restrict(mut self, pin: Option<&super::releases::ConfiguredRelease>) -> Self {
         if let Some(pin) = pin {
-            self.0.retain(|version, _| version == &pin.sdk_version);
+            self.0.retain(|version, _| version == pin.sdk());
         }
         self
+    }
+
+    pub(super) fn module(&self, version: &str) -> Result<Vec<u8>, ConfigurationError> {
+        self.0
+            .get(version)
+            .ok_or_else(|| {
+                ConfigurationError::InvalidInventory(format!(
+                    "runtime release requires SDK {version}"
+                ))
+            })?
+            .read()
     }
 
     pub(crate) fn supports(&self, version: &str) -> bool {
@@ -121,6 +124,19 @@ impl InstalledRuntime {
     }
     pub(crate) fn contract(&self) -> &semver::Version {
         self.identity.runtime_contract()
+    }
+
+    fn read(&self) -> Result<Vec<u8>, ConfigurationError> {
+        self.verified_bytes().map_err(|reason| match reason {
+            RuntimeRead::Read(source) => ConfigurationError::Read {
+                path: self.path.clone(),
+                source,
+            },
+            RuntimeRead::Changed => ConfigurationError::InvalidInventory(format!(
+                "runtime for SDK {} differs from its identity",
+                self.sdk()
+            )),
+        })
     }
 
     /// Recheck the selected bytes immediately before handing them to the

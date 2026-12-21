@@ -27,12 +27,41 @@ pub struct BaselineProfile {
     pub features: u64,
 }
 
+/// Operator approval that can be checked without opening a runtime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleasePin {
+    name: String,
+    signer: [u8; 32],
+}
+
+impl ReleasePin {
+    /// Validate a release name and public key before opening the installation.
+    pub fn new(name: &str, signer: [u8; 32]) -> Result<Self, ArtifactError> {
+        if name.is_empty()
+            || name.len() > 128
+            || name.trim() != name
+            || name.chars().any(char::is_control)
+            || signer == [0; 32]
+        {
+            return Err(ArtifactError::Denied);
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            signer,
+        })
+    }
+
+    /// Bind this approval to the exact build selected by the host.
+    pub fn bind(self, profile: BaselineProfile) -> ReleaseAuthority {
+        ReleaseAuthority { pin: self, profile }
+    }
+}
+
 /// A single authorization for both the offline publisher and independent
 /// consumers. The release name is unique within an installation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseAuthority {
-    name: String,
-    signer: [u8; 32],
+    pin: ReleasePin,
     profile: BaselineProfile,
 }
 
@@ -43,36 +72,18 @@ impl ReleaseAuthority {
         signer: [u8; 32],
         profile: BaselineProfile,
     ) -> Result<Self, ArtifactError> {
-        Self::validate_pin(name, &signer)?;
-        Ok(Self {
-            name: name.to_owned(),
-            signer,
-            profile,
-        })
-    }
-
-    /// Reject malformed operator pins before opening any installation.
-    pub fn validate_pin(name: &str, signer: &[u8; 32]) -> Result<(), ArtifactError> {
-        if name.is_empty()
-            || name.len() > 128
-            || name.trim() != name
-            || name.chars().any(char::is_control)
-            || *signer == [0; 32]
-        {
-            return Err(ArtifactError::Denied);
-        }
-        Ok(())
+        Ok(ReleasePin::new(name, signer)?.bind(profile))
     }
 
     /// The fixed length storage key excludes the output. Reissuing the same
     /// name for a different build must contend for the same installation.
     pub fn storage_key(&self) -> [u8; 32] {
-        blake3::derive_key("isoplane runtime release name v1", self.name.as_bytes())
+        blake3::derive_key("isoplane runtime release name v1", self.pin.name.as_bytes())
     }
 
     /// Public verification key pinned by the operator.
     pub fn signer(&self) -> &[u8; 32] {
-        &self.signer
+        &self.pin.signer
     }
 
     /// Exact source, ABI and engine configuration approved for this name.
@@ -117,8 +128,8 @@ impl Binding {
     fn new(authority: &ReleaseAuthority, manifest_sha256: [u8; 32]) -> Self {
         Self {
             version: FORMAT,
-            name: authority.name.clone(),
-            signer: authority.signer,
+            name: authority.pin.name.clone(),
+            signer: authority.pin.signer,
             profile: authority.profile.clone(),
             manifest_sha256,
         }
@@ -142,14 +153,14 @@ impl Manifest {
     /// Check the installed authority, version, source, engine, ABI and
     /// signature afresh. Return the identity the publisher must acknowledge.
     pub fn verify(&self, authority: &ReleaseAuthority) -> Result<BaselineId, ArtifactError> {
-        if self.binding.name != authority.name || self.binding.signer != authority.signer {
+        if self.binding.name != authority.pin.name || self.binding.signer != authority.pin.signer {
             return Err(ArtifactError::Denied);
         }
         if self.binding.version != FORMAT || self.binding.profile != authority.profile {
             return Err(ArtifactError::Incompatible);
         }
         let message = self.binding.message()?;
-        UnparsedPublicKey::new(&ED25519, authority.signer)
+        UnparsedPublicKey::new(&ED25519, authority.pin.signer)
             .verify(&message, &self.signature)
             .map_err(|_| ArtifactError::Denied)?;
         Ok(BaselineId(*blake3::hash(&message).as_bytes()))
@@ -252,7 +263,7 @@ mod tests {
         let mut other = manifest.clone();
         other.binding.name.push('2');
         let mut policy2 = policy.clone();
-        policy2.name.push('2');
+        policy2.pin.name.push('2');
         assert_eq!(other.verify(&policy2), Err(ArtifactError::Denied));
         assert_ne!(policy.storage_key(), policy2.storage_key());
         let mut changed = manifest;

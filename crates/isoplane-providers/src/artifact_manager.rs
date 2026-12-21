@@ -10,7 +10,7 @@ use isoplane_contracts::{
 use std::sync::Arc;
 
 mod release;
-pub use release::{BaselineProfile, BaselinePublisher, Manifest, ReleaseAuthority};
+pub use release::{BaselineProfile, BaselinePublisher, Manifest, ReleaseAuthority, ReleasePin};
 
 /// An artifact operation failed. Only a missing preparation record permits a new build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

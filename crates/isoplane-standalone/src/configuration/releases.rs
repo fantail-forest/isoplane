@@ -1,8 +1,8 @@
 //! The operator controls both the runtime inventory and signing pin.
 //! Application archives cannot supply either.
-use super::{ApplicationPolicy, ConfigurationError, FieldViolation, RuntimeInventory, RuntimeRead};
+use super::{ApplicationPolicy, ConfigurationError, FieldViolation, RuntimeInventory};
 use isoplane_contracts::{config::AppManifest, identity::RuntimeVersion};
-use isoplane_providers::artifact_manager::ReleaseAuthority;
+use isoplane_providers::artifact_manager::{ReleaseAuthority, ReleasePin};
 use isoplane_sandbox::wasm_sandbox::{
     ModuleInput, ModuleProfile, ModulePurpose, RuntimeSource, WasmSandbox,
 };
@@ -22,25 +22,45 @@ pub struct RuntimeRelease {
 }
 
 impl RuntimeRelease {
-    fn signer(&self) -> Result<[u8; 32], FieldViolation> {
+    fn decode(&self) -> Result<ReleasePin, &'static str> {
+        semver::Version::parse(&self.sdk_version)
+            .map_err(|_| "runtime_release requires an exact SDK version")?;
         let mut key = [0u8; 32];
-        hex::decode_to_slice(&self.public_key, &mut key).map_err(|_| {
-            FieldViolation::Preparation(
-                "runtime_release.public_key requires 64 hexadecimal digits".into(),
-            )
-        })?;
-        ReleaseAuthority::validate_pin(&self.name, &key).map_err(|_| {
-            FieldViolation::Preparation("runtime_release name or key is invalid".into())
-        })?;
-        Ok(key)
+        hex::decode_to_slice(&self.public_key, &mut key)
+            .map_err(|_| "runtime_release.public_key requires 64 hexadecimal digits")?;
+        ReleasePin::new(&self.name, key).map_err(|_| "runtime_release name or key is invalid")
+    }
+}
+
+/// Preserve the operator's spelling for print mode. Defer any validation
+/// error until the owning application is reached in declaration order.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(from = "RuntimeRelease")]
+pub struct ConfiguredRelease {
+    #[serde(flatten)]
+    input: RuntimeRelease,
+    #[serde(skip)]
+    pin: Result<ReleasePin, &'static str>,
+}
+
+impl From<RuntimeRelease> for ConfiguredRelease {
+    fn from(input: RuntimeRelease) -> Self {
+        Self {
+            pin: input.decode(),
+            input,
+        }
+    }
+}
+
+impl ConfiguredRelease {
+    pub(super) fn sdk(&self) -> &str {
+        &self.input.sdk_version
     }
 
-    pub(super) fn validate(&self) -> Result<(), FieldViolation> {
-        semver::Version::parse(&self.sdk_version).map_err(|_| {
-            FieldViolation::Preparation("runtime_release requires an exact SDK version".into())
-        })?;
-        self.signer()?;
-        Ok(())
+    pub(super) fn approval(&self) -> Result<&ReleasePin, FieldViolation> {
+        self.pin
+            .as_ref()
+            .map_err(|reason| FieldViolation::Preparation((*reason).into()))
     }
 
     pub(crate) fn authority(
@@ -50,7 +70,7 @@ impl RuntimeRelease {
         module: ModuleInput,
     ) -> Result<(ReleaseAuthority, RuntimeSource), ConfigurationError> {
         let runtime = RuntimeVersion::SharedRuntime {
-            sdk_version: self.sdk_version.clone(),
+            sdk_version: self.sdk().to_owned(),
         };
         let source = RuntimeSource {
             module,
@@ -60,9 +80,7 @@ impl RuntimeRelease {
         let profile = source
             .baseline_profile(engine)
             .map_err(|_| FieldViolation::Preparation("invalid runtime release profile".into()))?;
-        let authority = ReleaseAuthority::new(&self.name, self.signer()?, profile)
-            .map_err(|_| FieldViolation::Preparation("invalid runtime release identity".into()))?;
-        Ok((authority, source))
+        Ok((self.approval()?.clone().bind(profile), source))
     }
 
     pub(super) fn approve(
@@ -71,25 +89,7 @@ impl RuntimeRelease {
         app: &AppManifest,
         engine: &WasmSandbox,
     ) -> Result<(ReleaseAuthority, RuntimeSource), ConfigurationError> {
-        let runtime = inventory
-            .releases()
-            .find(|r| r.sdk() == self.sdk_version)
-            .ok_or_else(|| {
-                ConfigurationError::InvalidInventory(format!(
-                    "runtime release requires SDK {}",
-                    self.sdk_version
-                ))
-            })?;
-        let bytes = runtime.verified_bytes().map_err(|reason| match reason {
-            RuntimeRead::Changed => ConfigurationError::InvalidInventory(format!(
-                "runtime for SDK {} changed",
-                self.sdk_version
-            )),
-            RuntimeRead::Read(error) => ConfigurationError::InvalidInventory(format!(
-                "reading runtime for SDK {}: {error}",
-                self.sdk_version
-            )),
-        })?;
+        let bytes = inventory.module(self.sdk())?;
         self.authority(app, engine, ModuleInput::new(&bytes))
     }
 }

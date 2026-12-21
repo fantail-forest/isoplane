@@ -680,11 +680,14 @@ async fn a_pinned_release_serves_offline_and_live_deployments_without_a_signer_o
     let signer = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
     let key_path = directory.path().join("offline.der");
     protected::write_new(&key_path, key.as_ref()).unwrap();
-    config.apps[0].runtime_release = Some(RuntimeRelease {
-        name: "quotes-sdk".into(),
-        sdk_version: isoplane_fixtures::release_version(),
-        public_key: hex::encode(signer.public_key().as_ref()),
-    });
+    config.apps[0].runtime_release = Some(
+        RuntimeRelease {
+            name: "quotes-sdk".into(),
+            sdk_version: isoplane_fixtures::release_version(),
+            public_key: hex::encode(signer.public_key().as_ref()),
+        }
+        .into(),
+    );
     let root = &config.data_dir;
     let path = root.join("release.toml");
     std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
