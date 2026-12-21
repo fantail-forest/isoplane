@@ -9,13 +9,8 @@ use tree::{Child, LookupError, Node};
 pub use tree::{FileSystemError, GuestFile, GuestFiles};
 
 use crate::wasm_sandbox::abi::Memory;
-use isoplane_contracts::guest::{filesystem::Operation, imports::MAX_OUT_BUFFER_BYTES};
-
-const OPEN_FLAG_CREATE: u32 = 1;
-const OPEN_FLAG_DIRECTORY: u32 = 2;
-const OPEN_FLAG_TRUNCATE: u32 = 8;
-const DESCRIPTOR_FLAG_WRITE: u32 = 2;
-const DESCRIPTOR_FLAG_MUTATE_DIRECTORY: u32 = 32;
+use isoplane_contracts::guest::filesystem::Operation;
+use packet::OpenMode;
 
 #[derive(Debug)]
 enum FileError {
@@ -45,6 +40,7 @@ enum FileResult<'a> {
         size: u64,
         modified_ns: Option<u64>,
     },
+    RootHash,
     Hash([u8; 16]),
     Kind(Node),
     ReadFlags,
@@ -70,21 +66,14 @@ impl GuestFileSystem {
         if operation == Directories {
             return Ok(FileResult::Preopens);
         }
-        let stream = matches!(operation, DirectoryEntry | DropDirectoryStream);
-        let record = request.record(self, 0, stream);
+        let record = request.record(self)?;
         if matches!(operation, DropDescriptor | DropDirectoryStream) {
-            return record
-                .map(|_| FileResult::Released)
-                .ok_or(FileError::InvalidDrop);
+            return Ok(FileResult::Released);
         }
-        let record = record.ok_or(FileError::BadDescriptor)?;
-        let node = record.node;
-        if matches!(operation, RenameAt | LinkAt) {
-            let target = if operation == RenameAt { 3 } else { 4 };
-            request
-                .record(self, target, false)
-                .ok_or(FileError::BadDescriptor)?;
-        }
+        let node = match operation {
+            ReadlinkAt | StatAt | HashAt => self.resolve(record.node, &request.path()?)?,
+            _ => record.node,
+        };
 
         match operation {
             SetSize | SetTimes | SetTimesAt | Write | WriteViaStream | AppendViaStream
@@ -97,65 +86,34 @@ impl GuestFileSystem {
             }),
             Read => {
                 let file = self.file(node).ok_or(FileError::IsDirectory)?;
-                let total = file.bytes.len();
-                let position = usize::try_from(request.scalar(2))
-                    .unwrap_or(usize::MAX)
-                    .min(total);
-                let wanted = usize::try_from(request.scalar(1))
-                    .unwrap_or(usize::MAX)
-                    .min(MAX_OUT_BUFFER_BYTES);
-                let end = position.saturating_add(wanted).min(total);
+                let range = request.read_range(file.bytes.len());
                 Ok(FileResult::Data {
-                    bytes: &file.bytes[position..end],
-                    eof: end == total,
+                    eof: range.end == file.bytes.len(),
+                    bytes: &file.bytes[range],
                 })
             }
-            ReadlinkAt => {
-                self.resolve(node, &request.path(1)?)?;
-                // No declared node is a symlink.
-                Err(FileError::InvalidArgument)
-            }
+            // No declared node is a symlink.
+            ReadlinkAt => Err(FileError::InvalidArgument),
             OpenAt => {
-                let flags = request.scalar(4) as u32;
-                let descriptor_flags = request.scalar(5) as u32;
-                if flags & (OPEN_FLAG_CREATE | OPEN_FLAG_TRUNCATE) != 0
-                    || descriptor_flags & (DESCRIPTOR_FLAG_WRITE | DESCRIPTOR_FLAG_MUTATE_DIRECTORY)
-                        != 0
-                {
+                let mode = request.open_mode();
+                if mode == OpenMode::Mutation {
                     return Err(FileError::ReadOnly);
                 }
-                let target = self.resolve(node, &request.path(2)?)?;
-                if flags & OPEN_FLAG_DIRECTORY != 0 && matches!(target, Node::File(_)) {
+                let target = self.resolve(node, &request.path()?)?;
+                if mode == OpenMode::Directory && matches!(target, Node::File(_)) {
                     return Err(FileError::NotDirectory);
                 }
                 Ok(FileResult::Descriptor(target))
             }
-            Stat | StatAt => {
-                let node = if operation == StatAt {
-                    self.resolve(node, &request.path(2)?)?
-                } else {
-                    node
-                };
-                Ok(FileResult::Stat {
-                    node,
-                    size: self.file(node).map_or(0, |file| file.bytes.len() as u64),
-                    modified_ns: self.modified_ns(node),
-                })
-            }
+            Stat | StatAt => Ok(FileResult::Stat {
+                node,
+                size: self.file(node).map_or(0, |file| file.bytes.len() as u64),
+                modified_ns: self.modified_ns(node),
+            }),
+            Hash | HashAt if node == Node::Root => Ok(FileResult::RootHash),
             Hash | HashAt => {
-                let node = if operation == HashAt {
-                    self.resolve(node, &request.path(2)?)?
-                } else {
-                    node
-                };
                 let mut hash = [0; 16];
-                if node == Node::Root {
-                    hash[..4].copy_from_slice(&packet::DESCRIPTOR.to_le_bytes());
-                } else {
-                    hash.copy_from_slice(
-                        &blake3::hash(self.path(node).as_bytes()).as_bytes()[..16],
-                    );
-                }
+                hash.copy_from_slice(&blake3::hash(self.path(node).as_bytes()).as_bytes()[..16]);
                 Ok(FileResult::Hash(hash))
             }
             Type => Ok(FileResult::Kind(node)),

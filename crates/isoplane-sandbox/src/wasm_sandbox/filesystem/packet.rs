@@ -5,13 +5,26 @@ use crate::wasm_sandbox::abi::{AbiFault, Memory};
 use anyhow::Result;
 use isoplane_contracts::guest::filesystem::{Definition, Operation, IMPORTS, MAX_ARGUMENTS};
 use isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES;
+const OPEN_FLAG_CREATE: u32 = 1;
+const OPEN_FLAG_DIRECTORY: u32 = 2;
+const OPEN_FLAG_TRUNCATE: u32 = 8;
+const DESCRIPTOR_FLAG_WRITE: u32 = 2;
+const DESCRIPTOR_FLAG_MUTATE_DIRECTORY: u32 = 32;
+
 const DESCRIPTOR_FLAG_READ: u8 = 1;
 const DIRECTORY: u8 = 3;
 const REGULAR_FILE: u8 = 6;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
-pub(super) const DESCRIPTOR: u32 = 0x77534601;
+const DESCRIPTOR: u32 = 0x77534601;
 const DIRECTORY_STREAM: u32 = 0x77534602;
 const RECORD_BYTES: u32 = 12;
+
+#[derive(PartialEq, Eq)]
+pub(super) enum OpenMode {
+    Read,
+    Directory,
+    Mutation,
+}
 
 pub(in crate::wasm_sandbox) struct FileRequest<'a, M> {
     memory: &'a mut M,
@@ -46,23 +59,60 @@ impl<'a, M: Memory> FileRequest<'a, M> {
     pub(super) fn operation(&self) -> Operation {
         self.definition.operation
     }
-    pub(super) fn scalar(&self, index: usize) -> u64 {
-        self.arguments[index]
+
+    /// Interpret both record positions here. Rename and link must validate
+    /// their destination descriptor even though mutations are refused.
+    pub(super) fn record(&mut self, files: &GuestFileSystem) -> Result<Record, FileError> {
+        use Operation::*;
+        let operation = self.operation();
+        let kind = match operation {
+            DirectoryEntry | DropDirectoryStream => DIRECTORY_STREAM,
+            _ => DESCRIPTOR,
+        };
+        let record = read_record(files, self.memory, self.arguments[0] as u32, kind).ok_or(
+            match operation {
+                DropDescriptor | DropDirectoryStream => FileError::InvalidDrop,
+                _ => FileError::BadDescriptor,
+            },
+        )?;
+        let destination = match operation {
+            RenameAt => self.arguments[3],
+            LinkAt => self.arguments[4],
+            _ => return Ok(record),
+        };
+        read_record(files, self.memory, destination as u32, DESCRIPTOR)
+            .ok_or(FileError::BadDescriptor)?;
+        Ok(record)
     }
 
-    pub(super) fn record(
-        &mut self,
-        files: &GuestFileSystem,
-        index: usize,
-        stream: bool,
-    ) -> Option<Record> {
-        let kind = if stream { DIRECTORY_STREAM } else { DESCRIPTOR };
-        read_record(files, self.memory, self.arguments[index] as u32, kind)
+    pub(super) fn read_range(&self, size: usize) -> std::ops::Range<usize> {
+        let offset = self.arguments[2].min(size as u64) as usize;
+        let limit = self.arguments[1].min(MAX_OUT_BUFFER_BYTES as u64) as usize;
+        offset..offset.saturating_add(limit).min(size)
     }
 
-    pub(super) fn path(&mut self, index: usize) -> Result<Vec<u8>, FileError> {
-        let pointer = self.scalar(index) as u32;
-        let length = self.scalar(index + 1) as u32 as usize;
+    pub(super) fn open_mode(&self) -> OpenMode {
+        let flags = self.arguments[4] as u32;
+        let descriptor = self.arguments[5] as u32;
+        if flags & (OPEN_FLAG_CREATE | OPEN_FLAG_TRUNCATE) != 0
+            || descriptor & (DESCRIPTOR_FLAG_WRITE | DESCRIPTOR_FLAG_MUTATE_DIRECTORY) != 0
+        {
+            OpenMode::Mutation
+        } else if flags & OPEN_FLAG_DIRECTORY != 0 {
+            OpenMode::Directory
+        } else {
+            OpenMode::Read
+        }
+    }
+
+    pub(super) fn path(&mut self) -> Result<Vec<u8>, FileError> {
+        let index = if self.operation() == Operation::ReadlinkAt {
+            1
+        } else {
+            2
+        };
+        let pointer = self.arguments[index] as u32;
+        let length = self.arguments[index + 1] as u32 as usize;
         if length > MAX_OUT_BUFFER_BYTES {
             return Err(FileError::InvalidMemory);
         }
@@ -75,8 +125,8 @@ impl<'a, M: Memory> FileRequest<'a, M> {
 
     pub(super) fn deliver(self, result: Result<FileResult<'_>, FileError>) -> Result<()> {
         let operation = self.operation();
-        let descriptor = self.scalar(0) as u32;
-        let retptr = self.scalar(self.definition.sig.params.len() - 1) as u32;
+        let descriptor = self.arguments[0] as u32;
+        let retptr = self.arguments[self.definition.sig.params.len() - 1] as u32;
         let ResultLayout { size, offset } = result_layout(operation);
         let memory = self.memory;
         let answer = match result {
@@ -124,6 +174,7 @@ impl<'a, M: Memory> FileRequest<'a, M> {
                 size,
                 modified_ns,
             } => stat(node, size, modified_ns, payload),
+            FileResult::RootHash => payload[..4].copy_from_slice(&DESCRIPTOR.to_le_bytes()),
             FileResult::Hash(hash) => payload.copy_from_slice(&hash),
             FileResult::Kind(node) => payload[0] = descriptor_type(node),
             FileResult::ReadFlags => payload[0] = DESCRIPTOR_FLAG_READ,
