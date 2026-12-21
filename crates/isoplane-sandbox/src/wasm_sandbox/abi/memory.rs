@@ -79,18 +79,18 @@ impl<'a> ImportContext<'a> {
     }
 
     pub(in crate::wasm_sandbox) fn clock_ms(&self) -> u64 {
-        self.caller.data().clock_ms
+        self.caller.data().clock_ms()
     }
     pub(in crate::wasm_sandbox) fn advance_clock(&mut self, ms: u64) {
-        self.caller.data_mut().clock_ms = self.clock_ms().max(ms);
+        self.caller.data_mut().advance_clock(ms);
     }
     pub(in crate::wasm_sandbox) fn memory_limit(&self) -> u64 {
-        self.caller.data().limits.memory_limit_bytes as u64
+        self.caller.data().memory_limit_bytes() as u64
     }
 
     #[cfg(feature = "rust-guests")]
     pub(in crate::wasm_sandbox) fn defer_grace(&mut self, deferred: bool) {
-        self.caller.data_mut().unsafe_to_trap = deferred;
+        self.caller.data_mut().defer_grace(deferred);
     }
 
     fn exports(&self) -> Result<&MemoryExports, AbiFault> {

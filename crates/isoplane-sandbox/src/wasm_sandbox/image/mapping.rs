@@ -88,7 +88,7 @@ impl TemplateImage {
             return Err(ActivationError::StorageFault(BackingFault.into()));
         }
         let data = bind(runtime, self.resources())?;
-        if self.inner.image.len() > data.limits.memory_limit_bytes {
+        if self.inner.image.len() > data.memory_limit_bytes() {
             return Err(ActivationError::MemoryLimit);
         }
         let mapping = instantiate(self, data).map_err(ActivationError::classify)?;
@@ -192,7 +192,7 @@ fn instantiate(template: &TemplateImage, data: StoreState) -> Result<MappedState
 /// memory limit. The ceiling above the limit is room for dispatches to finish
 /// in, not for the template, so no instance of it could start.
 fn within_memory_limit(bytes: u64, store: &Store<StoreState>) -> Result<()> {
-    if bytes > store.data().limits.memory_limit_bytes as u64 {
+    if bytes > store.data().memory_limit_bytes() as u64 {
         return Err(ActivationError::MemoryLimit.into());
     }
     Ok(())

@@ -1,12 +1,10 @@
 //! A synchronous call borrows only the exports, argument window and
 //! Wasmtime call context of an already claimed store.
-use super::{
-    context::{Kill, Meter, StoreState},
-    PrivateStore,
-};
+use super::{context::StoreState, PrivateStore};
 use crate::wasm_sandbox::{
     abi::{self, GuestFailure, GuestTrap},
-    entry::watchdog::Shared,
+    api::Interruption,
+    entry::{watchdog::Shared, SliceMeter},
     guest::GuestInterface,
     Completion,
 };
@@ -49,7 +47,7 @@ impl<'store> CallGuard<'store> {
 /// Latched observations survive the end of metering. Trap translation
 /// never needs to take another borrow of the store or its backing.
 pub(in crate::wasm_sandbox) struct CallEvidence {
-    pub(in crate::wasm_sandbox) kill: Option<Kill>,
+    pub(in crate::wasm_sandbox) interruption: Option<Interruption>,
     pub(in crate::wasm_sandbox) growth_refused: bool,
     pub(in crate::wasm_sandbox) storage_failed: bool,
     pub(in crate::wasm_sandbox) entered_grace: bool,
@@ -69,19 +67,7 @@ impl PrivateStore {
                 ),
             });
         }
-        let state = self.mapping.context_mut();
-        let depth = state.wasm_depth;
-        if depth != 0 {
-            return Err(GuestFailure {
-                kind: GuestTrap::Reentrant,
-                message: format!("entry with {depth} guest frames still on the stack"),
-            });
-        }
-        let platform = state.platform_mut().ok_or_else(|| GuestFailure {
-            kind: GuestTrap::Discarded,
-            message: "unbound store".into(),
-        })?;
-        Ok(platform.begin_slice())
+        self.mapping.context_mut().begin_call()
     }
 
     pub(in crate::wasm_sandbox) fn watchdog(&self) -> Arc<Shared> {
@@ -91,23 +77,19 @@ impl PrivateStore {
     pub(in crate::wasm_sandbox) fn arm_call(
         &mut self,
         clock_ms: u64,
-        meter: Meter,
+        meter: SliceMeter,
     ) -> (&GuestInterface, CallGuard<'_>) {
         self.mapping.context_mut().begin_slice(clock_ms, meter);
-        self.mapping.set_deadline(meter.check_ticks);
+        self.mapping.set_deadline(1);
         self.mapping.call_window()
     }
 
     pub(in crate::wasm_sandbox) fn disarm_call(&mut self) -> CallEvidence {
         self.mapping.set_deadline(u64::MAX / 2);
-        let state = self.mapping.context();
-        CallEvidence {
-            kill: state.kill,
-            growth_refused: state.limits.oom,
-            entered_grace: state.grace_at_ns.is_some(),
-            memory_bytes: self.mapping.pages().memory_len() as u64,
-            storage_failed: self.mapping.pages().faulted(),
-        }
+        let pages = self.mapping.pages();
+        let memory_bytes = pages.memory_len() as u64;
+        let failed = pages.faulted();
+        self.mapping.context_mut().disarm(memory_bytes, failed)
     }
 
     pub(in crate::wasm_sandbox) fn end_call(
@@ -116,13 +98,7 @@ impl PrivateStore {
         collecting: bool,
         request_grace: bool,
     ) {
-        if let Some(platform) = self.mapping.context_mut().platform_mut() {
-            self.last_violation = platform.violation();
-            if request_grace {
-                platform.enter_grace();
-            }
-            platform.end_slice();
-        }
+        self.last_violation = self.mapping.context_mut().end_call(request_grace);
         // A successful GC hint preserves the last resumable boundary.
         if !collecting || !completion.instance_survives() {
             self.last = Some(completion);

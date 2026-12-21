@@ -54,6 +54,7 @@ pub use super::abi::{GuestFailure, GuestTrap};
 mod slice;
 pub use super::entry::SlicePermit;
 pub use activation::{ActivationDiagnostic, ActivationError, ExecutableLease, StoreRequest};
+pub(super) use slice::Interruption;
 pub use slice::{
     BudgetEnd, Completion, EntryError, ExecutionLimit, Metering, RemainingBudget, SliceEntry,
     SliceReport,

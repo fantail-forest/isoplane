@@ -57,7 +57,7 @@ impl PrivateStore {
     ) -> std::result::Result<(MappedMemory, InitializationRecord), CaptureError> {
         // A self-contained module without an initializer has no guest turn.
         if self.discarded.is_some()
-            || self.mapping.context().wasm_depth != 0
+            || !self.mapping.context().idle()
             || (self.mapping.pages().template().has_initialize()
                 && self.last != Some(Completion::Done))
         {
@@ -140,7 +140,7 @@ impl PrivateStore {
 impl PrivateStore {
     pub(in crate::wasm_sandbox) fn is_capture_eligible(&self) -> bool {
         self.discarded.is_none()
-            && self.mapping.context().wasm_depth == 0
+            && self.mapping.context().idle()
             && self.last.is_some_and(|c| c.instance_survives())
     }
 

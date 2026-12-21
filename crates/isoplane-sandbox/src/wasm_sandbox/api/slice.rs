@@ -158,6 +158,34 @@ pub enum ExecutionLimit {
     Wall,
 }
 
+/// The first limit to interrupt guest execution. The epoch callback and
+/// the returned report use the same observation even if the runtime wraps
+/// the trap while unwinding the guest.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+pub(in crate::wasm_sandbox) enum Interruption {
+    #[error(
+    "occupancy budget exceeded: {occupancy_ns} ns of worker occupancy against a {budget_ns} ns budget \
+     (+{grace_ns} ns grace); the dispatch was still executing when the hard deadline was checked and was \
+     terminated without unwinding"
+)]
+    Occupancy {
+        occupancy_ns: u64,
+        budget_ns: u64,
+        grace_ns: u64,
+    },
+    #[error("wall-clock backstop tripped after {wall_ns} ns (per-slice elapsed-time cap)")]
+    Wall { wall_ns: u64 },
+}
+
+impl Interruption {
+    pub(in crate::wasm_sandbox) fn limit(self) -> ExecutionLimit {
+        match self {
+            Self::Occupancy { .. } => ExecutionLimit::Occupancy,
+            Self::Wall { .. } => ExecutionLimit::Wall,
+        }
+    }
+}
+
 /// The result of one slice: a synchronous call into the guest.
 #[derive(Debug, Clone)]
 pub struct SliceReport {

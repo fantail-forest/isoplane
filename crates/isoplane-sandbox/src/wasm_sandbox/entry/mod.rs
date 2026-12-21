@@ -1,6 +1,8 @@
 //! One call with a frozen clock and the budget supplied by the scheduler.
 use isoplane_contracts::identity::DispatchId;
 pub(crate) mod clock;
+mod meter;
+pub(super) use meter::SliceMeter;
 #[cfg(feature = "local-debug")]
 mod debug;
 pub(crate) mod watchdog;
@@ -11,9 +13,7 @@ use crate::wasm_sandbox::api::{
     BudgetEnd, CaptureError, Completion, EntryError, ExecutionLimit, GuestFailure, GuestTrap,
     InitializationStep, Metering, RemainingBudget, SliceEntry, SliceReport,
 };
-use crate::wasm_sandbox::store::{
-    context::Meter, InstanceStore, PrivateStore, ResidentGuest, StoreGuard,
-};
+use crate::wasm_sandbox::store::{InstanceStore, PrivateStore, ResidentGuest, StoreGuard};
 use clock::interval_occupancy_ns;
 use isoplane_contracts::guest::invocation::GuestDispatch;
 use isoplane_contracts::guest::result::ResultRecord;
@@ -195,16 +195,6 @@ impl SliceExecutor {
             Err(error) => return Self::refuse(error.kind, error.message),
         };
 
-        let meter = Meter {
-            occupancy0_ns: 0,
-            wall0: None,
-            occupancy_budget_ns: budget.budget_ns(),
-            grace_ns: budget.grace_ns(),
-            spent_ns: budget.spent_ns,
-            slice_wall_cap_ns: (budget.slice_wall_ms_cap as u64).saturating_mul(1_000_000),
-            check_ticks: 1,
-        };
-
         let is_gc_hint = matches!(entry, Entry::GcHint(_));
 
         // The watchdog only ticks while something is hot, so this precedes
@@ -213,14 +203,8 @@ impl SliceExecutor {
         let hot = HotSlice::new(&watchdog);
 
         let wall0 = Instant::now();
-        let (guest, guard) = store.arm_call(
-            clock_ms,
-            Meter {
-                occupancy0_ns: occupancy_start_ns,
-                wall0: Some(wall0),
-                ..meter
-            },
-        );
+        let meter = SliceMeter::new(occupancy_start_ns, wall0, budget);
+        let (guest, guard) = store.arm_call(clock_ms, meter);
         let returned = guest.enter(guard, entry);
 
         // Classification and teardown are outside the slice's occupancy meter.
@@ -242,10 +226,8 @@ impl SliceExecutor {
             store.report_storage_failure();
         }
 
-        // A `BudgetExceeded` trap comes only from the hard deadline. A slice
-        // that entered grace and returned `done` is an exit; one that
-        // returned `pending` parked at an await and the wake that follows
-        // carries `spent_ns`, so it is not classified yet.
+        // A park carries the spend forward. Classify a cooperative exit
+        // only when the guest actually returns a terminal status.
         let hard_kill = matches!(
             trap.as_ref().map(|t| t.kind),
             Some(GuestTrap::Occupancy | GuestTrap::Wall)
@@ -289,14 +271,9 @@ impl SliceExecutor {
             occupancy_ns,
             occupancy_measurement,
             memory_high_water_bytes: evidence.memory_bytes,
-            execution_limit: match evidence.kill {
-                Some(crate::wasm_sandbox::store::context::Kill::OccupancyHard) => {
-                    Some(ExecutionLimit::Occupancy)
-                }
-                Some(crate::wasm_sandbox::store::context::Kill::Wall) => Some(ExecutionLimit::Wall),
-                None if completion == Completion::BudgetExit => Some(ExecutionLimit::Occupancy),
-                None => None,
-            },
+            execution_limit: evidence.interruption.map(|stop| stop.limit()).or_else(|| {
+                (completion == Completion::BudgetExit).then_some(ExecutionLimit::Occupancy)
+            }),
             wall_ns,
             trap,
             grace_end,

@@ -36,7 +36,7 @@ impl MappedState {
 
     #[cfg(target_os = "linux")]
     pub(in crate::wasm_sandbox) fn prepare_growth(&mut self) -> Result<()> {
-        let ceiling_bytes = self.pages.store.data().limits.ceiling_bytes;
+        let ceiling_bytes = self.pages.store.data().growth_ceiling_bytes();
         self.pages
             .memory
             .prepare_growth(&mut self.pages.store, ceiling_bytes)

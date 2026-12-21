@@ -65,10 +65,7 @@ pub(crate) fn evict(instance: PrivateStore) -> Option<Box<ReservedMapping>> {
 }
 
 fn discard_pages(mapping: &mut MappedState) -> Result<()> {
-    anyhow::ensure!(
-        mapping.context().wasm_depth == 0,
-        "cannot evict an executing guest"
-    );
+    anyhow::ensure!(mapping.context().idle(), "cannot evict an executing guest");
     #[cfg(target_os = "linux")]
     mapping.discard_private_pages()?;
     drop(mapping.context_mut().detach());

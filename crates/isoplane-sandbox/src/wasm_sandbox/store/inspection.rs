@@ -104,7 +104,7 @@ impl StoreBackend for PrivateStore {
     /// stack and it is never a capture candidate; it dies at its occupancy budget.
     fn is_parked(&self) -> bool {
         self.discarded.is_none()
-            && self.mapping.context().wasm_depth == 0
+            && self.mapping.context().idle()
             && self.last == Some(Completion::Parked)
     }
 

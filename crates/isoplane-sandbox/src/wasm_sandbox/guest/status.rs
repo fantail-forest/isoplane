@@ -1,11 +1,9 @@
 //! Turn the raw Wasm return into a typed boundary without parsing error text.
 use crate::wasm_sandbox::{
     abi::{AbiFault, GuestFailure, GuestTrap},
+    api::ExecutionLimit,
     platform::BindingError,
-    store::{
-        context::{BudgetExceeded, Kill, WallCapExceeded},
-        CallEvidence,
-    },
+    store::CallEvidence,
 };
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 
@@ -64,22 +62,15 @@ impl GuestStatus {
 }
 
 fn classify(evidence: &CallEvidence, err: &wasmtime::Error) -> GuestFailure {
-    if let Some(kill) = evidence.kill {
-        let kind = match kill {
-            Kill::OccupancyHard => GuestTrap::Occupancy,
-            Kill::Wall => GuestTrap::Wall,
+    if let Some(stop) = evidence.interruption {
+        let kind = match stop.limit() {
+            ExecutionLimit::Occupancy => GuestTrap::Occupancy,
+            ExecutionLimit::Wall => GuestTrap::Wall,
         };
-        let message = match kill {
-            Kill::OccupancyHard => err
-                .downcast_ref::<BudgetExceeded>()
-                .map(|b| b.to_string())
-                .unwrap_or_else(|| "occupancy budget exceeded".into()),
-            Kill::Wall => err
-                .downcast_ref::<WallCapExceeded>()
-                .map(|w| format!("{w} (per-slice elapsed-time cap)"))
-                .unwrap_or_else(|| "wall-clock backstop tripped".into()),
+        return GuestFailure {
+            kind,
+            message: stop.to_string(),
         };
-        return GuestFailure { kind, message };
     }
 
     if err

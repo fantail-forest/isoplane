@@ -87,9 +87,7 @@ impl StoreRuntime {
         native: &LinkedModule,
     ) -> anyhow::Result<(Store<StoreState>, Instance)> {
         let state = self.reserved(self.profile.max_memory_bytes);
-        let mut store = Store::new(&self.engine, state);
-        store.limiter(|data| &mut data.limits);
-        store.set_epoch_deadline(u64::MAX / 2);
+        let mut store = state.attach(&self.engine);
         let instance = native
             .instantiate(&mut store)
             .map_err(anyhow::Error::from)

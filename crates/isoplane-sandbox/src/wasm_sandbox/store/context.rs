@@ -1,84 +1,30 @@
-use std::time::Instant;
-
-use crate::wasm_sandbox::abi::MemoryExports;
+use super::CallEvidence;
+use crate::wasm_sandbox::{
+    abi::{GuestFailure, GuestTrap, MemoryExports},
+    api::Interruption,
+    entry::SliceMeter,
+    platform::PlatformAbstractionLayer,
+    SandboxProfile,
+};
 use wasmtime::ResourceLimiter;
 
-use crate::wasm_sandbox::platform::PlatformAbstractionLayer;
-use crate::wasm_sandbox::SandboxProfile;
-
-/// Why the engine terminated a dispatch. Recorded in the store rather than
-/// inferred from the error chain, so classification is exact.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kill {
-    /// Worker occupancy passed B+G and the epoch callback trapped. An exit
-    /// inside grace is the guest returning, and leaves a `grace_at_ns` record
-    /// rather than an error.
-    OccupancyHard,
-    /// The independent elapsed-time backstop for one slice. Bypasses grace.
-    Wall,
-}
-
-/// The occupancy budget state the epoch callback consults.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Meter {
-    pub occupancy0_ns: u64,
-    pub wall0: Option<Instant>,
-    /// B. Crossing it enters grace.
-    pub occupancy_budget_ns: u64,
-    /// G. `occupancy_budget_ns + grace_ns` is the only deadline that traps.
-    pub grace_ns: u64,
-    /// Worker occupancy burned by earlier slices of the same dispatch; B and G are
-    /// per dispatch, not per slice.
-    pub spent_ns: u64,
-    pub slice_wall_cap_ns: u64,
-    /// How far to extend the epoch deadline at each check.
-    pub check_ticks: u64,
-}
-
-impl Meter {
-    #[inline]
-    fn dispatch_occupancy_ns(&self, now_ns: u64) -> u64 {
-        self.spent_ns
-            .saturating_add(now_ns.saturating_sub(self.occupancy0_ns))
-    }
-
-    #[inline]
-    fn hard_ns(&self) -> u64 {
-        self.occupancy_budget_ns.saturating_add(self.grace_ns)
-    }
-}
-
-impl Default for Meter {
-    fn default() -> Self {
-        Self {
-            occupancy0_ns: 0,
-            wall0: None,
-            occupancy_budget_ns: u64::MAX,
-            grace_ns: 0,
-            spent_ns: 0,
-            slice_wall_cap_ns: u64::MAX,
-            check_ticks: 1,
-        }
-    }
-}
-
-pub(crate) struct Limits {
+struct Limits {
     /// The ceiling linear memory may grow to outside initialization: the
     /// memory limit's ceiling, within the engine's capacity and the module's
     /// declared maximum.
-    pub ceiling_bytes: usize,
+    ceiling_bytes: usize,
     /// The memory limit the guest is told, so its runtime sizes itself for
     /// the limit rather than the ceiling above it.
-    pub memory_limit_bytes: usize,
+    memory_limit_bytes: usize,
     /// Whether the guest is initializing, which grows only to the limit: the
     /// room past it is for dispatches to finish in, and what initialization
     /// leaves is every instance's starting point. Set from the bindings when
     /// the store is made: an instance bound for initialization never serves
     /// dispatches.
-    pub initializing: bool,
-    pub max_tables: usize,
-    pub max_table_elements: usize,
-    pub oom: bool,
+    initializing: bool,
+    max_tables: usize,
+    max_table_elements: usize,
+    oom: bool,
 }
 
 impl Limits {
@@ -139,27 +85,18 @@ impl ResourceLimiter for Limits {
     }
 }
 
-pub(crate) struct StoreState {
+pub(in crate::wasm_sandbox) struct StoreState {
     /// Detached when an evicted store retains only its mappings.
     platform: Option<PlatformAbstractionLayer>,
     memory: Option<MemoryExports>,
     /// The coarse clock, frozen for the slice. With no threads, no shared
     /// memory and no fine clock, the guest has no timing primitive to build a
     /// Spectre-class gadget on.
-    pub clock_ms: u64,
+    clock_ms: u64,
     /// Wasm frames on this thread's native stack, from wasmtime's call hook.
-    pub wasm_depth: i32,
-    pub meter: Meter,
-    pub kill: Option<Kill>,
-    /// `Some(occupancy_ns)` once the dispatch crossed B and the host was told. A
-    /// deferral on the unsafe-to-trap bit leaves it `None` so the next tick
-    /// tries again.
-    pub grace_at_ns: Option<u64>,
-    /// The runtime layer's unsafe-to-trap bit. Grace entry defers while it is
-    /// set; the hard deadline ignores it.
-    #[cfg(feature = "rust-guests")]
-    pub unsafe_to_trap: bool,
-    pub limits: Limits,
+    wasm_depth: i32,
+    meter: Option<SliceMeter>,
+    limits: Limits,
 }
 
 impl StoreState {
@@ -182,7 +119,7 @@ impl StoreState {
         state
     }
 
-    pub(crate) fn unbound(cfg: &SandboxProfile, memory_limit: u64) -> Self {
+    pub(in crate::wasm_sandbox) fn unbound(cfg: &SandboxProfile, memory_limit: u64) -> Self {
         let mut limits = Limits::new(cfg);
         limits.ceiling_bytes = isoplane_contracts::config::memory_ceiling_bytes(memory_limit)
             .min(cfg.max_memory_bytes) as usize;
@@ -192,53 +129,91 @@ impl StoreState {
             memory: None,
             clock_ms: 0,
             wasm_depth: 0,
-            meter: Meter::default(),
-            kill: None,
-            grace_at_ns: None,
-            #[cfg(feature = "rust-guests")]
-            unsafe_to_trap: false,
+            meter: None,
             limits,
         }
     }
 
-    pub(crate) fn check_occupancy(&mut self, now_ns: u64) -> Result<(), BudgetExceeded> {
-        let occupancy_ns = self.meter.dispatch_occupancy_ns(now_ns);
-        if occupancy_ns >= self.meter.hard_ns() {
-            self.kill.get_or_insert(Kill::OccupancyHard);
-            return Err(BudgetExceeded {
-                occupancy_ns,
-                budget_ns: self.meter.occupancy_budget_ns,
-                grace_ns: self.meter.grace_ns,
+    pub(super) fn idle(&self) -> bool {
+        self.wasm_depth == 0
+    }
+
+    pub(super) fn begin_call(&mut self) -> Result<u64, GuestFailure> {
+        if !self.idle() {
+            return Err(GuestFailure {
+                kind: GuestTrap::Reentrant,
+                message: format!(
+                    "entry with {} guest frames still on the stack",
+                    self.wasm_depth
+                ),
             });
         }
-        let grace_is_due =
-            occupancy_ns >= self.meter.occupancy_budget_ns && self.grace_at_ns.is_none();
-        #[cfg(feature = "rust-guests")]
-        let grace_is_due = grace_is_due && !self.unsafe_to_trap;
-        if grace_is_due {
-            if let Some(bindings) = self.platform.as_mut() {
-                bindings.enter_grace();
-                self.grace_at_ns = Some(occupancy_ns);
-            }
+        let platform = self.platform.as_mut().ok_or_else(|| GuestFailure {
+            kind: GuestTrap::Discarded,
+            message: "unbound store".into(),
+        })?;
+        Ok(platform.begin_slice())
+    }
+
+    pub(super) fn begin_slice(&mut self, clock_ms: u64, meter: SliceMeter) {
+        self.clock_ms = clock_ms;
+        self.meter = Some(meter);
+        self.limits.oom = false;
+    }
+
+    fn check_deadline(&mut self, now_ns: u64) -> Result<(), Interruption> {
+        if let (Some(meter), Some(host)) = (&mut self.meter, &mut self.platform) {
+            meter.check(now_ns, || host.enter_grace())?;
         }
         Ok(())
     }
 
-    pub(crate) fn begin_slice(&mut self, clock_ms: u64, meter: Meter) {
-        self.clock_ms = clock_ms;
-        self.meter = meter;
-        self.kill = None;
-        self.grace_at_ns = None;
-        // The bit describes the runtime layer's current critical section; a
-        // slice that ended inside one ended by trapping.
-        #[cfg(feature = "rust-guests")]
-        {
-            self.unsafe_to_trap = false;
+    pub(super) fn disarm(&mut self, memory_bytes: u64, storage_failed: bool) -> CallEvidence {
+        let meter = self.meter.take().expect("the active call owns the meter");
+        CallEvidence {
+            interruption: meter.interruption(),
+            entered_grace: meter.grace_at_ns().is_some(),
+            growth_refused: self.limits.oom,
+            memory_bytes,
+            storage_failed,
         }
-        self.limits.oom = false;
     }
 
-    pub(in crate::wasm_sandbox) fn platform(&self) -> Option<&PlatformAbstractionLayer> {
+    pub(super) fn end_call(&mut self, request_grace: bool) -> Option<&'static str> {
+        let host = self.platform.as_mut()?;
+        let violation = host.violation();
+        if request_grace {
+            host.enter_grace();
+        }
+        host.end_slice();
+        violation
+    }
+
+    pub(in crate::wasm_sandbox) fn clock_ms(&self) -> u64 {
+        self.clock_ms
+    }
+
+    pub(in crate::wasm_sandbox) fn advance_clock(&mut self, ms: u64) {
+        self.clock_ms = self.clock_ms.max(ms);
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub(in crate::wasm_sandbox) fn defer_grace(&mut self, deferred: bool) {
+        if let Some(meter) = &mut self.meter {
+            meter.defer_grace(deferred);
+        }
+    }
+
+    pub(in crate::wasm_sandbox) fn memory_limit_bytes(&self) -> usize {
+        self.limits.memory_limit_bytes
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::wasm_sandbox) fn growth_ceiling_bytes(&self) -> usize {
+        self.limits.ceiling_bytes
+    }
+
+    pub(super) fn platform(&self) -> Option<&PlatformAbstractionLayer> {
         self.platform.as_ref()
     }
 
@@ -281,27 +256,6 @@ impl StoreState {
     pub(super) fn detach(&mut self) -> Option<PlatformAbstractionLayer> {
         self.platform.take()
     }
-}
-
-/// The kill, raised when an epoch callback observes B+G or more. The message
-/// names both numbers so a tenant can tell "my code is slow" from "my code
-/// cannot be interrupted".
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "occupancy budget exceeded: {occupancy_ns} ns of worker occupancy against a {budget_ns} ns budget \
-     (+{grace_ns} ns grace); the dispatch was still executing when the hard deadline was checked and was \
-     terminated without unwinding"
-)]
-pub(crate) struct BudgetExceeded {
-    pub occupancy_ns: u64,
-    pub budget_ns: u64,
-    pub grace_ns: u64,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("wall-clock backstop tripped after {wall_ns} ns")]
-pub(crate) struct WallCapExceeded {
-    pub wall_ns: u64,
 }
 
 #[cfg(test)]
@@ -374,6 +328,9 @@ mod occupancy_tests {
         }
     }
 
+    // The test intervals give a 10 ms allowance and the real 2 ms grace floor.
+    const UNIT: u64 = 100_000;
+
     fn state() -> (StoreState, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let cfg = SandboxProfile::default();
@@ -384,63 +341,92 @@ mod occupancy_tests {
         )
         .unwrap();
         let mut state = StoreState::with_platform(platform, &cfg);
-        state.meter = Meter {
-            occupancy0_ns: 1_000,
-            occupancy_budget_ns: 100,
-            grace_ns: 20,
-            spent_ns: 30,
-            ..Meter::default()
+        let budget = crate::wasm_sandbox::RemainingBudget {
+            occupancy_ms: 10,
+            spent_ns: 30 * UNIT,
+            ..Default::default()
         };
+        state.begin_slice(
+            0,
+            SliceMeter::new(1_000 * UNIT, std::time::Instant::now(), budget),
+        );
         (state, calls)
     }
 
     #[test]
     fn prior_slices_count_toward_grace_and_grace_is_delivered_once() {
         let (mut state, calls) = state();
-        state.check_occupancy(1_069).expect("below budget");
+        state.check_deadline(1_069 * UNIT).expect("below budget");
         assert_eq!(calls.load(Ordering::Relaxed), 0);
-        state.check_occupancy(1_070).expect("budget enters grace");
-        state.check_occupancy(1_089).expect("still in grace");
+        state
+            .check_deadline(1_070 * UNIT)
+            .expect("budget enters grace");
+        state.check_deadline(1_089 * UNIT).expect("still in grace");
         assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert_eq!(state.grace_at_ns, Some(100));
-        let error = state.check_occupancy(1_090).expect_err("hard deadline");
-        assert_eq!(error.occupancy_ns, 120);
-        assert_eq!(state.kill, Some(Kill::OccupancyHard));
+        assert_eq!(
+            state.meter.as_ref().unwrap().grace_at_ns(),
+            Some(100 * UNIT)
+        );
+        let error = state
+            .check_deadline(1_090 * UNIT)
+            .expect_err("hard deadline");
+        let Interruption::Occupancy { occupancy_ns, .. } = error else {
+            panic!("expected the occupancy deadline");
+        };
+        assert_eq!(occupancy_ns, 120 * UNIT);
+        assert!(matches!(
+            state.meter.as_ref().unwrap().interruption(),
+            Some(Interruption::Occupancy { .. })
+        ));
     }
 
     #[test]
     fn unsafe_runtime_work_defers_grace_but_cannot_defer_the_hard_kill() {
         let (mut state, calls) = state();
-        state.unsafe_to_trap = true;
-        state.check_occupancy(1_070).expect("grace defers");
-        assert_eq!(state.grace_at_ns, None);
+        state.defer_grace(true);
+        state.check_deadline(1_070 * UNIT).expect("grace defers");
+        assert_eq!(state.meter.as_ref().unwrap().grace_at_ns(), None);
         state
-            .check_occupancy(1_090)
+            .check_deadline(1_090 * UNIT)
             .expect_err("pinned bit cannot prevent kill");
         assert_eq!(calls.load(Ordering::Relaxed), 0);
-        assert_eq!(state.kill, Some(Kill::OccupancyHard));
+        assert!(matches!(
+            state.meter.as_ref().unwrap().interruption(),
+            Some(Interruption::Occupancy { .. })
+        ));
     }
 
     #[test]
     fn clearing_the_unsafe_bit_allows_the_next_check_to_deliver_grace() {
         let (mut state, calls) = state();
-        state.unsafe_to_trap = true;
-        state.check_occupancy(1_070).expect("grace defers");
-        state.unsafe_to_trap = false;
-        state.check_occupancy(1_071).expect("grace can now enter");
+        state.defer_grace(true);
+        state.check_deadline(1_070 * UNIT).expect("grace defers");
+        state.defer_grace(false);
+        state
+            .check_deadline(1_071 * UNIT)
+            .expect("grace can now enter");
         assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert_eq!(state.grace_at_ns, Some(101));
+        assert_eq!(
+            state.meter.as_ref().unwrap().grace_at_ns(),
+            Some(101 * UNIT)
+        );
     }
 
     #[test]
     fn a_delayed_check_can_skip_grace_without_granting_a_fresh_budget() {
         let (mut state, calls) = state();
         let error = state
-            .check_occupancy(10_000)
+            .check_deadline(10_000 * UNIT)
             .expect_err("late check still enforces budget");
-        assert_eq!(error.occupancy_ns, 9_030);
+        let Interruption::Occupancy { occupancy_ns, .. } = error else {
+            panic!("expected the occupancy deadline");
+        };
+        assert_eq!(occupancy_ns, 9_030 * UNIT);
         assert_eq!(calls.load(Ordering::Relaxed), 0);
-        assert_eq!(state.kill, Some(Kill::OccupancyHard));
+        assert!(matches!(
+            state.meter.as_ref().unwrap().interruption(),
+            Some(Interruption::Occupancy { .. })
+        ));
     }
 }
 
@@ -470,18 +456,9 @@ impl StoreState {
 
         // Epochs request a best-effort check; the monotonic meter determines usage.
         store.epoch_deadline_callback(|mut ctx| {
-            let m = ctx.data().meter;
             ctx.data_mut()
-                .check_occupancy(crate::wasm_sandbox::entry::clock::occupancy_nanos()?)?;
-
-            if let Some(w) = m.wall0 {
-                let wall = w.elapsed().as_nanos() as u64;
-                if wall >= m.slice_wall_cap_ns {
-                    ctx.data_mut().kill.get_or_insert(Kill::Wall);
-                    return Err(WallCapExceeded { wall_ns: wall }.into());
-                }
-            }
-            Ok(UpdateDeadline::Continue(m.check_ticks))
+                .check_deadline(crate::wasm_sandbox::entry::clock::occupancy_nanos()?)?;
+            Ok(UpdateDeadline::Continue(1))
         });
 
         // With epoch interruption on, a store starts with an expired deadline.
