@@ -2,7 +2,7 @@ use super::{
     files, state::State, Manifest, PreparedError, PreparedIdentity, PreparedPayload,
     PreparedTemplate, PreparedTemplateData, ReadAhead, Result, FORMAT, MAGIC,
 };
-use crate::wasm_sandbox::{image::MappedMemory, TemplateImage};
+use crate::wasm_sandbox::{store::MappedMemory, TemplateImage};
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{PrivateStore, WasmSandbox};
 

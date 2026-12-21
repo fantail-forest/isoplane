@@ -26,9 +26,9 @@ impl GuestInterface {
     pub(super) fn bind(
         inst: wasmtime::Instance,
         store: &mut Store<StoreState>,
+        memory: Memory,
         initialize: bool,
-    ) -> Result<(Memory, Self)> {
-        use anyhow::Context;
+    ) -> Result<Self> {
         fn optional<P: WasmParams, R: WasmResults>(
             inst: wasmtime::Instance,
             store: &mut Store<StoreState>,
@@ -39,9 +39,6 @@ impl GuestInterface {
                 .transpose()
         }
 
-        let memory = inst
-            .get_memory(&mut *store, guest_exports::MEMORY)
-            .context("module does not export memory")?;
         let interface = Self {
             f_alloc: inst.get_typed_func(&mut *store, guest_exports::ALLOC)?,
             f_handle: inst.get_typed_func(&mut *store, guest_exports::HANDLE)?,
@@ -64,7 +61,7 @@ impl GuestInterface {
         store
             .data_mut()
             .bind_memory(MemoryExports::new(memory, allocate, free, fallback));
-        Ok((memory, interface))
+        Ok(interface)
     }
 
     pub(super) fn has_runtime_initializer(&self) -> bool {

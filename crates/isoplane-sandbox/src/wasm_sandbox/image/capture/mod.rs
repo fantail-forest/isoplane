@@ -1,10 +1,9 @@
 //! Only a completed private store can supply a capture. Verify the
 //! encoded image in a fresh mapping before handing it to a provider.
-pub(super) mod mutable;
 use super::format::{ImageReader, LayerKind, PreparedIdentity, PreparedTemplate};
 use crate::wasm_sandbox::{
     api::{ActivationError, CaptureError, InitializationRecord},
-    image::MappedMemory,
+    store::MappedMemory,
     RestoredImage, TemplateImage,
 };
 use isoplane_contracts::lifecycle::CapabilityCount;

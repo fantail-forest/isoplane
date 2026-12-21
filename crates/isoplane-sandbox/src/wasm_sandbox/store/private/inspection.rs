@@ -104,7 +104,7 @@ impl StoreBackend for PrivateStore {
     /// stack and it is never a capture candidate; it dies at its occupancy budget.
     fn is_parked(&self) -> bool {
         self.discarded.is_none()
-            && self.mapping.context().idle()
+            && self.mapping.pages.store.data().idle()
             && self.last == Some(Completion::Parked)
     }
 
@@ -128,8 +128,8 @@ impl StoreBackend for PrivateStore {
         // A layered template maps its memory privately from the layer file, so
         // a page the guest never wrote still reads the template.
         #[cfg(target_os = "linux")]
-        if self.mapping.pages().template().supports_reservation() {
-            let memory = self.mapping.pages().memory();
+        if self.mapping.pages.template().supports_reservation() {
+            let memory = self.mapping.pages.memory();
             let address = memory.as_ptr() as usize;
             let length_bytes = memory.len();
             match crate::wasm_sandbox::image::pages::ranges(
@@ -155,14 +155,14 @@ impl StoreBackend for PrivateStore {
         if self.discarded.is_some() {
             anyhow::bail!("refusing to restore into a discarded instance");
         }
-        self.mapping.pages_mut().restore_mutable_state(img)
+        self.mapping.pages.restore_mutable_state(img)
     }
 }
 
 #[cfg(test)]
 use crate::wasm_sandbox::{GuestImport, PlatformServices};
 #[cfg(test)]
-pub(super) struct Quiet;
+pub(in crate::wasm_sandbox::store) struct Quiet;
 #[cfg(test)]
 impl PlatformServices for Quiet {
     fn begin_slice(&mut self) {}

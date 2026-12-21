@@ -1,50 +1,20 @@
 //! Verify the selected backing before allowing the store to bind its
 //! environment. All mappings share the same memory and globals restoration.
-use super::{ImageBacking, MutableExports, TemplateGlobal, TemplateImage, TemplateTable};
+use super::{ImageBacking, TemplateGlobal, TemplateImage, TemplateTable};
 use crate::wasm_sandbox::{
-    api::ActivationError, filesystem::GuestFileSystem, guest::GuestInterface,
-    runtime::StoreRuntime, store::context::StoreState, BackingFault, Result,
+    api::ActivationError,
+    filesystem::GuestFileSystem,
+    runtime::StoreRuntime,
+    store::{context::StoreState, LiveMapping},
+    BackingFault, Result,
 };
 use anyhow::Context;
 use isoplane_contracts::guest::native_io::PreparedResources;
 use std::sync::Arc;
-use wasmtime::{Memory, Store};
+use wasmtime::Store;
 
-mod live;
-mod memory;
-
-/// A fresh mapping transfers the guest's entry points and private memory
-/// together. Verification discards the entry points without calling them.
-pub(in crate::wasm_sandbox) struct MappedState {
-    exports: GuestInterface,
-    pages: MappedMemory,
-}
-
-impl MappedState {
-    pub(in crate::wasm_sandbox) fn into_memory(self) -> MappedMemory {
-        self.pages
-    }
-
-    pub(in crate::wasm_sandbox) fn pages(&self) -> &MappedMemory {
-        &self.pages
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub(in crate::wasm_sandbox) fn pages_mut(&mut self) -> &mut MappedMemory {
-        &mut self.pages
-    }
-}
-
-/// The watch must go away before Wasmtime releases its address range.
-/// The template in turn retains all backing until the store is gone.
-pub(in crate::wasm_sandbox) struct MappedMemory {
-    #[cfg(target_os = "linux")]
-    storage: Option<super::fault::Watch>,
-    store: Store<StoreState>,
-    memory: Memory,
-    mutable: MutableExports,
-    template: TemplateImage,
-}
+mod state;
+pub(in crate::wasm_sandbox) use state::MappedState;
 
 /// The file namespace and portable resources from the same verified image.
 /// No live host services or debug endpoint are part of a template.
@@ -82,7 +52,7 @@ impl TemplateImage {
             &StoreRuntime,
             ImageResources<'_>,
         ) -> std::result::Result<StoreState, ActivationError>,
-    ) -> std::result::Result<MappedState, ActivationError> {
+    ) -> std::result::Result<LiveMapping, ActivationError> {
         self.check_engine(runtime)?;
         if self.storage_failed() {
             return Err(ActivationError::StorageFault(BackingFault.into()));
@@ -92,16 +62,15 @@ impl TemplateImage {
             return Err(ActivationError::MemoryLimit);
         }
         let mapping = instantiate(self, data).map_err(ActivationError::classify)?;
-        if mapping.pages.backing_failed() {
+        if mapping.backing_failed() {
             return Err(ActivationError::StorageFault(BackingFault.into()));
         }
         Ok(mapping)
     }
 }
 
-/// The shared activation path: a `Store`, the hooks, an instantiation, and
-/// the export resolution the hot path needs.
-fn instantiate(template: &TemplateImage, data: StoreState) -> Result<MappedState> {
+/// All activations restore the same checked memory, globals and tables.
+fn instantiate(template: &TemplateImage, data: StoreState) -> Result<LiveMapping> {
     let t = &template.inner;
     if t.storage_failed() {
         return Err(crate::wasm_sandbox::BackingFault.into());
@@ -121,7 +90,9 @@ fn instantiate(template: &TemplateImage, data: StoreState) -> Result<MappedState
         .context("activating template")?;
 
     let exports_stage = tracing::info_span!("activation_exports").entered();
-    let (memory, exports) = GuestInterface::bind(inst, &mut store, t.has_initialize)?;
+    let memory = inst
+        .get_memory(&mut store, isoplane_contracts::guest::exports::MEMORY)
+        .context("module does not export memory")?;
 
     let mut globals = Vec::with_capacity(t.mut_globals.len());
     for TemplateGlobal { name, .. } in &t.mut_globals {
@@ -171,21 +142,18 @@ fn instantiate(template: &TemplateImage, data: StoreState) -> Result<MappedState
     }
     within_memory_limit(memory.data_size(&store) as u64, &store)?;
     drop(exports_stage);
-    let mutable = tracing::info_span!("activation_table_baseline")
-        .in_scope(|| MutableExports::bind(&mut store, globals, tables))?;
-    activation.record("linear_memory_bytes", memory.data_size(&store));
-
-    Ok(MappedState {
-        exports,
-        pages: MappedMemory {
+    let state = tracing::info_span!("activation_table_baseline").in_scope(|| {
+        MappedState::bind(
+            &mut store,
+            globals,
+            tables,
             #[cfg(target_os = "linux")]
             storage,
-            store,
-            memory,
-            mutable,
-            template: template.clone(),
-        },
-    })
+        )
+    })?;
+    activation.record("linear_memory_bytes", memory.data_size(&store));
+
+    LiveMapping::bind(state, store, memory, inst, template)
 }
 
 /// Refuses a template whose memory is already larger than the instance's

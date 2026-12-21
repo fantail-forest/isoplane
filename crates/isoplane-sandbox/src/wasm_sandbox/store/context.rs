@@ -209,7 +209,7 @@ impl StoreState {
     }
 
     #[cfg(target_os = "linux")]
-    pub(in crate::wasm_sandbox) fn growth_ceiling_bytes(&self) -> usize {
+    pub(super) fn growth_ceiling_bytes(&self) -> usize {
         self.limits.ceiling_bytes
     }
 
@@ -233,11 +233,7 @@ impl StoreState {
 
     /// Replacing the platform keeps the instance's exports and cannot
     /// increase either memory ceiling of the retained mapping.
-    pub(in crate::wasm_sandbox) fn rebind(
-        &mut self,
-        mut data: Self,
-        footprint: usize,
-    ) -> anyhow::Result<()> {
+    pub(super) fn rebind(&mut self, mut data: Self, footprint: usize) -> anyhow::Result<()> {
         let retained = &self.limits;
         data.limits.ceiling_bytes = data.limits.ceiling_bytes.min(retained.ceiling_bytes);
         data.limits.memory_limit_bytes = data

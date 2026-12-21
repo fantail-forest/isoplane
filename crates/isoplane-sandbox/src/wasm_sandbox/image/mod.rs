@@ -8,8 +8,7 @@ pub(super) mod executable;
 pub(super) mod fault;
 pub(super) mod format;
 mod mapping;
-use capture::mutable::MutableExports;
-pub(super) use mapping::{ImageResources, MappedMemory, MappedState};
+pub(super) use mapping::{ImageResources, MappedState};
 mod memory;
 #[cfg(target_os = "linux")]
 pub(super) mod pages;

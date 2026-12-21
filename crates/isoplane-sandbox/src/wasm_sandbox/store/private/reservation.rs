@@ -1,6 +1,6 @@
+use super::LiveMapping;
 use crate::wasm_sandbox::{
-    image::MappedState, platform::Services, runtime::StoreRuntime, PrivateStore, Result,
-    TemplateImage,
+    platform::Services, runtime::StoreRuntime, PrivateStore, Result, TemplateImage,
 };
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{PlatformServices, WasmSandbox};
@@ -9,7 +9,7 @@ use std::sync::Arc;
 /// An unbound address space. Only a fresh platform can rebind it.
 /// A checkpoint restore additionally reapplies the saved page delta.
 pub struct ReservedMapping {
-    mapping: MappedState,
+    mapping: LiveMapping,
     runtime: Arc<StoreRuntime>,
 }
 
@@ -17,7 +17,7 @@ impl ReservedMapping {
     /// Map a captured application before dispatch admission, without host resources.
     /// Returns `None` without Linux pooling or a captured template image.
     /// The retained activation consumes one slot from the engine's capacity.
-    pub(super) fn reserve(
+    pub(in crate::wasm_sandbox::store) fn reserve(
         runtime: &Arc<StoreRuntime>,
         template: &TemplateImage,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
@@ -44,7 +44,7 @@ pub(crate) fn evict(instance: PrivateStore) -> Option<Box<ReservedMapping>> {
     let mut instance = instance;
     #[cfg(target_os = "linux")]
     if instance.runtime.pooled()
-        && instance.mapping.pages().template().supports_reservation()
+        && instance.mapping.pages.template().supports_reservation()
         && instance.is_capture_eligible()
     {
         match discard_pages(&mut instance.mapping) {
@@ -64,17 +64,20 @@ pub(crate) fn evict(instance: PrivateStore) -> Option<Box<ReservedMapping>> {
     None
 }
 
-fn discard_pages(mapping: &mut MappedState) -> Result<()> {
-    anyhow::ensure!(mapping.context().idle(), "cannot evict an executing guest");
+fn discard_pages(mapping: &mut LiveMapping) -> Result<()> {
+    anyhow::ensure!(
+        mapping.pages.store.data().idle(),
+        "cannot evict an executing guest"
+    );
     #[cfg(target_os = "linux")]
     mapping.discard_private_pages()?;
-    drop(mapping.context_mut().detach());
+    drop(mapping.pages.store.data_mut().detach());
     Ok(())
 }
 
 impl ReservedMapping {
     pub fn memory_len(&self) -> usize {
-        self.mapping.pages().memory_len()
+        self.mapping.pages.memory_len()
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -85,12 +88,16 @@ impl ReservedMapping {
         self.bind(Services::Fixture(bindings))
     }
 
-    pub(super) fn bind(mut self: Box<Self>, bindings: Services) -> Result<Box<PrivateStore>> {
-        let memory = self.mapping.pages();
+    pub(in crate::wasm_sandbox::store) fn bind(
+        mut self: Box<Self>,
+        bindings: Services,
+    ) -> Result<Box<PrivateStore>> {
+        let memory = &self.mapping.pages;
         if memory.backing_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
         }
-        let data = super::bindings::bind(&self.runtime, memory.template().resources(), bindings)?;
+        let data =
+            super::super::bindings::bind(&self.runtime, memory.template().resources(), bindings)?;
         self.mapping.rebind(data)?;
         Ok(Box::new(PrivateStore::from_mapping(
             &self.runtime,

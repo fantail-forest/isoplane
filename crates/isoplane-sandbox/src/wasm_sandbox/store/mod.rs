@@ -9,16 +9,15 @@ pub use lease::{Prefetched, ServingTemplate};
 pub(crate) mod context;
 mod initialization;
 pub use initialization::Initializing;
-mod call;
-#[cfg(any(test, feature = "test-util"))]
-mod inspection;
 mod population;
 mod private;
-pub(super) use call::{CallEvidence, CallGuard};
 #[cfg(any(test, feature = "test-util"))]
 pub use inspection::StoreBackend;
 pub use population::{PopulationSnapshot, StorePopulation};
-pub(crate) mod reservation;
+#[cfg(any(test, feature = "test-util"))]
+use private::inspection;
+pub(crate) use private::reservation;
+pub(super) use private::{CallEvidence, CallGuard, LiveMapping, MappedMemory};
 
 use super::{
     api::{EntryError, ExecutableLease},

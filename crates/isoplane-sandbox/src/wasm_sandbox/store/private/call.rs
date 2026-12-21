@@ -1,6 +1,6 @@
 //! A synchronous call borrows only the exports, argument window and
 //! Wasmtime call context of an already claimed store.
-use super::{context::StoreState, PrivateStore};
+use super::{PrivateStore, StoreState};
 use crate::wasm_sandbox::{
     abi::{self, GuestFailure, GuestTrap},
     api::Interruption,
@@ -17,10 +17,7 @@ pub(in crate::wasm_sandbox) struct CallGuard<'store> {
 }
 
 impl<'store> CallGuard<'store> {
-    pub(in crate::wasm_sandbox) fn new(
-        store: &'store mut Store<StoreState>,
-        memory: Memory,
-    ) -> Self {
+    fn new(store: &'store mut Store<StoreState>, memory: Memory) -> Self {
         Self { store, memory }
     }
 
@@ -67,7 +64,7 @@ impl PrivateStore {
                 ),
             });
         }
-        self.mapping.context_mut().begin_call()
+        self.mapping.pages.store.data_mut().begin_call()
     }
 
     pub(in crate::wasm_sandbox) fn watchdog(&self) -> Arc<Shared> {
@@ -79,17 +76,21 @@ impl PrivateStore {
         clock_ms: u64,
         meter: SliceMeter,
     ) -> (&GuestInterface, CallGuard<'_>) {
-        self.mapping.context_mut().begin_slice(clock_ms, meter);
-        self.mapping.set_deadline(1);
-        self.mapping.call_window()
+        let pages = &mut self.mapping.pages;
+        pages.store.data_mut().begin_slice(clock_ms, meter);
+        pages.store.set_epoch_deadline(1);
+        (
+            &self.mapping.exports,
+            CallGuard::new(&mut pages.store, pages.memory),
+        )
     }
 
     pub(in crate::wasm_sandbox) fn disarm_call(&mut self) -> CallEvidence {
-        self.mapping.set_deadline(u64::MAX / 2);
-        let pages = self.mapping.pages();
+        let pages = &mut self.mapping.pages;
+        pages.store.set_epoch_deadline(u64::MAX / 2);
         let memory_bytes = pages.memory_len() as u64;
-        let failed = pages.faulted();
-        self.mapping.context_mut().disarm(memory_bytes, failed)
+        let failed = pages.state.faulted();
+        pages.store.data_mut().disarm(memory_bytes, failed)
     }
 
     pub(in crate::wasm_sandbox) fn end_call(
@@ -98,7 +99,7 @@ impl PrivateStore {
         collecting: bool,
         request_grace: bool,
     ) {
-        self.last_violation = self.mapping.context_mut().end_call(request_grace);
+        self.last_violation = self.mapping.pages.store.data_mut().end_call(request_grace);
         // A successful GC hint preserves the last resumable boundary.
         if !collecting || !completion.instance_survives() {
             self.last = Some(completion);
@@ -113,7 +114,7 @@ impl PrivateStore {
 
     #[cfg(test)]
     pub(in crate::wasm_sandbox) fn epoch_driver(&self) -> wasmtime::Engine {
-        self.mapping.epoch_driver()
+        self.mapping.pages.store.engine().clone()
     }
 
     #[cfg(test)]

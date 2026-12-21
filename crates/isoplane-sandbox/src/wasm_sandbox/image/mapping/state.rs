@@ -5,35 +5,52 @@ use crate::wasm_sandbox::{store::context::StoreState, CapturedState, Result};
 use anyhow::{bail, Context};
 use wasmtime::{Global, Memory, Ref, Store, Table};
 
-pub(in crate::wasm_sandbox::image) struct MutableExports {
+/// Private exports and the watch over their linear memory. The store
+/// keeps this entire state until just before it releases the address range.
+pub(in crate::wasm_sandbox) struct MappedState {
+    #[cfg(target_os = "linux")]
+    storage: Option<super::super::fault::Watch>,
     globals: Vec<Global>,
     tables: Vec<Table>,
     baseline: TableBaseline,
 }
 
-impl MutableExports {
-    pub(in crate::wasm_sandbox::image) fn bind(
+impl MappedState {
+    pub(in crate::wasm_sandbox) fn faulted(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self
+            .storage
+            .as_ref()
+            .is_some_and(super::super::fault::Watch::faulted);
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    pub(super) fn bind(
         store: &mut Store<StoreState>,
         globals: Vec<Global>,
         tables: Vec<Table>,
+        #[cfg(target_os = "linux")] storage: Option<super::super::fault::Watch>,
     ) -> Result<Self> {
         let baseline = TableBaseline::capture(store, &tables)?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            storage,
             globals,
             tables,
             baseline,
         })
     }
 
-    pub(in crate::wasm_sandbox::image) fn reset_globals(
+    pub(in crate::wasm_sandbox) fn reset_globals(
         &self,
         store: &mut Store<StoreState>,
         template: &TemplateImage,
     ) -> Result<()> {
-        super::super::mapping::restore_globals(store, &self.globals, &template.inner)
+        super::restore_globals(store, &self.globals, &template.inner)
     }
 
-    pub(in crate::wasm_sandbox::image) fn capture(
+    pub(in crate::wasm_sandbox) fn capture(
         &self,
         store: &mut Store<StoreState>,
         memory: Memory,
@@ -52,7 +69,7 @@ impl MutableExports {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub(in crate::wasm_sandbox::image) fn restore(
+    pub(in crate::wasm_sandbox) fn restore(
         &self,
         store: &mut Store<StoreState>,
         memory: Memory,

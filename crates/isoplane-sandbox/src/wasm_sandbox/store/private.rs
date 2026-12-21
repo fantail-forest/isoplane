@@ -2,8 +2,11 @@
 //! surrender its mapping, and that handoff drops the callable guest exports.
 use crate::wasm_sandbox::{
     api::{CaptureError, Completion, InitializationRecord},
-    image::{MappedMemory, MappedState},
+    guest::GuestInterface,
+    image::MappedState,
     runtime::StoreRuntime,
+    store::context::StoreState,
+    TemplateImage,
 };
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{
@@ -11,23 +14,45 @@ use crate::wasm_sandbox::{
     CapturedState, RemainingBudget, Result, SliceReport,
 };
 use std::sync::Arc;
+use wasmtime::{Memory, Store};
+
+mod call;
+mod mapping;
+pub(in crate::wasm_sandbox) use call::{CallEvidence, CallGuard};
+#[cfg(any(test, feature = "test-util"))]
+pub(in crate::wasm_sandbox::store) mod inspection;
+pub(crate) mod reservation;
+
+pub(in crate::wasm_sandbox) struct LiveMapping {
+    exports: GuestInterface,
+    pages: MappedMemory,
+}
+
+/// Drop the watch before Wasmtime releases the address range and retain
+/// the backing until after the store is gone.
+pub(in crate::wasm_sandbox) struct MappedMemory {
+    state: MappedState,
+    store: Store<StoreState>,
+    memory: Memory,
+    template: TemplateImage,
+}
 
 pub struct PrivateStore {
-    pub(super) mapping: MappedState,
-    pub(super) runtime: Arc<StoreRuntime>,
+    mapping: LiveMapping,
+    runtime: Arc<StoreRuntime>,
     /// Set when a call ended in a way [`Completion::instance_survives`] says leaves
     /// the instance inconsistent. wasmtime does not poison a store after a
     /// trap, so every entry point checks this and refuses.
-    pub(super) discarded: Option<&'static str>,
-    pub(super) last: Option<Completion>,
-    pub(super) last_violation: Option<&'static str>,
+    discarded: Option<&'static str>,
+    last: Option<Completion>,
+    last_violation: Option<&'static str>,
 }
 
 #[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::lifecycle::CapabilityCount;
 
 impl PrivateStore {
-    pub(super) fn from_mapping(runtime: &Arc<StoreRuntime>, mapping: MappedState) -> Self {
+    pub(super) fn from_mapping(runtime: &Arc<StoreRuntime>, mapping: LiveMapping) -> Self {
         Self {
             mapping,
             runtime: runtime.clone(),
@@ -37,16 +62,20 @@ impl PrivateStore {
         }
     }
 
+    pub(super) fn belongs_to(&self, runtime: &Arc<StoreRuntime>) -> bool {
+        Arc::ptr_eq(&self.runtime, runtime)
+    }
+
     pub(in crate::wasm_sandbox) fn report_storage_failure(&self) {
-        self.mapping.pages().template().report_storage_failure();
+        self.mapping.pages.template().report_storage_failure();
     }
 
     pub(in crate::wasm_sandbox) fn backing_failed(&self) -> bool {
-        self.mapping.pages().backing_failed()
+        self.mapping.backing_failed()
     }
 
     pub(super) fn initialization_failure(&self, detail: String) -> String {
-        match self.mapping.context().platform() {
+        match self.mapping.pages.store.data().platform() {
             Some(host) => host.initialization_failure(detail),
             None => detail,
         }
@@ -57,8 +86,8 @@ impl PrivateStore {
     ) -> std::result::Result<(MappedMemory, InitializationRecord), CaptureError> {
         // A self-contained module without an initializer has no guest turn.
         if self.discarded.is_some()
-            || !self.mapping.context().idle()
-            || (self.mapping.pages().template().has_initialize()
+            || !self.mapping.pages.store.data().idle()
+            || (self.mapping.pages.template().has_initialize()
                 && self.last != Some(Completion::Done))
         {
             return Err(CaptureError::InvalidRequest(
@@ -67,7 +96,9 @@ impl PrivateStore {
         }
         let record = self
             .mapping
-            .context_mut()
+            .pages
+            .store
+            .data_mut()
             .detach()
             .ok_or(CaptureError::InvalidRequest(
                 "capture requires a bound initializer",
@@ -85,13 +116,15 @@ impl PrivateStore {
                 "layer requires its own successfully completed initializer",
             ));
         }
-        Ok(self.mapping.pages_mut())
+        Ok(&mut self.mapping.pages)
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn initialization_pal_calls(&self) -> Result<Vec<CapabilityCount>> {
         self.mapping
-            .context()
+            .pages
+            .store
+            .data()
             .platform()
             .map(|platform| platform.initialization_calls())
             .ok_or_else(|| anyhow::anyhow!("unbound store"))
@@ -132,7 +165,7 @@ impl PrivateStore {
 
 impl PrivateStore {
     pub(in crate::wasm_sandbox) fn memory_len(&self) -> usize {
-        self.mapping.pages().memory_len()
+        self.mapping.pages.memory_len()
     }
 }
 
@@ -140,18 +173,18 @@ impl PrivateStore {
 impl PrivateStore {
     pub(in crate::wasm_sandbox) fn is_capture_eligible(&self) -> bool {
         self.discarded.is_none()
-            && self.mapping.context().idle()
+            && self.mapping.pages.store.data().idle()
             && self.last.is_some_and(|c| c.instance_survives())
     }
 
     pub(in crate::wasm_sandbox) fn memory(&mut self) -> &mut [u8] {
-        self.mapping.pages_mut().memory_mut()
+        self.mapping.pages.memory_mut()
     }
 
     pub(in crate::wasm_sandbox) fn capture_mutable_state(&mut self) -> Result<CapturedState> {
         if let Some(why) = self.discarded {
             anyhow::bail!("refusing to capture a discarded instance ({why}); its memory is a state no execution produced");
         }
-        self.mapping.pages_mut().capture_mutable_state()
+        self.mapping.pages.capture_mutable_state()
     }
 }
