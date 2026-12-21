@@ -7,13 +7,12 @@ mod tests;
 use crate::metrics::IngressMetrics;
 use isoplane_contracts::{
     dispatch::{Cancellation, MatchDeadline, WorkPermit},
-    identity::{ApplicationId, InvocationTarget},
+    identity::InvocationTarget,
 };
-use parking_lot::Mutex;
-use queue::{Backlog, Entry, Reservation};
+use queue::WorkQueue;
 use std::sync::Arc;
 use tokio::{
-    sync::{oneshot, OwnedSemaphorePermit, Semaphore},
+    sync::{OwnedSemaphorePermit, Semaphore},
     time::Instant,
 };
 
@@ -67,13 +66,14 @@ impl HttpPermits {
 
 #[derive(Clone)]
 struct Interest {
+    stop: Cancellation,
     cancel: Cancellation,
     deadline: MatchDeadline,
 }
 
 impl Interest {
-    fn check(&self, stop: &Cancellation) -> Result<(), HttpAdmissionError> {
-        if stop.is_cancelled() {
+    fn check(&self) -> Result<(), HttpAdmissionError> {
+        if self.stop.is_cancelled() {
             return Err(HttpAdmissionError::Shutdown);
         }
         if self.cancel.is_cancelled() {
@@ -93,86 +93,9 @@ impl Interest {
     }
 }
 
-type Grant = Result<WorkCharge, HttpAdmissionError>;
-
-struct WorkCapacity {
-    backlog: Mutex<Backlog>,
-    stop: Cancellation,
-}
-
-/// The channel carries the place itself. A receiver dropped after grant
-/// returns it exactly like a dispatcher that refused the invocation.
-struct WorkCharge {
-    capacity: Arc<WorkCapacity>,
-    app: Option<ApplicationId>,
-}
-
-impl Drop for WorkCharge {
-    fn drop(&mut self) {
-        if let Some(app) = self.app.take() {
-            self.capacity.release(app);
-        }
-    }
-}
-
-struct Pending {
-    reservation: Reservation,
-    capacity: Arc<WorkCapacity>,
-    grant: oneshot::Receiver<Grant>,
-}
-
-impl Pending {
-    async fn receive(mut self, interest: &Interest) -> Grant {
-        tokio::select! {
-            biased;
-            () = self.capacity.stop.cancelled() => Err(HttpAdmissionError::Shutdown),
-            () = interest.cancel.cancelled() => Err(HttpAdmissionError::Cancelled),
-            () = interest.expiry() => Err(HttpAdmissionError::Expired),
-            result = &mut self.grant => result.unwrap_or(Err(HttpAdmissionError::Shutdown)),
-        }
-    }
-}
-
-impl Drop for Pending {
-    fn drop(&mut self) {
-        // A grant or displacement has already removed this reservation.
-        let withdrawn = self.capacity.backlog.lock().withdraw(&self.reservation);
-        drop(withdrawn);
-    }
-}
-
-impl WorkCapacity {
-    fn permit(self: &Arc<Self>, app: ApplicationId) -> WorkCharge {
-        WorkCharge {
-            capacity: self.clone(),
-            app: Some(app),
-        }
-    }
-
-    fn release(self: &Arc<Self>, mut app: ApplicationId) {
-        // Wake outside the lock. If a receiver closes concurrently, carry
-        // its unclaimed place forward iteratively, even for a long queue.
-        loop {
-            let transfer = self.backlog.lock().release(&app, &self.stop);
-            for refusal in transfer.refused {
-                refusal.send();
-            }
-            let Some((recipient, send)) = transfer.next else {
-                return;
-            };
-            let Err(Ok(mut missed)) = send.send(Ok(self.permit(recipient))) else {
-                return;
-            };
-            let Some(returned) = missed.app.take() else {
-                return;
-            };
-            app = returned;
-        }
-    }
-}
-
 pub(super) struct RequestAdmission {
-    work: Arc<WorkCapacity>,
+    work: Arc<WorkQueue>,
+    stop: Cancellation,
     deliveries: Arc<Semaphore>,
     metrics: Arc<IngressMetrics>,
 }
@@ -188,22 +111,17 @@ impl RequestAdmission {
             .saturating_mul(2)
             .min(Semaphore::MAX_PERMITS);
         Self {
-            work: Arc::new(WorkCapacity {
-                backlog: Mutex::new(Backlog::new(limits)),
-                stop,
-            }),
+            work: WorkQueue::new(limits),
+            stop,
             deliveries: Arc::new(Semaphore::new(deliveries)),
             metrics,
         }
     }
 
     pub(super) fn close(&self) {
-        self.work.stop.cancel();
+        self.stop.cancel();
         self.deliveries.close();
-        let waiting = self.work.backlog.lock().drain();
-        for refused in waiting {
-            refused.send();
-        }
+        self.work.drain();
     }
 
     pub(super) async fn admit(
@@ -212,7 +130,11 @@ impl RequestAdmission {
         deadline: MatchDeadline,
         cancel: Cancellation,
     ) -> Result<HttpPermits, HttpAdmissionError> {
-        let interest = Interest { cancel, deadline };
+        let interest = Interest {
+            stop: self.stop.clone(),
+            cancel,
+            deadline,
+        };
         let result = self.acquire(target, &interest).await;
         if matches!(result, Err(HttpAdmissionError::Overloaded)) {
             self.metrics.shed();
@@ -225,45 +147,19 @@ impl RequestAdmission {
         target: &InvocationTarget,
         interest: &Interest,
     ) -> Result<HttpPermits, HttpAdmissionError> {
-        let entry = self
-            .work
-            .backlog
-            .lock()
-            .enter(target, interest, &self.work.stop)?;
-        let work = match entry {
-            Entry::Running(app) => self.work.permit(app),
-            Entry::Waiting {
-                reservation,
-                grant,
-                displaced,
-                started,
-            } => {
-                if let Some(refused) = displaced {
-                    refused.send();
-                }
-                let waiter = Pending {
-                    capacity: self.work.clone(),
-                    reservation,
-                    grant,
-                };
-                let work = waiter.receive(interest).await?;
-                interest.check(&self.work.stop)?;
-                if let Some(wait) = Instant::now().checked_duration_since(started) {
-                    self.metrics.queued(wait);
-                }
-                work
-            }
-        };
-        interest.check(&self.work.stop)?;
+        let (work, wait) = self.work.acquire(target, interest).await?;
+        if let Some(wait) = wait {
+            self.metrics.queued(wait);
+        }
         let delivery = self.deliveries.clone().try_acquire_owned().map_err(|_| {
             interest
-                .check(&self.work.stop)
+                .check()
                 .err()
                 .unwrap_or(HttpAdmissionError::Overloaded)
         })?;
-        interest.check(&self.work.stop)?;
+        interest.check()?;
         Ok(HttpPermits {
-            work: WorkPermit::hold(target, Box::new(work)),
+            work,
             delivery: DeliveryPermit { _slot: delivery },
         })
     }
