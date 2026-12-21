@@ -86,8 +86,8 @@ impl CaptureExports {
         let module = scan(wasm)?;
         for import in &module.imports {
             anyhow::ensure!(
-                isoplane_contracts::guest::imports::is_declared(import.module, import.name)
-                    || isoplane_contracts::guest::pal::lookup(import.module, import.name).is_some(),
+                crate::wasm_sandbox::abi::DeclaredImport::lookup(import.module, import.name)
+                    .is_some(),
                 "V1: undeclared import {}::{}",
                 import.module,
                 import.name

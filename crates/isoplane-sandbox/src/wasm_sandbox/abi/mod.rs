@@ -107,6 +107,8 @@ pub(super) fn region(
         .ok_or(AbiFault::InvalidMemory("buffer is outside linear memory"))
 }
 
+mod imports;
+pub(super) use imports::DeclaredImport;
 pub(super) mod layout;
 mod memory;
 pub(super) use memory::{ImportContext, Memory, MemoryExports};

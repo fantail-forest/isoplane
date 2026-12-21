@@ -2,21 +2,20 @@
 //! identifies the store and bounds the lifetime of all borrowed input.
 use super::{canonical, GuestImport, PlatformAbstractionLayer};
 use crate::wasm_sandbox::{
-    abi::{layout, AbiFault, ImportContext},
+    abi::{layout, AbiFault, DeclaredImport, ImportContext},
     api::OperationId,
 };
-use isoplane_contracts::guest::{
-    imports::{
-        BufSpec, HostImport, ImportDef, ImportKind, MAX_ABORT_MESSAGE_BYTES, MAX_IN_BUFFER_BYTES,
-        MAX_OUT_BUFFER_BYTES,
-    },
-    native_io::canonical::Definition,
+use isoplane_contracts::guest::imports::{
+    BufSpec, HostImport, ImportKind, MAX_ABORT_MESSAGE_BYTES, MAX_IN_BUFFER_BYTES,
+    MAX_OUT_BUFFER_BYTES,
 };
 use wasmtime::Result;
 
-pub(in crate::wasm_sandbox) enum HostCall<'a> {
-    Service(&'static ImportDef, &'a [u64]),
-    Native(&'static Definition, &'a [u64]),
+/// Wasmtime checked the arity and scalar types against this declaration.
+/// The platform must still authorize the service and check its memory windows.
+pub(in crate::wasm_sandbox) struct HostCall<'a> {
+    pub(in crate::wasm_sandbox) import: DeclaredImport,
+    pub(in crate::wasm_sandbox) arguments: &'a [u64],
 }
 
 pub(in crate::wasm_sandbox) enum HostResult {
@@ -32,14 +31,16 @@ impl PlatformAbstractionLayer {
         ctx: &mut ImportContext<'_>,
         call: HostCall<'_>,
     ) -> Result<HostResult> {
-        let (def, raw) = match call {
-            HostCall::Native(operation, raw) => {
+        let raw = call.arguments;
+        let def = match call.import {
+            DeclaredImport::Native(pal) => {
+                let operation = pal.operation;
                 ctx.platform()?.authorize(operation.service)?;
                 return canonical::call(ctx, operation, raw)
                     .map(HostResult::Immediate)
                     .map_err(wasmtime::Error::from_anyhow);
             }
-            HostCall::Service(def, raw) => (def, raw),
+            DeclaredImport::Service(def) => def,
         };
         ctx.platform()?.authorize(def.operation)?;
         match def.operation {

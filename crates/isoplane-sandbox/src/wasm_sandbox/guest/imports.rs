@@ -2,56 +2,27 @@
 //! owns Wasmtime value conversion. No service or policy is selected here.
 use super::GuestInterface;
 use crate::wasm_sandbox::{
-    abi::ImportContext,
+    abi::{DeclaredImport, ImportContext},
     platform::{HostCall, HostResult, PlatformAbstractionLayer},
     store::context::StoreState,
 };
 use isoplane_contracts::guest::{
-    imports::{ImportDef, Sig, Ty, HOST_MODULE, IMPORTS},
-    invocation::INVALID_FUTURE,
-    native_io::canonical::{Definition, MAX_ARGUMENTS},
-    pal::PAL_IMPORTS,
+    imports::Ty, invocation::INVALID_FUTURE, native_io::canonical::MAX_ARGUMENTS,
 };
 use wasmtime::{Engine, FuncType, Linker, Result, Val, ValType};
-
-#[derive(Clone, Copy)]
-enum Import {
-    Service(&'static ImportDef),
-    Native(&'static Definition),
-}
 
 impl GuestInterface {
     pub(in crate::wasm_sandbox) fn link(engine: &Engine) -> Result<Linker<StoreState>> {
         let mut linker = Linker::new(engine);
-        for def in IMPORTS {
-            define(
-                &mut linker,
-                HOST_MODULE,
-                def.name,
-                def.sig,
-                Import::Service(def),
-            )?;
-        }
-        for def in PAL_IMPORTS {
-            define(
-                &mut linker,
-                def.module,
-                def.func,
-                def.sig(),
-                Import::Native(def.operation),
-            )?;
+        for import in DeclaredImport::all() {
+            define(&mut linker, import)?;
         }
         Ok(linker)
     }
 }
 
-fn define(
-    linker: &mut Linker<StoreState>,
-    module: &str,
-    name: &str,
-    signature: Sig,
-    import: Import,
-) -> Result<()> {
+fn define(linker: &mut Linker<StoreState>, import: DeclaredImport) -> Result<()> {
+    let (module, name, signature) = import.declaration();
     wasmtime::ensure!(
         signature.params.len() <= MAX_ARGUMENTS && signature.results.len() <= 1,
         "unsupported signature for {module}::{name}"
@@ -74,10 +45,9 @@ fn define(
                 _ => wasmtime::bail!("expected integer import parameter"),
             };
         }
-        let raw = &scalars[..args.len()];
-        let call = match import {
-            Import::Service(def) => HostCall::Service(def, raw),
-            Import::Native(def) => HostCall::Native(def, raw),
+        let call = HostCall {
+            import,
+            arguments: &scalars[..args.len()],
         };
         let result = PlatformAbstractionLayer::invoke(&mut ImportContext::new(caller), call)?;
         if let Some(slot) = results.first_mut() {

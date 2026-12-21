@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
-use isoplane_contracts::guest::pal::{self, PalDef};
+use crate::wasm_sandbox::abi::DeclaredImport;
 use isoplane_contracts::{
     config::ValidationLimits,
-    guest::{exports, imports},
+    guest::{exports, pal},
 };
-use wasmparser::{ExternalKind, Import, TypeRef};
+use wasmparser::{ExternalKind, Import};
 
 use super::report::{Diagnostics, ValidationReport, Violation, ViolationCode};
 use super::scan::{
@@ -37,119 +37,42 @@ pub(super) fn check_imports(s: &Scan<'_>, v: &mut Diagnostics, policy: &Validati
         ty,
     } in &s.imports
     {
-        let Some(def) = (if *module == imports::HOST_MODULE {
-            imports::lookup(field)
-        } else {
-            None
-        }) else {
-            match pal::lookup(module, field) {
-                Some(p) => {
-                    check_pal_import(p, ty, s, v);
-                    continue;
-                }
-                None => {
-                    v.push(Violation::about(
-                        ViolationCode::V1UndeclaredImport,
-                        format!("{module}.{field}"),
-                        if pal::is_wasi(module) {
-                            format!(
-                                "import `{module}`.`{field}` is a WASI import outside the \
-                                 enumerated PAL whitelist — the adapter composes only \
-                                 the {} `wasi:*` functions it can satisfy without adding a \
-                                 capability or an information channel, and this is not one of \
-                                 them (V1)",
-                                pal::PAL_IMPORTS.len()
-                            )
-                        } else {
-                            format!(
-                                "import `{module}`.`{field}` is not in the isoplane:platform@1 \
-                                 capability table — an undeclared import is an attempted \
-                                 capability (V1)"
-                            )
-                        },
-                    ));
-                    continue;
-                }
-            }
+        let Some(import) = DeclaredImport::lookup(module, field) else {
+            let detail = if pal::is_wasi(module) {
+                format!("WASI import `{module}`.`{field}` is outside the {} declared PAL functions (V1)", pal::PAL_IMPORTS.len())
+            } else {
+                format!("import `{module}`.`{field}` is not in the isoplane:platform@1 capability table (V1)")
+            };
+            v.push(Violation::about(
+                ViolationCode::V1UndeclaredImport,
+                format!("{module}.{field}"),
+                detail,
+            ));
+            continue;
         };
 
-        match func_type_index(ty) {
+        let (_, _, want) = import.declaration();
+        let detail = match func_type_index(ty) {
+            None => format!("declared as {}, expected a function", kind_label(ty)),
             Some(idx) => match s.func_types.get(idx as usize) {
-                Some(Some(got)) => {
-                    if !sig_matches(&def.sig, got) {
-                        v.push(Violation::about(
-                            ViolationCode::V1SignatureMismatch,
-                            def.name,
-                            format!(
-                                "import `isoplane`.`{}` has signature {}, world declares {}",
-                                def.name,
-                                render_sig(got),
-                                render_want(&def.sig)
-                            ),
-                        ));
-                    }
-                }
-                _ => v.push(Violation::new(
-                    ViolationCode::V1SignatureMismatch,
-                    format!(
-                        "import `isoplane`.`{}` references non-function type {idx}",
-                        def.name
-                    ),
-                )),
-            },
-            None => v.push(Violation::new(
-                ViolationCode::V1SignatureMismatch,
-                format!(
-                    "import `isoplane`.`{}` is declared as {}; every entry in the world is a \
-                     function, and a host memory, table or global inside the sandbox would be \
-                     a host pointer in guest memory",
-                    def.name,
-                    kind_label(ty)
-                ),
-            )),
-        }
-    }
-}
-
-/// An adapter entry runs a body against its declared type, so its signature
-/// is checked.
-fn check_pal_import(p: &'static PalDef, ty: &TypeRef, s: &Scan<'_>, v: &mut Diagnostics) {
-    let Some(idx) = func_type_index(ty) else {
-        v.push(Violation::about(
-            ViolationCode::V1SignatureMismatch,
-            p.full_name(),
-            format!(
-                "`{}` is imported as a memory/table/global; every entry the PAL adapter \
-                 composes is a function: no host objects inside the sandbox",
-                p.full_name()
-            ),
-        ));
-        return;
-    };
-
-    let want = p.sig();
-    match s.func_types.get(idx as usize) {
-        Some(Some(got)) if sig_matches(&want, got) => {}
-        Some(Some(got)) => {
-            v.push(Violation::about(
-                ViolationCode::V1SignatureMismatch,
-                p.full_name(),
-                format!(
-                    "`{}` has signature {}, but the PAL adapter delegates it with {} — a \
-                     delegated import runs a real body against its declared type, so half \
-                     a type check is not a type check",
-                    p.full_name(),
+                Some(Some(got)) if sig_matches(&want, got) => continue,
+                Some(Some(got)) => format!(
+                    "has signature {}, expected {}",
                     render_sig(got),
                     render_want(&want)
                 ),
-            ));
-        }
-        _ => {
-            v.push(Violation::new(
-                ViolationCode::V1SignatureMismatch,
-                format!("`{}` references non-function type {idx}", p.full_name()),
-            ));
-        }
+                _ => format!("references non-function type {idx}"),
+            },
+        };
+        let subject = match import {
+            DeclaredImport::Service(def) => def.name.to_owned(),
+            DeclaredImport::Native(def) => def.full_name(),
+        };
+        v.push(Violation::about(
+            ViolationCode::V1SignatureMismatch,
+            subject,
+            format!("import `{module}`.`{field}` {detail}"),
+        ));
     }
 }
 
