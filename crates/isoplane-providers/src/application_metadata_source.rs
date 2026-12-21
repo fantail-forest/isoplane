@@ -89,6 +89,24 @@ impl RouteLookup {
     }
 }
 
+/// Grant startup one read of the configured set, without access to route
+/// lookup, unpublished settings or template publication.
+pub struct SelectionLookup<Pin, Error = LookupError>(
+    Box<dyn ApplicationMetadataSource<Pin, Error>>,
+);
+
+impl<Pin: Send + 'static, Error: From<LookupError> + Send + 'static> SelectionLookup<Pin, Error> {
+    /// Bind the provider already scoped to the owner and application list.
+    pub fn bind(source: impl ApplicationMetadataSource<Pin, Error>) -> Self {
+        Self(Box::new(source))
+    }
+
+    /// Consume this read authority. A failed read returns no provisional pins.
+    pub async fn selected(self) -> Result<Vec<SelectedRevision<Pin>>, Error> {
+        self.0.selected().await
+    }
+}
+
 /// A startup selection holds its own backing until registration takes it.
 pub struct SelectedRevision<Pin> {
     /// The exact revision selected before this startup.

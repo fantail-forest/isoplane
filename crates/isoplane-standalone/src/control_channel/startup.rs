@@ -1,16 +1,20 @@
 //! Restoration only reads installed selections. A configured application
 //! cannot fall back to an unselected candidate or to a package build.
-use super::{
-    ApplicationLifecycle, ApplicationPolicy, ControlCause, Installation, StartupInventory,
-};
+use super::{ApplicationLifecycle, ApplicationPolicy, ControlCause, Installation, SelectionError};
 use isoplane_contracts::lifecycle::{RegistrationSource, RevisionRegistration};
-use isoplane_local::catalog::{PublicationIntent, RoutePublication, StartupGuard};
+use isoplane_local::{
+    artifacts::RegistrationPin,
+    catalog::{PublicationIntent, RoutePublication, StartupGuard},
+};
+use isoplane_providers::application_metadata_source::SelectionLookup;
 use std::{collections::VecDeque, sync::Arc};
+
+pub(super) type InstalledSelections = SelectionLookup<Arc<RegistrationPin>, SelectionError>;
 
 pub(super) struct StartupReconciliation {
     installed: Arc<Installation>,
     applications: Vec<ApplicationPolicy>,
-    selected: StartupInventory,
+    selections: InstalledSelections,
     lifecycle: Arc<dyn ApplicationLifecycle>,
     routes: Arc<RoutePublication>,
 }
@@ -31,14 +35,14 @@ impl StartupReconciliation {
     pub(super) fn new(
         installed: Arc<Installation>,
         applications: Vec<ApplicationPolicy>,
-        selected: StartupInventory,
+        selections: InstalledSelections,
         lifecycle: Arc<dyn ApplicationLifecycle>,
         routes: Arc<RoutePublication>,
     ) -> Self {
         Self {
             installed,
             applications,
-            selected,
+            selections,
             lifecycle,
             routes,
         }
@@ -52,7 +56,7 @@ impl StartupReconciliation {
             .iter()
             .map(|app| app.manifest.name.as_str())
             .collect();
-        let selected = self.selected.selected().await?;
+        let selected = self.selections.selected().await?;
         if selected.len() != names.len() {
             return Err(ControlCause::Receipt);
         }

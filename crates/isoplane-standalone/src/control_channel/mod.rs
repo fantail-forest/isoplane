@@ -9,7 +9,7 @@ use isoplane_local::{
     artifacts::DeploymentReceipt,
     catalog::{
         CandidateInventory, PublicationError, RoutePublication, RouteStatus, SelectionError,
-        StartupGuard, StartupInventory,
+        StartupGuard,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ pub use socket::{Client, OperatorSocket};
 mod listener;
 use listener::CommandListener;
 mod startup;
-use startup::StartupReconciliation;
+use startup::{InstalledSelections, StartupReconciliation};
 
 /// Outcome of acquiring, sending or processing an operator command.
 #[derive(Debug, thiserror::Error)]
@@ -217,7 +217,7 @@ pub(crate) struct OperatorInputs {
     pub(crate) memory_ceiling: u64,
     pub(crate) applications: Vec<ApplicationPolicy>,
     pub(crate) inventory: Option<RuntimeInventory>,
-    pub(crate) selected: StartupInventory,
+    pub(crate) selections: InstalledSelections,
     pub(crate) candidates: Arc<CandidateInventory>,
 }
 
@@ -242,7 +242,7 @@ impl ControlChannel<Restoring> {
             startup: StartupReconciliation::new(
                 installed,
                 inputs.applications,
-                inputs.selected,
+                inputs.selections,
                 lifecycle,
                 routes,
             ),

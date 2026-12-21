@@ -274,17 +274,6 @@ impl DeploymentRecords {
         })
     }
 
-    #[cfg(test)]
-    fn load(&self, owner: &str, apps: &[&str]) -> Result<Vec<DeploymentPin>, RecordError> {
-        Ok(
-            crate::catalog::inventory::SelectionInventory::new(self, owner, apps)
-                .load()?
-                .into_iter()
-                .map(|selected| selected.backing)
-                .collect(),
-        )
-    }
-
     pub(crate) fn same_installation(&self, records: &Self) -> bool {
         Arc::ptr_eq(&self.0.authority, &records.0.authority)
     }
@@ -499,7 +488,7 @@ impl SelectionRead<'_> {
     pub(in crate::catalog) fn selected(
         &self,
         app: &str,
-    ) -> Result<(DeploymentReceipt, SelectionProof), RecordError> {
+    ) -> Result<(DeploymentReceipt, TemplateReference, SelectionProof), RecordError> {
         if app.trim().is_empty() {
             return Err(RecordError::Identity(app.into()));
         }
@@ -522,6 +511,6 @@ impl SelectionRead<'_> {
             .authority
             .selected(&template)
             .map_err(|_| RecordError::Identity(app.to_owned()))?;
-        Ok((selection.receipt, proof))
+        Ok((selection.receipt, template, proof))
     }
 }

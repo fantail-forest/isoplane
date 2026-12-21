@@ -78,14 +78,20 @@ fn publication(
 
 #[tokio::test]
 async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_held() {
-    use crate::catalog::LocalApplicationCatalog;
-    use isoplane_providers::application_metadata_source::{ApplicationMetadataSource, LookupError};
+    use isoplane_providers::application_metadata_source::LookupError;
     let (_root, records) = store();
     let (alpha, pin, path) = publication(&records, "alpha", "first");
     records.select_receipt("owner", &alpha, &pin).unwrap();
     drop(pin);
 
-    let startup = |names: &[&str]| LocalApplicationCatalog::startup(&records, "owner", names);
+    let startup = |names: &[&str]| {
+        crate::catalog::LocalApplicationCatalog::startup(
+            &records,
+            "owner",
+            names,
+            Default::default(),
+        )
+    };
     assert!(startup(&[]).selected().await.unwrap().is_empty());
     let incomplete = startup(&["alpha", "beta"]);
     let failure = incomplete
@@ -120,7 +126,12 @@ async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_h
     assert!(ArtifactLease::try_acquire(&path).unwrap().is_none());
     drop(complete);
     assert!(ArtifactLease::try_acquire(&path).unwrap().is_some());
-    let foreign = LocalApplicationCatalog::startup(&records, "other", &["alpha"]);
+    let foreign = crate::catalog::LocalApplicationCatalog::startup(
+        &records,
+        "other",
+        &["alpha"],
+        Default::default(),
+    );
     assert!(matches!(foreign.selected().await, Err(error) if error.reason()==LookupError::Denied));
 }
 
@@ -292,7 +303,7 @@ async fn replacement_retains_only_the_selected_and_live_backing_artifacts() {
         third_path.is_dir(),
         "selection survives without a running daemon"
     );
-    let execution = running.into_iter().next().unwrap().registration();
+    let execution = running.into_iter().next().unwrap().backing;
     let retirements = ArtifactRetirements::default();
     execution.retain_for_execution(&retirements);
     // A worker returning the last reader must make progress while a
@@ -311,6 +322,7 @@ async fn replacement_retains_only_the_selected_and_live_backing_artifacts() {
     assert!(!old_path.exists(), "retirement follows the last live owner");
     assert_eq!(
         store.load("owner", &["one"]).unwrap()[0]
+            .backing
             .receipt()
             .version
             .as_str(),
@@ -403,6 +415,7 @@ fn oversized_replacements_preserve_readable_selections_and_collection() {
     assert_eq!(before.len(), 1024 * 1024);
     assert_eq!(
         store.load("owner", &["one"]).unwrap()[0]
+            .backing
             .receipt()
             .version
             .as_str(),
@@ -427,6 +440,7 @@ fn oversized_replacements_preserve_readable_selections_and_collection() {
     assert!(!next_path.exists());
     assert_eq!(
         store.load("owner", &["one"]).unwrap()[0]
+            .backing
             .receipt()
             .version
             .as_str(),
@@ -485,9 +499,7 @@ fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
     assert!(matches!(candidate.source(), RegistrationSource::Candidate));
     drop(candidate);
     let selected = records.load("owner", &["app"]).unwrap();
-    let RegistrationSource::Selected(proof) = selected[0].source() else {
-        panic!("startup did not supply proof")
-    };
+    let proof = selected[0].proof.clone();
     let image = receipt.template().unwrap();
     let verifier = records.verifier();
     verifier.check(&proof, &image).unwrap();
@@ -584,11 +596,7 @@ async fn retirement_checks_all_selections_and_defers_until_the_next_clean_pass()
     let (old, producer, old_path) = publication(&store, "one", "first");
     store.select_receipt("owner", &old, &producer).unwrap();
     drop(producer);
-    let reader = store
-        .load("owner", &["one"])
-        .unwrap()
-        .remove(0)
-        .registration();
+    let reader = store.load("owner", &["one"]).unwrap().remove(0).backing;
     let retirements = ArtifactRetirements::default();
     reader.retain_for_execution(&retirements);
     let (new, held_producer, _) = publication(&store, "one", "next");

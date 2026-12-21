@@ -339,7 +339,7 @@ impl RuntimeAssembly {
             memory_ceiling: settings.engine.memory_limit_mib << 20,
             applications: settings.apps.clone(),
             inventory,
-            selected: providers.startup,
+            selections: providers.startup,
             candidates: candidates.clone(),
         };
         let commands = ControlChannel::server(inputs, lifecycle, routes.clone());

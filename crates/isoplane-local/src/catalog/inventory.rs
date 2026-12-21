@@ -1,7 +1,10 @@
 //! Startup receives the complete set or an error. Pins already acquired
 //! are dropped under the same read transaction on any failure.
-use super::{DeploymentPin, DeploymentRecords, RecordError};
-use crate::{artifacts::LocalArtifactStore, protected::PrivateFileError};
+use super::{DeploymentRecords, RecordError};
+use crate::{
+    artifacts::{LocalArtifactStore, RegistrationIndex, RegistrationPin},
+    protected::PrivateFileError,
+};
 use isoplane_contracts::lifecycle::RegistrationSource;
 use isoplane_providers::application_metadata_source::{LookupError, SelectedRevision};
 use std::sync::Arc;
@@ -44,20 +47,27 @@ pub(super) struct SelectionInventory {
     records: DeploymentRecords,
     owner: String,
     configured: Vec<String>,
+    registrations: Arc<RegistrationIndex>,
 }
 
 impl SelectionInventory {
-    pub(super) fn new(records: &DeploymentRecords, owner: &str, configured: &[&str]) -> Arc<Self> {
+    pub(super) fn new(
+        records: &DeploymentRecords,
+        owner: &str,
+        configured: &[&str],
+        registrations: Arc<RegistrationIndex>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             records: records.clone(),
             owner: owner.into(),
+            registrations,
             configured: configured.iter().map(|s| s.to_string()).collect(),
         })
     }
 
     pub(super) async fn selected(
         self: &Arc<Self>,
-    ) -> Result<Vec<SelectedRevision<DeploymentPin>>, SelectionError> {
+    ) -> Result<Vec<SelectedRevision<Arc<RegistrationPin>>>, SelectionError> {
         let inventory = self.clone();
         tokio::task::spawn_blocking(move || inventory.load())
             .await
@@ -65,21 +75,12 @@ impl SelectionInventory {
             .map_err(SelectionError::from)
     }
 
-    pub(in crate::catalog) fn load(
-        &self,
-    ) -> Result<Vec<SelectedRevision<DeploymentPin>>, RecordError> {
+    fn load(&self) -> Result<Vec<SelectedRevision<Arc<RegistrationPin>>>, RecordError> {
         let read = self.records.read_selections(&self.owner)?;
         self.configured
             .iter()
             .map(|app| {
-                let (receipt, proof) = read.selected(app)?;
-                let template = receipt
-                    .template()
-                    .map_err(|_| RecordError::Identity(app.clone()))?;
-                self.records
-                    .verifier()
-                    .check(&proof, &template)
-                    .map_err(|_| RecordError::Identity(app.clone()))?;
+                let (receipt, template, proof) = read.selected(app)?;
                 let pin = LocalArtifactStore::pin(
                     read.transaction(),
                     receipt,
@@ -91,9 +92,23 @@ impl SelectionInventory {
                     runtime: template.runtime.clone(),
                     template,
                     proof,
-                    backing: pin,
+                    backing: self
+                        .registrations
+                        .offer(pin)
+                        .map_err(|_| RecordError::Identity(app.clone()))?,
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+impl DeploymentRecords {
+    pub(super) fn load(
+        &self,
+        owner: &str,
+        apps: &[&str],
+    ) -> Result<Vec<SelectedRevision<Arc<RegistrationPin>>>, RecordError> {
+        SelectionInventory::new(self, owner, apps, Default::default()).load()
     }
 }

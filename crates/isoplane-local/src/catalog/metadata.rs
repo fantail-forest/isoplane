@@ -170,7 +170,7 @@ impl ApplicationMetadataSource for LocalApplicationCatalog<RevisionMetadata> {
 #[cfg(unix)]
 mod startup;
 #[cfg(unix)]
-pub use startup::{serving, CandidateInventory, ServingCatalog, StartupInventory};
+pub use startup::{serving, CandidateInventory, ServingCatalog};
 
 #[cfg(test)]
 mod tests;
