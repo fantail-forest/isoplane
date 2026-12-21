@@ -75,7 +75,7 @@ impl ServingPlatform {
             #[cfg(feature = "test-util")]
             self.platform.launch_refused();
             tracing::warn!(
-                tenant = %self.platform.tenant, instance = %self.platform.instance,
+                tenant = %self.platform.tenant(), instance = %self.platform.instance(),
                 dispatch = owner.id().number(), import = kind.import().name(),
                 "pending-futures cap refused an operation"
             );
@@ -92,7 +92,7 @@ impl ServingPlatform {
         match postcard::from_bytes(payload) {
             Ok(v) => Some(v),
             Err(e) => {
-                tracing::warn!(tenant = %self.platform.tenant, error = %e, "malformed import payload");
+                tracing::warn!(tenant = %self.platform.tenant(), error = %e, "malformed import payload");
                 self.platform.latch_trap(TrapCode::Protocol);
                 None
             }
@@ -110,13 +110,13 @@ impl PlatformServices for ServingPlatform {
                 crate::wasm_sandbox::resources::reactor_now(&runtime)
             });
         self.platform.resources.restore_prepared(prepared, now).map_err(|error| {
-            tracing::warn!(tenant = %self.platform.tenant, instance = %self.platform.instance, %error, "prepared native resources refused");
+            tracing::warn!(tenant = %self.platform.tenant(), instance = %self.platform.instance(), %error, "prepared native resources refused");
             crate::wasm_sandbox::api::BindingError::InvalidRequest("invalid prepared native resources")
         })
     }
 
     fn memory_limit_bytes(&self) -> Option<u64> {
-        Some(self.platform.limits.instance_memory_max)
+        Some(self.platform.limits().instance_memory_max)
     }
 
     fn native_io(
@@ -258,7 +258,7 @@ impl PlatformServices for ServingPlatform {
         match call.import {
             HostImport::Abort => {
                 let msg = String::from_utf8_lossy(call.payload).to_string();
-                tracing::warn!(tenant = %ctx.tenant, instance = %ctx.instance, %msg, "guest abort");
+                tracing::warn!(tenant = %ctx.tenant(), instance = %ctx.instance(), %msg, "guest abort");
                 ctx.latch_trap(TrapCode::Panic);
                 0
             }
@@ -266,7 +266,7 @@ impl PlatformServices for ServingPlatform {
             #[cfg(feature = "rust-guests")]
             HostImport::TraceSpanBegin => self.trace_span_begin(call.payload),
             #[cfg(feature = "rust-guests")]
-            HostImport::TraceSpanEnd => self.trace_span_end(call.scalars),
+            HostImport::TraceSpanEnd => self.trace_span_end(call.scalars[0] as i32),
 
             HostImport::WorkerHandoff => i64::from(self.platform.handoff_requested()),
             HostImport::NativeIoDispatch => {
@@ -335,7 +335,7 @@ impl PlatformServices for ServingPlatform {
         let scope = self.platform.current();
         if scope.id() != DispatchId::BACKGROUND && scope.request_cancellation() {
             tracing::debug!(
-                tenant = %self.platform.tenant, instance = %self.platform.instance,
+                tenant = %self.platform.tenant(), instance = %self.platform.instance(),
                 dispatch = scope.id().number(),
                 "dispatch entered its grace window: cancellation requested"
             );
@@ -354,24 +354,16 @@ impl ResourceOwner for ServingPlatform {
         self.platform.context_for(&*self.native_dispatch()?)
     }
     fn tenant(&self) -> &str {
-        &self.platform.tenant
+        self.platform.tenant()
     }
     fn instance(&self) -> InstanceId {
-        self.platform.instance
+        self.platform.instance()
     }
     fn reach(&self) -> crate::wasm_sandbox::network::Reach<'_> {
-        crate::wasm_sandbox::network::Reach {
-            allowlist: self.platform.allowlist.as_deref(),
-            exceptions: self.platform.exceptions(),
-        }
+        self.platform.reach()
     }
     fn connection_owner(&self) -> std::io::Result<crate::wasm_sandbox::network::ConnectionOwner> {
-        Ok(crate::wasm_sandbox::network::ConnectionOwner::new(
-            self.platform.tenant.clone(),
-            self.platform.instance,
-        )?
-        .with_application_limits(&self.platform.limits)
-        .with_exceptions(self.platform.owned_exceptions()))
+        self.platform.connection_owner()
     }
 }
 
@@ -419,7 +411,7 @@ impl ServingPlatform {
                 isoplane_contracts::guest::status::TrapCode::OutOfMemory
             }
         };
-        tracing::warn!(tenant = %self.platform.tenant, instance = %self.platform.instance,
+        tracing::warn!(tenant = %self.platform.tenant(), instance = %self.platform.instance(),
             dispatch = owner.number(), %error, "response creation refused");
         self.platform.latch_trap(code);
         0
@@ -439,12 +431,12 @@ impl ServingPlatform {
     /// is raised here and not from `guest_log`. Once for each dispatch.
     pub(super) fn log_level_unknown(&self, level: u64) {
         let dispatch = self.platform.current();
-        if !dispatch.log_level_reported.swap(true, Ordering::Relaxed) {
+        if dispatch.first_unknown_level() {
             tracing::warn!(
-                tenant = %self.platform.tenant,
-                app = %self.platform.module.app,
-                version = %self.platform.module.version,
-                instance = %self.platform.instance,
+                tenant = %self.platform.tenant(),
+                app = %self.platform.revision().app,
+                version = %self.platform.revision().version,
+                instance = %self.platform.instance(),
                 dispatch = dispatch.id().number(),
                 level,
                 "guest log level outside 0..=4 recorded as error"
@@ -457,35 +449,26 @@ impl ServingPlatform {
 impl ServingPlatform {
     fn trace_span_begin(&self, payload: &[u8]) -> i64 {
         let dispatch = self.platform.current();
-        if let Some(id) = self.platform.spans.lock().begin(
+        if let Some(id) = self.platform.spans.begin(
             dispatch.id(),
             payload,
             self.platform.slice_clock_ms(),
-            self.platform.guest_resources,
+            *self.platform.resource_limits(),
         ) {
-            return i64::from(id);
+            return i64::from(id.0);
         }
-        let dropped = dispatch
-            .trace_dropped
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                Some(count.saturating_add(1))
-            })
-            .expect("the update closure always returns Some");
-        if dropped == 0 {
-            tracing::warn!(tenant = %self.platform.tenant, instance = %self.platform.instance,
-                dispatch = dispatch.id().number(), span_limit = self.platform.guest_resources.trace_spans,
-                name_bytes_limit = self.platform.guest_resources.trace_name_bytes, "guest trace spans truncated");
+        if dispatch.first_dropped_span() {
+            tracing::warn!(tenant = %self.platform.tenant(), instance = %self.platform.instance(),
+                dispatch = dispatch.id().number(), span_limit = self.platform.resource_limits().trace_spans,
+                name_bytes_limit = self.platform.resource_limits().trace_name_bytes, "guest trace spans truncated");
         }
         0
     }
 
-    fn trace_span_end(&self, scalars: [u64; 3]) -> i64 {
-        let id = scalars[0] as i32;
-        if let Some(span) = self.platform.spans.lock().end(id) {
-            tracing::debug!(tenant = %self.platform.tenant, dispatch = span.dispatch.number(), span = %span.name, began_ms = span.began_ms, "span end");
-        }
+    fn trace_span_end(&self, id: i32) -> i64 {
+        self.platform
+            .spans
+            .end(super::traces::SpanId(id), self.platform.tenant());
         0
     }
 }
-
-use std::sync::atomic::Ordering;

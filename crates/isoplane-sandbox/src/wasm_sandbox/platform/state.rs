@@ -41,19 +41,19 @@ pub struct InstancePlatform {
     #[cfg(feature = "test-util")]
     refusal: Option<Box<dyn Fn() + Send + Sync>>,
     executable: std::sync::Weak<ExecutableLease>,
-    pub(super) instance: InstanceId,
-    pub(super) module: Revision,
-    pub(super) tenant: String,
-    pub(super) limits: Limits,
-    pub(super) allowlist: Option<Vec<String>>,
+    instance: InstanceId,
+    module: Revision,
+    tenant: String,
+    limits: Limits,
+    allowlist: Option<Vec<String>>,
     grant: HostGrant,
-    pub(super) guest_resources: GuestResourceLimits,
+    guest_resources: GuestResourceLimits,
     pub(super) responses: Mutex<ReplyHandles>,
     pub(super) resources: NativeResources,
     clock_ms: AtomicU64,
     trap_latch: Mutex<Option<TrapCode>>,
     #[cfg(feature = "rust-guests")]
-    pub(super) spans: Mutex<super::traces::TraceSpans>,
+    pub(super) spans: super::traces::TraceSpans,
 }
 
 impl InstancePlatform {
@@ -178,18 +178,34 @@ impl InstancePlatform {
                 },
             ),
             #[cfg(feature = "rust-guests")]
-            spans: Mutex::new(super::traces::TraceSpans::default()),
+            spans: super::traces::TraceSpans::default(),
         }
     }
     pub(super) fn runtime_config_get(&self, out: &mut [u8]) -> i64 {
         self.grant.runtime_config_get(out)
     }
 
-    pub(super) fn exceptions(&self) -> &[std::net::SocketAddr] {
+    pub(super) fn reach(&self) -> crate::wasm_sandbox::network::Reach<'_> {
+        crate::wasm_sandbox::network::Reach {
+            allowlist: self.allowlist.as_deref(),
+            exceptions: self.exceptions(),
+        }
+    }
+    pub(super) fn connection_owner(
+        &self,
+    ) -> std::io::Result<crate::wasm_sandbox::network::ConnectionOwner> {
+        Ok(
+            crate::wasm_sandbox::network::ConnectionOwner::new(self.tenant.clone(), self.instance)?
+                .with_application_limits(&self.limits)
+                .with_exceptions(self.owned_exceptions()),
+        )
+    }
+
+    fn exceptions(&self) -> &[std::net::SocketAddr] {
         self.grant.allowed_destinations()
     }
 
-    pub(super) fn owned_exceptions(&self) -> Arc<[std::net::SocketAddr]> {
+    fn owned_exceptions(&self) -> Arc<[std::net::SocketAddr]> {
         self.grant.destinations()
     }
 
@@ -232,7 +248,7 @@ impl InstancePlatform {
 
     #[cfg(all(feature = "rust-guests", feature = "test-util"))]
     pub fn trace_usage(&self) -> (usize, usize) {
-        self.spans.lock().usage()
+        self.spans.usage()
     }
 
     #[cfg(feature = "rust-guests")]

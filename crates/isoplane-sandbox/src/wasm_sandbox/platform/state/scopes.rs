@@ -8,12 +8,10 @@ use crate::wasm_sandbox::{
 use isoplane_contracts::identity::{DispatchId, InvocationId};
 #[cfg(feature = "rust-guests")]
 use std::sync::atomic::AtomicU64;
-#[cfg(any(feature = "test-util", feature = "rust-guests"))]
-use std::sync::atomic::Ordering;
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, AtomicU32},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc,
     },
 };
@@ -27,10 +25,10 @@ pub struct DispatchScope {
     cancellation: Cancellation,
     operations: Option<OperationContext>,
     pub(in crate::wasm_sandbox::platform) streams: RequestStreams,
-    pub(in crate::wasm_sandbox::platform) log_bytes: AtomicU32,
-    pub(in crate::wasm_sandbox::platform) log_level_reported: AtomicBool,
+    log_bytes: AtomicU32,
+    log_level_reported: AtomicBool,
     #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox::platform) trace_dropped: AtomicU64,
+    trace_dropped: AtomicU64,
 }
 impl DispatchScope {
     #[cfg(feature = "test-util")]
@@ -87,6 +85,31 @@ impl DispatchScope {
             trace_dropped: AtomicU64::new(0),
         }
     }
+    pub(in crate::wasm_sandbox::platform) fn admit_log(&self, bytes: usize, limit: u32) -> bool {
+        let n = u32::try_from(bytes).unwrap_or(u32::MAX);
+        let previous = self
+            .log_bytes
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                Some(used.saturating_add(n))
+            })
+            .expect("the update closure always returns Some");
+        previous.checked_add(n).is_some_and(|used| used <= limit)
+    }
+
+    pub(in crate::wasm_sandbox::platform) fn first_unknown_level(&self) -> bool {
+        !self.log_level_reported.swap(true, Ordering::Relaxed)
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub(in crate::wasm_sandbox::platform) fn first_dropped_span(&self) -> bool {
+        self.trace_dropped
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                Some(count.saturating_add(1))
+            })
+            .expect("the update closure always returns Some")
+            == 0
+    }
+
     #[cfg(all(feature = "rust-guests", feature = "test-util"))]
     pub fn dropped_spans(&self) -> u64 {
         self.trace_dropped.load(Ordering::Relaxed)
@@ -182,7 +205,7 @@ impl InstancePlatform {
         }
         #[cfg(feature = "rust-guests")]
         {
-            self.spans.lock().clear();
+            self.spans.clear();
         }
         self.resources.revoke();
         self.responses.lock().clear();
@@ -302,7 +325,7 @@ impl InstancePlatform {
             #[cfg(feature = "rust-guests")]
             {
                 let dropped_spans = scope.trace_dropped.load(Ordering::Relaxed);
-                let abandoned_spans = self.spans.lock().end_dispatch(dispatch);
+                let abandoned_spans = self.spans.end_dispatch(dispatch);
                 if abandoned_spans != 0 || dropped_spans != 0 {
                     tracing::debug!(tenant=%self.tenant,instance=%self.instance,dispatch=dispatch.number(),abandoned_spans,dropped_spans,"guest trace resources released");
                 }

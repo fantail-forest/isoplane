@@ -2,8 +2,6 @@
 //! tracing target and nothing else is emitted here, so a subscriber can tell
 //! the application's lines from the host's by target alone.
 
-use std::sync::atomic::Ordering;
-
 use super::ServingPlatform;
 
 /// The tracing target of the record each guest log line becomes.
@@ -23,28 +21,21 @@ impl ServingPlatform {
                 4
             }
         };
-        let n = u32::try_from(payload.len()).unwrap_or(u32::MAX);
-        let previous = dispatch
-            .log_bytes
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                Some(used.saturating_add(n))
-            })
-            .expect("the update closure always returns Some");
-        if previous
-            .checked_add(n)
-            .is_none_or(|used| used > platform.guest_resources.log_bytes_per_dispatch)
-        {
+        if !dispatch.admit_log(
+            payload.len(),
+            platform.resource_limits().log_bytes_per_dispatch,
+        ) {
             return 0;
         }
         let fields = String::from_utf8_lossy(payload).to_string();
         tracing::info!(
             target: GUEST_LOG_TARGET,
-            tenant = %platform.tenant,
-            app = %platform.module.app,
-            version = %platform.module.version,
+            tenant = %platform.tenant(),
+            app = %platform.revision().app,
+            version = %platform.revision().version,
             at_ms = platform.slice_clock_ms(),
-            module = %platform.module,
-            instance = %platform.instance,
+            module = %platform.revision(),
+            instance = %platform.instance(),
             dispatch = dispatch.id().number(),
             level,
             %fields,
