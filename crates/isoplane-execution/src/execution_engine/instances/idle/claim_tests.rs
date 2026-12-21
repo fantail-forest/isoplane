@@ -102,9 +102,10 @@ fn an_outstanding_claim_cannot_repopulate_a_drained_pool() {
     let slot = acquire(&pool);
     release(&pool, slot.clone());
     let claim = pool.claim_idle(slot.id()).expect("idle slot");
+    let (discarded, suspension) = pool.retire();
+    suspension.resume();
     assert_eq!(
-        pool.drain_idle(),
-        0,
+        discarded, 0,
         "a claimed entry remains owned by its in-progress reclamation"
     );
     drop(claim);

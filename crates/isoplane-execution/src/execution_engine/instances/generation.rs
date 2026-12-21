@@ -69,9 +69,10 @@ impl GenerationPool {
         self.executable.image.clone()
     }
 
-    pub(super) fn retire(&self) {
+    pub(super) fn suspend_reuse(&self) -> super::idle::ReuseSuspension {
         drop(self.mapping.take());
-        self.pool.retire();
+        let (_, suspension) = self.pool.retire();
+        suspension
     }
 
     pub(in crate::execution_engine) fn tenant(&self) -> &str {
@@ -108,11 +109,6 @@ impl GenerationPool {
 
     pub(in crate::execution_engine) fn limits(&self) -> isoplane_contracts::config::Limits {
         self.executable.policy.effective_limits()
-    }
-
-    /// Rollback permits future returns. Disposed instances stay retired.
-    pub(in crate::execution_engine) fn resume_reuse(&self) {
-        self.pool.resume();
     }
 
     #[cfg(test)]

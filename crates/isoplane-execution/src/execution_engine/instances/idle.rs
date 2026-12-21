@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -37,16 +37,28 @@ pub(super) enum IdleReturn {
 pub(in crate::execution_engine) struct IdleInstances {
     warm: Mutex<IdleList>,
     max_idle: usize,
-    /// Set when the generation retires. Instances released afterwards are
-    /// discarded instead of pooled.
-    retired: std::sync::atomic::AtomicBool,
+}
+
+/// Draining replaces this object for both returning claims and rollback.
+/// An earlier attempt can only reopen its own detached generation.
+#[derive(Default)]
+struct IdleGeneration {
+    suspended: AtomicBool,
+}
+
+pub(in crate::execution_engine) struct ReuseSuspension(Arc<IdleGeneration>);
+
+impl ReuseSuspension {
+    pub(in crate::execution_engine) fn resume(self) {
+        self.0.suspended.store(false, Ordering::Release);
+    }
 }
 
 #[derive(Default)]
 struct IdleList {
     slots: Vec<Arc<ResidentInstance>>,
     claimed: usize,
-    generation: Arc<()>,
+    generation: Arc<IdleGeneration>,
 }
 
 /// Exclusive ownership of one idle pool entry during reclamation.
@@ -55,7 +67,7 @@ struct IdleList {
 pub(super) struct IdleClaim<'a> {
     list: &'a Mutex<IdleList>,
     slot: Arc<ResidentInstance>,
-    generation: Arc<()>,
+    generation: Arc<IdleGeneration>,
 }
 
 impl IdleClaim<'_> {
@@ -86,21 +98,24 @@ impl IdleInstances {
         Self {
             warm: Mutex::default(),
             max_idle,
-            retired: Default::default(),
         }
     }
 
-    /// Discards the idle instances and every instance released from now on.
-    /// Returns how many idle instances were discarded.
-    pub(super) fn retire(&self) -> usize {
-        // Set before draining takes each list lock, and read under that lock by
-        // `offer`, so an instance released concurrently is drained or refused.
-        self.retired.store(true, Ordering::Release);
-        self.drain_idle()
-    }
-
-    pub(super) fn resume(&self) {
-        self.retired.store(false, Ordering::Release);
+    /// Detach available stores and close reuse in the same critical section
+    /// as an offer. Outstanding claims discard their stores when they return.
+    pub(super) fn retire(&self) -> (usize, ReuseSuspension) {
+        let generation = Arc::new(IdleGeneration {
+            suspended: AtomicBool::new(true),
+        });
+        let slots = {
+            let mut list = self.warm.lock();
+            list.generation = generation.clone();
+            std::mem::take(&mut list.slots)
+        };
+        for slot in &slots {
+            slot.discard();
+        }
+        (slots.len(), ReuseSuspension(generation))
     }
 
     /// Warm instances waiting for a dispatch.
@@ -178,7 +193,8 @@ impl IdleInstances {
             return Ok(IdleReturn::Discarded);
         }
         let mut list = self.warm.lock();
-        if self.retired.load(Ordering::Acquire) || list.slots.len() + list.claimed >= self.max_idle
+        if list.generation.suspended.load(Ordering::Acquire)
+            || list.slots.len() + list.claimed >= self.max_idle
         {
             drop(list);
             slot.discard();
@@ -186,20 +202,6 @@ impl IdleInstances {
         }
         list.slots.push(slot);
         Ok(IdleReturn::Kept)
-    }
-
-    /// Discards available idle entries and invalidates outstanding idle claims.
-    /// Returns the number discarded synchronously; claims discard on return.
-    fn drain_idle(&self) -> usize {
-        let slots = {
-            let mut list = self.warm.lock();
-            list.generation = Arc::new(());
-            std::mem::take(&mut list.slots)
-        };
-        for slot in &slots {
-            slot.discard();
-        }
-        slots.len()
     }
 }
 
@@ -234,7 +236,7 @@ mod tests {
     fn an_instance_released_after_retirement_is_discarded_not_pooled() {
         let p = pool();
         let (slot, _) = p.acquire(ctx_for).expect("acquire");
-        p.retire();
+        drop(p.retire());
         assert_eq!(p.offer(slot.clone()), Ok(IdleReturn::Discarded));
         assert_eq!(
             p.idle(),

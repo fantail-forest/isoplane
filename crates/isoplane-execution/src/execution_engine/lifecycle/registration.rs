@@ -126,7 +126,7 @@ impl RegistrationEndpoint for Endpoint {
         // Replace the hold without ever reopening the predecessor's pool.
         let attempt = Arc::new(successor);
         *current = Some(attempt.clone());
-        lifecycle.scope.instances.retire(&self.entry);
+        let suspension = lifecycle.scope.instances.suspend_reuse(&self.entry);
         drop(current);
         let entry = self.entry.clone();
         let lifecycle = self.lifecycle.clone();
@@ -141,7 +141,7 @@ impl RegistrationEndpoint for Endpoint {
             }
             current.take();
             if decision == SelectionDecision::Rejected {
-                entry.generation.resume_reuse();
+                suspension.resume();
                 return;
             }
             // Fence new pins before releasing this hold. Never acquire

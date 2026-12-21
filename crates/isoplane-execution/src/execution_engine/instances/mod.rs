@@ -217,7 +217,12 @@ impl InstanceManager {
     /// reservations and drains. A subsequent registration of the same
     /// revision has a different idle set and cannot inherit its work.
     pub(super) fn retire(&self, entry: &Arc<Registration>) {
-        entry.generation().retire();
+        drop(self.suspend_reuse(entry));
+    }
+
+    /// Only the attempt that suspended the pool can authorize future returns.
+    pub(super) fn suspend_reuse(&self, entry: &Arc<Registration>) -> idle::ReuseSuspension {
+        let suspension = entry.generation().suspend_reuse();
         // A background turn may have removed an idle store just before
         // the pool closed. Wait for its owner to join the generation.
         let _placement = self.placement(entry);
@@ -232,6 +237,7 @@ impl InstanceManager {
                 self.residents.forget(&slot);
             }
         }
+        suspension
     }
 }
 
