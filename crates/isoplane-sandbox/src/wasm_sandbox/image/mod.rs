@@ -3,7 +3,7 @@ pub(super) mod capture;
 // Standalone checkpoint exercises never run during serving or reclamation.
 #[cfg(any(test, feature = "test-util"))]
 pub mod checkpoint;
-pub(super) mod executable;
+mod executable;
 #[cfg(target_os = "linux")]
 pub(super) mod fault;
 pub(super) mod format;
@@ -12,7 +12,6 @@ pub(super) use mapping::{ImageResources, MappedState};
 mod memory;
 #[cfg(target_os = "linux")]
 pub(super) mod pages;
-pub(super) mod runtime;
 pub(super) mod state;
 
 pub use memory::MemoryLayer;
@@ -79,6 +78,17 @@ pub struct RestoredImage {
 }
 
 impl RestoredImage {
+    pub(super) fn matches_baseline(
+        &self,
+        runtime: &crate::wasm_sandbox::runtime::StoreRuntime,
+        identity: format::PreparedIdentity,
+    ) -> bool {
+        self.identity == identity
+            && self.has_initialize()
+            && !self.template.inner.filesystem.has_application()
+            && self.template.check_engine(runtime).is_ok()
+    }
+
     pub fn prepared_identity(&self) -> format::PreparedIdentity {
         self.identity
     }

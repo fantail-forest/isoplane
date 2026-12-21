@@ -12,12 +12,22 @@ use anyhow::Context;
 use std::sync::Arc;
 use wasmtime::{Engine, Instance, Module, Store};
 
+mod application;
+pub use application::{
+    AdmittedApplication, ApplicationBase, ApplicationBundle, ApplicationInitialization,
+    ApplicationPlan,
+};
+mod source;
+#[cfg(all(target_os = "linux", any(test, feature = "test-util")))]
+pub use source::PublishedBaseline;
+pub use source::{BaselineImage, BaselineRequest, RuntimeImage, RuntimeSource};
 mod baseline;
 pub use baseline::{RuntimeCode, RuntimeInitialization};
 mod compilation;
 mod profile;
 pub use compilation::{
-    CompilerInput, NativeArtifact, NativeInputError, PrecompiledTemplate, ARTIFACT_FORMAT,
+    CompiledModule, CompilerInput, NativeArtifact, NativeInputError, PrecompiledTemplate,
+    ARTIFACT_FORMAT,
 };
 #[cfg(test)]
 pub(super) use profile::build_engine;

@@ -17,8 +17,8 @@ use isoplane_providers::artifact_manager::{
     ArtifactError, ArtifactManager, Capture, Executable, PreparationInputs,
 };
 use isoplane_sandbox::wasm_sandbox::{
-    ApplicationCapture, ApplicationPlan, CaptureError, ModuleProfile, ModulePurpose,
-    NetworkAuthority, PreparationConnections, SandboxStartError, ServingTemplate,
+    ApplicationCapture, ApplicationPlan, CaptureError, NetworkAuthority, PreparationConnections,
+    SandboxStartError, ServingTemplate,
 };
 use std::{
     sync::Arc,
@@ -109,15 +109,10 @@ fn validate(
         .map_err(|_| LifecycleError::Denied)?;
     let plan = &inputs.bundle;
     let policy = &inputs.policy;
-    let profile = &plan.bundle.runtime.policy;
-    if policy.name != revision.app
-        || profile
-            != &ModuleProfile::for_application(runtime.clone(), policy, ModulePurpose::Application)
-        || plan.base.baseline_hash().is_some() != runtime.shared_runtime_sdk_version().is_some()
-    {
+    if policy.name != revision.app || !plan.matches_deployment(runtime, policy) {
         return Err(LifecycleError::Incompatible);
     }
-    if let Some(network) = &plan.bundle.network {
+    if let Some(network) = plan.network() {
         let limits = policy.effective_limits();
         if network.tenant != inputs.owner
             || network.allowlist != policy.bindings.fetch_allowlist

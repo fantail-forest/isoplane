@@ -24,8 +24,8 @@ use isoplane_runtime_build::{
     baseline::{BaselineBuildError, RuntimeBaselines},
 };
 use isoplane_sandbox::wasm_sandbox::{
-    ApplicationBase, ApplicationBundle, ApplicationPlan, CaptureError, GuestFiles, ModuleInput,
-    NetworkAuthority, PreparationNetwork, SandboxProfile,
+    ApplicationBundle, CaptureError, GuestFiles, ModuleInput, NetworkAuthority, PreparationNetwork,
+    SandboxProfile,
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -331,16 +331,18 @@ impl Package {
             }=>result?,
         };
         let revision = self.settings.revision().clone();
-        let plan = ApplicationPlan {
-            base: ApplicationBase::Shared(baseline.image),
-            bundle,
-            storage: self.storage,
-        };
         // SAFETY: the CLI chooses private compiler storage outside project
         // content. Only the local producer populates this cache. The reader
         // receives the verified publication and no directory authority.
         let images = tokio::task::spawn_blocking(move || unsafe {
-            artifacts::project(self.owner, self.policy, self.settings, plan)
+            artifacts::project(
+                self.owner,
+                self.policy,
+                self.settings,
+                bundle,
+                baseline.image,
+                &self.storage,
+            )
         })
         .await??;
         let producer = ExecutionEngine::producer(

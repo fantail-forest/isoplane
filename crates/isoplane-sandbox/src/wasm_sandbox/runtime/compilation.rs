@@ -4,12 +4,42 @@ mod workers;
 use super::{StoreRuntime, WasmSandbox};
 use crate::wasm_sandbox::image::format::native::NativeIndex;
 use crate::wasm_sandbox::{
-    admission::CaptureExports, AdmittedModule, CompiledModule, ModuleHash, ModulePurpose,
-    PreparedError, Result, TemplateImage,
+    admission::CaptureExports, AdmittedModule, ModuleHash, ModulePurpose, PreparedError, Result,
+    TemplateImage,
 };
 use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
+
+/// Compiler output is bound to its native engine and has no application
+/// state. Mapping it for preparation or debugging requires the matching
+/// admission from that engine.
+#[derive(Clone)]
+pub struct CompiledModule(TemplateImage);
+
+impl CompiledModule {
+    pub fn retain_storage(&mut self, owner: Arc<dyn Send + Sync>) {
+        self.0.retain_storage(owner);
+    }
+
+    pub(in crate::wasm_sandbox) fn bind(
+        self,
+        engine: &WasmSandbox,
+        admission: &AdmittedModule,
+        purpose: ModulePurpose,
+    ) -> Option<(TemplateImage, crate::wasm_sandbox::ModuleProfile)> {
+        let profile = admission.authorizes(engine.admission(), self.0.identity(), purpose)?;
+        if !self.0.is_raw_for(engine.stores()) {
+            return None;
+        }
+        Some((self.0, profile.clone()))
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn into_fixture(self) -> TemplateImage {
+        self.0
+    }
+}
 
 /// The executable loader checks this metadata before mapping compiled
 /// code. It also supplies the names needed alongside the `.cwasm` file.
@@ -85,7 +115,7 @@ impl WasmSandbox {
     }
 
     pub fn compile_fixture(&self, wasm: &[u8]) -> Result<CompiledModule> {
-        self.load_template(wasm).map(CompiledModule::new)
+        self.load_template(wasm).map(CompiledModule)
     }
 
     pub fn load_template(&self, wasm: &[u8]) -> Result<TemplateImage> {
@@ -239,7 +269,7 @@ impl NativeArtifact<'_> {
                 .map_err(NativeInputError::engine)?;
         self.input
             .inspect(module)
-            .map(CompiledModule::new)
+            .map(CompiledModule)
             .map_err(NativeInputError::engine)
     }
 }

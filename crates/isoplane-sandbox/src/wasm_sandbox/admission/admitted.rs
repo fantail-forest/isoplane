@@ -45,17 +45,6 @@ impl AdmittedModule {
             .then_some(&self.inspection.exports)
     }
 
-    pub(in crate::wasm_sandbox) fn matches(
-        &self,
-        issuer: &Arc<ModuleAdmission>,
-        input: &ModuleInput,
-        policy: &ModuleProfile,
-    ) -> bool {
-        Arc::ptr_eq(&self.issuer, issuer)
-            && self.source.digest() == input.digest()
-            && &self.policy == policy
-    }
-
     /// Verify the native image against the bytes actually sent to the
     /// compiler. Instrumented runtime bytes differ from the signed input.
     pub(in crate::wasm_sandbox) fn authorizes(

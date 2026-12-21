@@ -6,41 +6,7 @@ use isoplane_contracts::guest::exports as guest_exports;
 
 use crate::wasm_sandbox::image::state;
 use crate::wasm_sandbox::image::{ImageBacking, ModuleHash, TemplateImage};
-use crate::wasm_sandbox::{Result, WasmSandbox};
-
-/// Compiler output is bound to its native engine and has no application
-/// state. Mapping it for preparation or debugging requires the matching
-/// admission from that engine.
-#[derive(Clone)]
-pub struct CompiledModule(TemplateImage);
-
-impl CompiledModule {
-    pub(in crate::wasm_sandbox) fn new(image: TemplateImage) -> Self {
-        Self(image)
-    }
-
-    pub fn retain_storage(&mut self, owner: Arc<dyn Send + Sync>) {
-        self.0.retain_storage(owner);
-    }
-
-    pub(in crate::wasm_sandbox) fn bind(
-        self,
-        engine: &WasmSandbox,
-        admission: &crate::wasm_sandbox::AdmittedModule,
-        purpose: crate::wasm_sandbox::ModulePurpose,
-    ) -> Option<(TemplateImage, crate::wasm_sandbox::ModuleProfile)> {
-        let profile = admission.authorizes(engine.admission(), self.0.identity(), purpose)?;
-        if !self.0.is_raw_for(engine.stores()) {
-            return None;
-        }
-        Some((self.0, profile.clone()))
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn into_fixture(self) -> TemplateImage {
-        self.0
-    }
-}
+use crate::wasm_sandbox::Result;
 
 impl TemplateImage {
     pub(in crate::wasm_sandbox) fn serialize_module(&self) -> Result<Vec<u8>> {

@@ -97,30 +97,24 @@ impl TemplatePreparation {
         check(&cancelled)?;
         let start = Instant::now();
         // A pinned baseline or a compiled whole module never waives admission.
-        let (plan, input, admission_ns) = blocking(move || {
+        let (admitted, admission_ns) = blocking(move || {
             let interval = OccupancyInterval::start();
-            let runtime = &plan.bundle.runtime;
-            let admitted = plan
-                .base
-                .sandbox()
-                .admit_module(runtime.module.clone(), &runtime.policy)
-                .map_err(|error| CaptureError::Input(error.into()))?;
-            let input = plan.bind(&admitted, settings)?;
-            Ok((plan, input, worker_ns(interval)?))
+            let input = plan.admit(settings)?;
+            Ok((input, worker_ns(interval)?))
         })
         .await?;
         check(&cancelled)?;
-        let budget = InitializationBudget::start(&plan.bundle.limits)?;
+        let budget = InitializationBudget::start(&admitted.limits)?;
         let lifetime = isoplane_sandbox::wasm_sandbox::NetworkLifetime::initialization(
             cancelled.clone(),
             budget.deadline(),
         );
         let (owner, mut waiter) = Arc::new(PendingOperations::new(
-            plan.bundle.network.as_ref().map_or(0, |n| n.buffered_bytes),
+            admitted.network.as_ref().map_or(0, |n| n.buffered_bytes),
         ))
-        .open_preparation(plan.bundle.network.as_ref(), connections, lifetime)?;
+        .open_preparation(admitted.network.as_ref(), connections, lifetime)?;
         let mut attempt = Attempt {
-            sandbox: plan.base.sandbox().clone(),
+            sandbox: admitted.sandbox,
             capacity,
             revision,
             budget,
@@ -131,7 +125,9 @@ impl TemplatePreparation {
             reactor_ns: 0,
             incomplete: false,
         };
-        let result = attempt.drive(input, &mut waiter, plan.storage).await;
+        let result = attempt
+            .drive(admitted.input, &mut waiter, admitted.storage)
+            .await;
         attempt.charge(waiter.close().await);
         tracing::debug!(
             event = "preparation_settled",
@@ -145,12 +141,11 @@ impl TemplatePreparation {
         check(&attempt.cancelled)?;
         attempt.budget.check_occupancy(attempt.spent_ns()?)?;
         let occupied = attempt.worker_ns.saturating_add(attempt.reactor_ns);
-        let compiled = plan.base.compiled();
         Ok(Initialized {
             capture,
             start,
             occupied,
-            compiled,
+            compiled: admitted.compiled,
         })
     }
 }

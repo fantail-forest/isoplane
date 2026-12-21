@@ -165,7 +165,7 @@ impl ArtifactManager<Arc<ServingTemplate>, ApplicationPlan, ApplicationCapture> 
                 tier: CodeTier::Fast,
                 image: template,
             },
-            self.plan.base.sandbox().clone(),
+            self.plan.sandbox().clone(),
             None,
         )?));
         if self.conflict.load(Ordering::Acquire) {
@@ -217,15 +217,15 @@ impl Fixture {
             .unwrap();
         let code = sandbox.compile_fixture(admitted.compiler_input()).unwrap();
         let directory = tempfile::tempdir().unwrap();
-        let plan = ApplicationPlan {
+        let plan = ApplicationPlan::new(
             bundle,
-            base: ApplicationBase::Whole {
+            ApplicationBase::Whole {
                 sandbox,
                 code,
                 compiled: true,
             },
-            storage: directory.path().into(),
-        };
+            directory.path().into(),
+        );
         let settings = SettingsSnapshot::freeze(
             "private",
             Revision::new("app", "v1"),

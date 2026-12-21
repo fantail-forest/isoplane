@@ -1,9 +1,9 @@
 //! A runtime-only source and its immutable, verified starting state.
-use super::{format::PreparedIdentity, RestoredImage};
 use crate::wasm_sandbox::{
     api::{CaptureError, ModuleInput, ModuleProfile, ModulePurpose},
     SandboxProfile, WasmSandbox,
 };
+use crate::wasm_sandbox::{CaptureOutput, PreparedIdentity, RestoredImage, VerifiedCapture};
 use std::sync::Arc;
 
 /// The only code and filesystem visible to runtime initialization.
@@ -17,19 +17,21 @@ pub struct RuntimeSource {
 pub type BaselineRequest = isoplane_providers::artifact_manager::BaselineRequest<RuntimeSource>;
 
 /// A verified runtime plus the portable description of its captured state.
-pub type BaselineImage = isoplane_providers::artifact_manager::BaselineImage<
-    RuntimeImage,
-    super::capture::CaptureOutput,
->;
+pub type BaselineImage =
+    isoplane_providers::artifact_manager::BaselineImage<RuntimeImage, CaptureOutput>;
 
 impl RuntimeSource {
     /// Include the whole target policy, excluding volatile timestamps and
     /// the diagnostic jitdump switch. Execution budgets do not affect reuse.
     pub fn identity(&self) -> Result<PreparedIdentity, postcard::Error> {
+        self.identity_for(&self.engine)
+    }
+
+    fn identity_for(&self, engine: &SandboxProfile) -> Result<PreparedIdentity, postcard::Error> {
         let mut hash = blake3::Hasher::new();
         hash.update(b"isoplane.runtime-baseline.v1\0");
-        hash.update(&self.engine.platform_files.content_digest());
-        let mut target = self.engine.clone();
+        hash.update(&engine.platform_files.content_digest());
+        let mut target = engine.clone();
         target.platform_files = Default::default();
         hash.update(&postcard::to_allocvec(&(
             target,
@@ -55,19 +57,23 @@ impl RuntimeSource {
 
     /// Return the precise baseline identity accepted by this engine.
     pub fn check_engine(&self, engine: &WasmSandbox) -> Result<PreparedIdentity, CaptureError> {
-        let bound = Self {
-            engine: engine.configuration(),
-            ..self.clone()
-        };
         let identity = self.identity().map_err(CaptureError::Encoding)?;
         if self.policy.purpose != ModulePurpose::Baseline
-            || identity != bound.identity().map_err(CaptureError::Encoding)?
+            || identity != self.bound_identity(engine)?
         {
             return Err(CaptureError::InvalidRequest(
                 "incompatible runtime build profile",
             ));
         }
         Ok(identity)
+    }
+
+    pub(super) fn bound_identity(
+        &self,
+        engine: &WasmSandbox,
+    ) -> Result<PreparedIdentity, CaptureError> {
+        self.identity_for(&engine.stores.profile)
+            .map_err(CaptureError::Encoding)
     }
 }
 
@@ -143,11 +149,7 @@ impl RuntimeImage {
         restored: RestoredImage,
         identity: PreparedIdentity,
     ) -> Result<Self, CaptureError> {
-        if restored.prepared_identity() != identity
-            || !restored.has_initialize()
-            || restored.template.inner.filesystem.has_application()
-            || restored.template.check_engine(engine.stores()).is_err()
-        {
+        if !restored.matches_baseline(engine.stores(), identity) {
             return Err(CaptureError::InvalidRequest(
                 "a runtime baseline must match its engine, source and application initializer",
             ));
@@ -166,7 +168,7 @@ impl RuntimeImage {
     }
 }
 
-impl super::capture::VerifiedCapture {
+impl VerifiedCapture {
     /// Bind the encoded result to the checked runtime identity. The live
     /// initialization store has already been consumed by the sandbox.
     pub(in crate::wasm_sandbox) fn baseline(

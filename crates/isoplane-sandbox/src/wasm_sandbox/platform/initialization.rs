@@ -2,8 +2,8 @@
 //! filesystem, entropy source or operation scope.
 use super::{BindingError, GuestImport, NativeRequest, PlatformAbstractionLayer, Services};
 use crate::wasm_sandbox::{
+    api::InitializationSettings,
     api::{CaptureError, InitializationRecord, PreparationId, PreparationOperations},
-    image::application::InitializationSettings,
 };
 use isoplane_contracts::guest::imports::HostImport;
 use isoplane_providers::application_secret_source::GuestSettings;

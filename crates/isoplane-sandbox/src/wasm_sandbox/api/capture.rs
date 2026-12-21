@@ -2,6 +2,13 @@
 //! files or a scoped native-operation table.
 use isoplane_contracts::{guest::result::ResultRecord, identity::InstanceId};
 
+/// Settings supplied only to an application initializer, under its memory grant.
+pub(in crate::wasm_sandbox) struct InitializationSettings {
+    pub values: isoplane_providers::application_secret_source::GuestSettings,
+    pub memory_limit: u64,
+    pub log_bytes: usize,
+}
+
 /// The data that survives private initialization. No store, service handles,
 /// settings source or operation scope can travel to the image encoder.
 pub(in crate::wasm_sandbox) struct InitializationRecord {

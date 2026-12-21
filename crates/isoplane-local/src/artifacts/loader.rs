@@ -101,11 +101,12 @@ impl ExecutableLoader<ApplicationPlan> {
     ) -> Result<VerifiedOutput, ArtifactError> {
         let (output, template) = payload.into_parts();
         self.verify(&template, &descriptor.condition)?;
-        let base = self.source.base.clone();
+        let engine = self.source.sandbox().clone();
+        let baseline = self.source.baseline().cloned();
         let identity = template.prepared_identity();
         tokio::task::spawn_blocking(move || {
             let product = output
-                .decode(base.sandbox(), identity, base.baseline())
+                .decode(&engine, identity, baseline.as_ref())
                 .map_err(read_error)?;
             let digest = product.manifest_sha256().map_err(read_error)?;
             Ok(VerifiedOutput {
@@ -125,7 +126,7 @@ impl ExecutableLoader<ApplicationPlan> {
         template: &RestoredImage,
         expected: &PublicationCondition,
     ) -> Result<(), ArtifactError> {
-        if !template.matches_application(expected, self.source.base.baseline()) {
+        if !template.matches_application(expected, self.source.baseline()) {
             return Err(ArtifactError::Corrupt);
         }
         Ok(())
@@ -137,11 +138,10 @@ impl ExecutableLoader<ApplicationPlan> {
         layers: &ProjectLayers,
         mut lease: TemplateLease<RestoredImage>,
     ) -> Result<ImageLease, ArtifactError> {
-        let base = &self.source.base;
         layers.pin(&mut lease.image);
-        if let Some(baseline) = base.baseline() {
+        if let Some(baseline) = self.source.baseline() {
             lease.image.retain_storage(Arc::new(baseline.clone()));
         }
-        ServingTemplate::prepared(lease, base.sandbox().clone(), None)
+        ServingTemplate::prepared(lease, self.source.sandbox().clone(), None)
     }
 }

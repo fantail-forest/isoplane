@@ -67,11 +67,7 @@ impl InstallationInput {
                 Some(InstalledRelease::at(registry, authority.clone())),
             ),
         };
-        let plan = ApplicationPlan {
-            base,
-            storage,
-            bundle: self.bundle.clone(),
-        };
+        let plan = ApplicationPlan::new(self.bundle.clone(), base, storage);
         // SAFETY: preparation readback opens only the private registry
         // bound at begin. A bundle supplies no location or native bytes.
         let loader = unsafe {
@@ -208,7 +204,7 @@ impl Destination for Installation {
         let expected = output.descriptor.condition.clone();
         let digest = output.digest;
         let pin = tokio::task::spawn_blocking(move || {
-            let mut staged = writer.stage(output, inputs.bundle.base.sandbox())?;
+            let mut staged = writer.stage(output, inputs.bundle.sandbox())?;
             let digest =
                 crate::settings::SettingsCapture::seal(&inputs.settings, staged.seal_target())
                     .map_err(|error| match error {

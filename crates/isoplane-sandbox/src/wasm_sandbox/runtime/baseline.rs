@@ -6,8 +6,7 @@ use crate::wasm_sandbox::{
         AdmittedModule, CaptureError, InitializationBudget, InitializationStep, InitializationTurn,
         ModuleProfile, ModulePurpose,
     },
-    image::runtime::{BaselineImage, BaselineRequest},
-    ModuleHash, PreparedIdentity, TemplateImage, WasmSandbox,
+    BaselineImage, BaselineRequest, ModuleHash, PreparedIdentity, TemplateImage, WasmSandbox,
 };
 use isoplane_contracts::capacity::{InitializationLimits, InitializationReservation};
 use std::{path::PathBuf, sync::Arc, time::Instant};

@@ -14,8 +14,10 @@ mod platform;
 mod resources;
 mod runtime;
 pub use runtime::{
-    CompilerInput, NativeArtifact, NativeInputError, PrecompiledTemplate, SandboxStartError,
-    WasmSandbox, ARTIFACT_FORMAT,
+    AdmittedApplication, ApplicationBase, ApplicationBundle, ApplicationPlan, BaselineImage,
+    BaselineRequest, CompiledModule, CompilerInput, NativeArtifact, NativeInputError,
+    PrecompiledTemplate, RuntimeImage, RuntimeSource, SandboxStartError, WasmSandbox,
+    ARTIFACT_FORMAT,
 };
 mod store;
 mod streams;
@@ -46,14 +48,12 @@ pub use store::{
 
 // Immutable inputs, captured output and storage contracts.
 pub use image::{
-    application::{ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan},
+    application::ApplicationCapture,
     capture::{CaptureOutput, PreparationStatistics, VerifiedCapture},
-    executable::CompiledModule,
     format::{
         ImageMismatch, ImageSelection, NativeLoad, PreparedError, PreparedIdentity,
         PreparedPayload, PreparedTemplate, ReadAhead,
     },
-    runtime::{BaselineImage, BaselineRequest, RuntimeImage, RuntimeSource},
     ImageSource, ModuleHash, RestoredImage,
 };
 use image::{state::CapturedState, BackingFault, MemoryLayer, TemplateImage};

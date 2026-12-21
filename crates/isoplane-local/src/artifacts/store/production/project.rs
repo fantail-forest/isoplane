@@ -18,7 +18,9 @@ use isoplane_providers::{
     application_secret_source::SettingsSnapshot,
     artifact_manager::{ArtifactError, ArtifactManager, PreparationInputs, TemplateLease},
 };
-use isoplane_sandbox::wasm_sandbox::{ApplicationPlan, RestoredImage};
+use isoplane_sandbox::wasm_sandbox::{
+    ApplicationBase, ApplicationBundle, ApplicationPlan, RestoredImage, RuntimeImage,
+};
 use std::sync::Arc;
 
 struct Project {
@@ -59,18 +61,20 @@ pub unsafe fn project(
     owner: String,
     policy: AppManifest,
     settings: SettingsSnapshot,
-    mut plan: ApplicationPlan,
+    bundle: ApplicationBundle,
+    base: RuntimeImage,
+    cache: &std::path::Path,
 ) -> Result<ProjectPreparation, ArtifactError> {
     settings.authorize(&owner, settings.revision())?;
-    if plan.base.baseline().is_none() {
-        return Err(ArtifactError::Incompatible);
-    }
-    let storage = ProjectLayers::reserve(&plan.storage)?;
-    plan.storage = storage.directory().to_owned();
-    let identity = plan
-        .bundle
+    let storage = ProjectLayers::reserve(cache)?;
+    let identity = bundle
         .identity(settings.configuration())
         .map_err(|_| ArtifactError::Corrupt)?;
+    let plan = ApplicationPlan::new(
+        bundle,
+        ApplicationBase::Shared(base),
+        storage.directory().to_owned(),
+    );
     // SAFETY: the caller established this private cache's native provenance.
     let layers = Arc::new(unsafe { ProjectLayers::new(storage, identity) });
     let condition = plan

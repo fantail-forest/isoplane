@@ -102,11 +102,11 @@ impl ProjectLayers {
         if !self.available()? {
             return Ok(None);
         }
-        let base = plan.base.baseline().ok_or(ArtifactError::Incompatible)?;
+        let base = plan.baseline().ok_or(ArtifactError::Incompatible)?;
         // SAFETY: new requires a private compiler-owned directory. The
         // caller holds the layer lock throughout decode and pins it on hit.
         let result = unsafe {
-            plan.base.sandbox().restore_image(
+            plan.sandbox().restore_image(
                 &self.directory,
                 ImageSelection::Inputs {
                     identity: self.identity,

@@ -33,13 +33,12 @@ mod connector;
 pub use connector::{ConnectionOwner, Connector, DnsError, Resolver};
 
 mod capture;
-pub(super) use capture::InitializationRecord;
 pub use capture::{
     CaptureError, InitializationStep, InitializationTurn, PreparationCompletion, PreparationId,
 };
+pub(super) use capture::{InitializationRecord, InitializationSettings};
 
-pub use super::image::application::ApplicationInitialization;
-pub use super::runtime::{RuntimeCode, RuntimeInitialization};
+pub use super::runtime::{ApplicationInitialization, RuntimeCode, RuntimeInitialization};
 
 mod budget;
 pub use budget::InitializationBudget;

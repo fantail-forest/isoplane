@@ -94,11 +94,7 @@ impl FixturePlan {
         storage: &Path,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<ApplicationCapture, CaptureError> {
-        let plan = ApplicationPlan {
-            base,
-            bundle: self.bundle(),
-            storage: storage.to_owned(),
-        };
+        let plan = ApplicationPlan::new(self.bundle(), base, storage.to_owned());
         isoplane_execution::execution_engine::testing::capture(
             plan,
             self.initialization.settings()?,
