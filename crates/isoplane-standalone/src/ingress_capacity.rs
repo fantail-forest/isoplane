@@ -1,19 +1,35 @@
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 
-use isoplane_ingress::{http_server::ListenerLimits, AdmissionLimits};
+use isoplane_contracts::config::WorkerBudget;
+use isoplane_ingress::{
+    http_server::{ListenerLimits, ListenerSettings},
+    AdmissionLimits,
+};
 use tokio::sync::Semaphore;
 
 use crate::configuration::ValidatedConfiguration;
 
 /// Effective admission budgets for the public HTTP listener.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ListenerSettings {
+pub(crate) struct PublicCapacity {
     pub(crate) requests: AdmissionLimits,
-    pub(crate) listener: ListenerLimits,
+    listener: ListenerLimits,
+    body_idle_secs: NonZeroU32,
     descriptor_limited: bool,
 }
 
-impl std::fmt::Display for ListenerSettings {
+impl PublicCapacity {
+    /// Apply the limits checked before binding to the host-owned socket.
+    pub(crate) fn for_socket(self, socket: tokio::net::TcpListener) -> ListenerSettings {
+        ListenerSettings {
+            socket,
+            limits: self.listener,
+            body_idle_secs: self.body_idle_secs,
+        }
+    }
+}
+
+impl std::fmt::Display for PublicCapacity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -54,12 +70,11 @@ pub(crate) struct ProcessWorkers {
 }
 
 impl IngressCapacityPolicy {
-    fn allocate(cpus: usize) -> ProcessWorkers {
-        let asynchronous = (cpus / 4).max(1);
-        let listener = asynchronous / 2;
+    fn allocate(budget: WorkerBudget) -> ProcessWorkers {
+        let listener = budget.asynchronous / 2;
         ProcessWorkers {
-            execution: cpus.saturating_sub(asynchronous).max(1),
-            reactor: asynchronous - listener,
+            execution: budget.execution,
+            reactor: budget.asynchronous - listener,
             listener: listener.max(1),
         }
     }
@@ -67,18 +82,15 @@ impl IngressCapacityPolicy {
     pub(crate) fn workers() -> ProcessWorkers {
         // One isoplaned command owns the process. Configuration decoding and
         // listener startup must use the same CPU count even if affinity changes.
-        static WORKERS: std::sync::LazyLock<ProcessWorkers> = std::sync::LazyLock::new(|| {
-            IngressCapacityPolicy::allocate(
-                std::thread::available_parallelism().map_or(1, usize::from),
-            )
-        });
+        static WORKERS: std::sync::LazyLock<ProcessWorkers> =
+            std::sync::LazyLock::new(|| IngressCapacityPolicy::allocate(WorkerBudget::available()));
         *WORKERS
     }
 
     pub(crate) fn derive(
         config: &ValidatedConfiguration,
         descriptors: Option<u64>,
-    ) -> Result<ListenerSettings, CapacityDerivationError> {
+    ) -> Result<PublicCapacity, CapacityDerivationError> {
         let inputs = config.inputs();
         let percent = inputs.proxy.descriptor_share_percent;
         if !(1..=100).contains(&percent) {
@@ -99,7 +111,7 @@ impl IngressCapacityPolicy {
                 descriptors,
                 reserved,
             })?;
-        Ok(ListenerSettings {
+        Ok(PublicCapacity {
             requests: AdmissionLimits {
                 max_in_flight,
                 max_queued: max_in_flight / 2,
@@ -108,6 +120,7 @@ impl IngressCapacityPolicy {
                 max_connections,
                 timeouts: inputs.proxy.limits,
             },
+            body_idle_secs: inputs.proxy.body_idle_secs,
             descriptor_limited: max_in_flight < limit,
         })
     }
@@ -123,7 +136,7 @@ mod tests {
         for (cpus, execution, reactor, listener) in
             [(1, 1, 1, 1), (8, 6, 1, 1), (12, 9, 2, 1), (16, 12, 2, 2)]
         {
-            let allocated = IngressCapacityPolicy::allocate(cpus);
+            let allocated = IngressCapacityPolicy::allocate(WorkerBudget::for_cpus(cpus));
             assert_eq!(
                 (allocated.execution, allocated.reactor, allocated.listener),
                 (execution, reactor, listener),

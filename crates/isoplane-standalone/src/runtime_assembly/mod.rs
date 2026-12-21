@@ -14,7 +14,7 @@ use crate::{
     control_channel::{
         ControlChannel, OperatorBinding, OperatorSocket, Restoring, Server, StartupReport,
     },
-    ingress_capacity::{IngressCapacityPolicy, ListenerSettings},
+    ingress_capacity::{IngressCapacityPolicy, PublicCapacity},
     observation::{LocalExecutionObserver, TelemetryError},
 };
 use anyhow::Context;
@@ -176,7 +176,7 @@ fn raise_and_log_open_file_limit() {
 
 struct RuntimeAssembly {
     settings: Arc<CommandInputs>,
-    limits: ListenerSettings,
+    limits: PublicCapacity,
     capacity: Arc<LocalExecutionCapacity>,
     observer: Arc<LocalExecutionObserver>,
     engine: Arc<ExecutionEngine>,
@@ -292,7 +292,7 @@ impl RuntimeAssembly {
 
     fn assemble(
         verified: ValidatedConfiguration,
-        limits: ListenerSettings,
+        limits: PublicCapacity,
         destinations: Arc<dyn DestinationPolicy>,
         observer: Arc<LocalExecutionObserver>,
     ) -> anyhow::Result<Bound> {

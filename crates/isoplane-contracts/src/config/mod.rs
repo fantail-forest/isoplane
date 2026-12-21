@@ -23,3 +23,31 @@ pub use validation::{
 pub const DEFAULT_PROXY_PORT: u16 = 8787;
 /// Default port for standalone operator diagnostics.
 pub const DEFAULT_ADMIN_PORT: u16 = 8788;
+
+/// Default division of the host's CPUs. Each host decides how to share
+/// the asynchronous allowance between its listener and guest I/O.
+#[cfg(feature = "host")]
+#[derive(Clone, Copy, Debug)]
+pub struct WorkerBudget {
+    /// Workers available to execute guest code.
+    pub execution: usize,
+    /// Workers available for asynchronous work.
+    pub asynchronous: usize,
+}
+
+#[cfg(feature = "host")]
+impl WorkerBudget {
+    /// Capture the available parallelism once when sizing a host.
+    pub fn available() -> Self {
+        Self::for_cpus(std::thread::available_parallelism().map_or(1, usize::from))
+    }
+
+    /// Every host needs at least one worker of each kind.
+    pub fn for_cpus(cpus: usize) -> Self {
+        let asynchronous = (cpus / 4).max(1);
+        Self {
+            execution: cpus.saturating_sub(asynchronous).max(1),
+            asynchronous,
+        }
+    }
+}

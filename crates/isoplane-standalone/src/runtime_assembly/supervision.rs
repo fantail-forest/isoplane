@@ -4,7 +4,6 @@ use crate::{
     memory_pressure::{MemoryPressureMonitor, SamplingStatus},
 };
 use anyhow::Context;
-use isoplane_ingress::http_server::ListenerSettings;
 use std::{future::Future, io, sync::Arc};
 use tokio::{
     net::TcpListener,
@@ -94,11 +93,7 @@ impl RuntimeAssembly {
             pressure,
             _active: self.accepting.token(),
         };
-        let endpoint = ListenerSettings {
-            socket: public,
-            limits: self.limits.listener,
-            body_idle_secs: self.settings.proxy.body_idle_secs,
-        };
+        let endpoint = self.limits.for_socket(public);
         let http = self.http.clone();
         let stop = self.stop.child_token();
         listeners.spawn(ready.clone(), "application", async move {

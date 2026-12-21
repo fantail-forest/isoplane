@@ -3,6 +3,7 @@
 use isoplane_contracts::capacity::{
     CapacityError, CapacityLease, CapacityRequest, ExecutionCapacity, ReservationPolicy,
 };
+use isoplane_contracts::config::WorkerBudget;
 use isoplane_contracts::guest::WASM_PAGE_SIZE;
 use isoplane_execution::execution_engine::ExecutionConfig;
 use std::sync::Arc;
@@ -10,33 +11,22 @@ use tokio::sync::{Semaphore, TryAcquireError};
 
 /// The loopback listener and guest reactor each receive the full I/O
 /// allowance. Keep this split for every replacement in a project session.
-pub(super) struct ProjectWorkers {
-    guest: usize,
-    io: usize,
-}
+pub(super) struct ProjectWorkers(WorkerBudget);
 
 impl ProjectWorkers {
     pub(super) fn available() -> Self {
-        Self::allocate(std::thread::available_parallelism().map_or(1, usize::from))
-    }
-
-    fn allocate(cpus: usize) -> Self {
-        let io = (cpus / 4).max(1);
-        Self {
-            guest: cpus.saturating_sub(io).max(1),
-            io,
-        }
+        Self(WorkerBudget::available())
     }
 
     pub(super) fn listener(&self) -> usize {
-        self.io
+        self.0.asynchronous
     }
 
     pub(super) fn execution(&self, name: String) -> ExecutionConfig {
         ExecutionConfig {
             name,
-            exec_threads: self.guest,
-            reactor_threads: self.io,
+            exec_threads: self.0.execution,
+            reactor_threads: self.0.asynchronous,
             ..ExecutionConfig::default()
         }
     }
@@ -129,7 +119,7 @@ mod tests {
             (8, 6, 2),
             (16, 12, 4),
         ] {
-            let workers = ProjectWorkers::allocate(cpus);
+            let workers = ProjectWorkers(WorkerBudget::for_cpus(cpus));
             let engine = workers.execution("project".into());
             assert_eq!(
                 (
