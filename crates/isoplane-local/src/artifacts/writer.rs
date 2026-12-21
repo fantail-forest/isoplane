@@ -2,7 +2,6 @@
 //! provider reopens the frozen settings and the persisted application.
 use super::{
     baseline::{read_error, storage, write_error},
-    loader::private,
     receipt::{StoredBase, StoredInputs},
     ArtifactLease, StagedReceipt,
 };
@@ -16,7 +15,7 @@ use crate::{
 use isoplane_providers::{
     application_metadata_source::Descriptor, artifact_manager::ArtifactError,
 };
-use isoplane_sandbox::wasm_sandbox::{ApplicationPlan, PreparedTemplate};
+use isoplane_sandbox::wasm_sandbox::{PreparedTemplate, WasmSandbox};
 use std::os::unix::fs::PermissionsExt;
 
 #[cfg(feature = "offline-publication")]
@@ -28,7 +27,7 @@ pub(crate) struct ArtifactWriter<A = Producer> {
 }
 
 pub(crate) struct Producer {
-    release: Option<super::release::InstalledRelease>,
+    baseline: Option<StoredBase>,
     producer: std::sync::Arc<crate::catalog::DeploymentLock>,
 }
 
@@ -72,38 +71,12 @@ pub(crate) fn new_publication(
 impl ArtifactWriter {
     pub(super) fn new(
         producer: std::sync::Arc<crate::catalog::DeploymentLock>,
-        release: Option<super::release::InstalledRelease>,
+        baseline: Option<StoredBase>,
     ) -> Self {
         Self {
             registry: producer.registry().clone(),
-            authority: Producer { producer, release },
+            authority: Producer { producer, baseline },
         }
-    }
-
-    fn base(&self, plan: &ApplicationPlan) -> Result<Option<StoredBase>, ArtifactError> {
-        let Some(image) = plan.base.baseline_hash() else {
-            return Ok(None);
-        };
-        if let Some(release) = &self.authority.release {
-            return release.receipt(image).map(Some);
-        }
-        let request = plan.bundle.baseline();
-        let identity = request
-            .source
-            .identity()
-            .map_err(|_| ArtifactError::Corrupt)?;
-        let key = identity.digest();
-        let name = super::baseline::name(&identity);
-        let digest = protected::read(&self.registry.path().join(format!(".{name}.sha256")), 33)
-            .map_err(private)?
-            .try_into()
-            .map_err(|_| ArtifactError::Corrupt)?;
-        Ok(Some(StoredBase {
-            key,
-            digest,
-            image,
-            release: None,
-        }))
     }
 
     /// The directory and its marker are allocated in one collector
@@ -111,7 +84,7 @@ impl ArtifactWriter {
     pub(super) fn stage(
         &self,
         artifact: PreparedTemplate,
-        plan: &ApplicationPlan,
+        engine: &WasmSandbox,
         descriptor: &Descriptor,
     ) -> Result<StagedCapture, ArtifactError> {
         let expected: &isoplane_contracts::lifecycle::PublicationCondition = &descriptor.condition;
@@ -122,7 +95,7 @@ impl ArtifactWriter {
             .producer
             .verify()
             .map_err(|_| ArtifactError::Denied)?;
-        let inputs = StoredInputs::bind(expected, self.base(plan)?)?;
+        let inputs = StoredInputs::bind(expected, self.authority.baseline.clone())?;
         let (directory, lock) =
             new_publication(&self.authority.producer).map_err(|_| ArtifactError::Storage)?;
         if let Some(source) = &inputs.baseline {
@@ -131,11 +104,7 @@ impl ArtifactWriter {
         }
         let path = directory.path().join("prepared");
         artifact.publish(&path).map_err(write_error)?;
-        let digest = plan
-            .base
-            .sandbox()
-            .prepared_manifest_sha256(&path)
-            .map_err(read_error)?;
+        let digest = engine.prepared_manifest_sha256(&path).map_err(read_error)?;
         if artifact.manifest_sha256().map_err(read_error)? != digest {
             return Err(ArtifactError::Corrupt);
         }

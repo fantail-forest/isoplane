@@ -41,6 +41,19 @@ pub(in crate::wasm_sandbox) struct PublishedImage {
     source: Option<ImageSource<TemplateImage>>,
 }
 
+impl RestoredImage {
+    /// The checked manifest of this exact image. A provider can bind a
+    /// baseline receipt without resolving its storage name again.
+    pub fn manifest_sha256(&self) -> Result<[u8; 32], ArtifactError> {
+        self.template
+            .inner
+            .origin
+            .filter(|origin| origin.module == self.identity())
+            .map(|origin| origin.sha256)
+            .ok_or(ArtifactError::Corrupt)
+    }
+}
+
 impl PublishedImage {
     /// Only the format reader issues RestoredImage. Keep the original
     /// authority with the backing through verification and every reload.
@@ -56,11 +69,7 @@ impl PublishedImage {
             tier,
             image,
         } = lease;
-        let origin = image.template.inner.origin.ok_or(ArtifactError::Corrupt)?;
-        if origin.sha256 != reference.manifest_sha256
-            || origin.module != image.identity()
-            || image.has_initialize()
-        {
+        if image.manifest_sha256()? != reference.manifest_sha256 || image.has_initialize() {
             return Err(ArtifactError::Corrupt);
         }
         if reference.runtime.digest().ok() != Some(image.prepared_identity().runtime_profile) {

@@ -61,7 +61,7 @@ async fn simultaneous_misses_build_once_and_never_run_the_application() {
     })
     .await
     .expect("one writer must release both readers");
-    let (a, b) = (a.unwrap(), b.unwrap());
+    let ((a, _), (b, _)) = (a.unwrap(), b.unwrap());
     assert_ne!(a.compiled, b.compiled);
     assert_eq!(a.image.identity(), b.image.identity());
     assert!(a
@@ -78,7 +78,7 @@ async fn an_installed_receipt_prohibits_rebuilding_even_after_all_backing_disapp
     let request = request();
     let cache = cache(root.path(), &request);
     let entry = cache.entry(&request.source.identity().unwrap());
-    let original = cache.acquire(request.clone()).await.unwrap();
+    let (original, _) = cache.acquire(request.clone()).await.unwrap();
     assert!(original.compiled);
     assert!(fs4::FileExt::try_lock(&entry.open().unwrap()).is_err());
     drop(original);
@@ -129,10 +129,10 @@ async fn private_project_cache_can_recover_without_replacing_a_live_mapping() {
     // SAFETY: this private directory was just created. The test only
     // replaces unleased non-code metadata to simulate cache corruption.
     let cache = unsafe { LocalBaselineCache::project(engine, lease) };
-    assert!(cache.acquire(request.clone()).await.unwrap().compiled);
-    assert!(!cache.acquire(request.clone()).await.unwrap().compiled);
+    assert!(cache.acquire(request.clone()).await.unwrap().0.compiled);
+    assert!(!cache.acquire(request.clone()).await.unwrap().0.compiled);
     std::fs::write(directory.join("manifest.bin"), b"truncated").unwrap();
-    let recovered = cache.acquire(request).await.unwrap();
+    let (recovered, _) = cache.acquire(request).await.unwrap();
     assert!(recovered.compiled);
     assert!(recovered
         .image

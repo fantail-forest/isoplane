@@ -4,6 +4,7 @@ use super::ArtifactWriter;
 use crate::{
     artifacts::{
         baseline::{read_error, storage, write_error},
+        loader::private,
         release::{InstalledRelease, SIGNED_BINDING},
     },
     protected,
@@ -129,7 +130,7 @@ impl ArtifactWriter<ReleaseAuthority> {
             &format!(".release-{name}.lock"),
             protected::LockMode::Wait,
         )
-        .map_err(super::private)?
+        .map_err(private)?
         .ok_or(ArtifactError::Unavailable)
     }
 

@@ -1,5 +1,7 @@
 //! Choose a single baseline source at the preparation boundary. A signed
 //! release never has a path to the local compiler, including on a miss.
+#[cfg(unix)]
+use super::receipt::StoredBase;
 use isoplane_providers::artifact_manager::ArtifactError;
 #[cfg(feature = "development")]
 use isoplane_runtime_build::administration::StorageLease;
@@ -91,34 +93,38 @@ impl LocalBaselineCache {
     }
 
     /// A release must already exist and pass verification. Only a local
-    /// cache can call the creator under a per-identity lock.
+    /// cache can call the creator under a per-identity lock. Only an
+    /// installation returns a durable identity alongside the mapping.
     #[cfg(unix)]
     pub(super) async fn acquire(
         &self,
         request: BaselineRequest,
-    ) -> Result<BaselineLease, ArtifactError> {
+    ) -> Result<(BaselineLease, Option<StoredBase>), ArtifactError> {
         match &self.location {
             Location::Installation {
                 registry,
                 provision: super::RuntimeProvision::Released(policy),
-            } => {
-                super::release::InstalledRelease::at(registry, policy.clone())
-                    .acquire(self.engine.clone(), request)
-                    .await
-            }
+            } => super::release::InstalledRelease::at(registry, policy.clone())
+                .acquire(self.engine.clone(), request)
+                .await
+                .map(|(lease, source)| (lease, Some(source))),
             #[cfg(feature = "local-build")]
             Location::Installation {
                 provision: super::RuntimeProvision::Local(_),
                 ..
-            } => self
-                .acquire_with_diagnostics(request)
-                .await
-                .map_err(Into::into),
+            } => {
+                let lease = self.acquire_with_diagnostics(request).await?;
+                let image = lease.image.restored();
+                let stored = StoredBase {
+                    key: image.prepared_identity().digest(),
+                    release: None,
+                    digest: image.manifest_sha256()?,
+                    image: image.identity().0,
+                };
+                Ok((lease, Some(stored)))
+            }
             #[cfg(feature = "development")]
-            Location::Project(_) => self
-                .acquire_with_diagnostics(request)
-                .await
-                .map_err(Into::into),
+            Location::Project(_) => Ok((self.acquire_with_diagnostics(request).await?, None)),
         }
     }
 }

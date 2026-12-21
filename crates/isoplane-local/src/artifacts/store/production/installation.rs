@@ -48,16 +48,16 @@ impl InstallationInput {
         {
             return Err(ArtifactError::Incompatible);
         }
-        let base = if runtime.shared_runtime_sdk_version().is_some() {
+        let (base, stored) = if runtime.shared_runtime_sdk_version().is_some() {
             // SAFETY: DeploymentInstallation::begin requires a protected
             // trusted installation. This request retains the producer lock.
             let cache = unsafe {
                 LocalBaselineCache::installed(self.engine.clone(), registry, self.provision.clone())
             }?;
-            let lease = cache.acquire(self.bundle.baseline()).await?;
-            ApplicationBase::Shared(lease.image)
+            let (lease, stored) = cache.acquire(self.bundle.baseline()).await?;
+            (ApplicationBase::Shared(lease.image), stored)
         } else {
-            self.whole().await?
+            (self.whole().await?, None)
         };
         let (storage, release) = match &self.provision {
             #[cfg(feature = "local-build")]
@@ -81,13 +81,12 @@ impl InstallationInput {
                 self.engine.clone(),
                 isoplane_sandbox::wasm_sandbox::NativeLoad::VerifyPublication,
                 release
-                    .clone()
                     .map(|policy| (descriptor.policy.name.clone(), policy))
                     .into_iter()
                     .collect(),
             )
         }?;
-        let writer = ArtifactWriter::new(self.record.producer(), release);
+        let writer = ArtifactWriter::new(self.record.producer(), stored);
         let condition = plan
             .condition(&self.settings, descriptor.condition.record_version)
             .map_err(|_| ArtifactError::Corrupt)?;
@@ -214,7 +213,7 @@ impl Destination for Installation {
         } = output;
         let expected = descriptor.condition.clone();
         let pin = tokio::task::spawn_blocking(move || {
-            let mut staged = writer.stage(product, &inputs.bundle, &descriptor)?;
+            let mut staged = writer.stage(product, inputs.bundle.base.sandbox(), &descriptor)?;
             let digest =
                 crate::settings::SettingsCapture::seal(&inputs.settings, staged.seal_target())
                     .map_err(|error| match error {

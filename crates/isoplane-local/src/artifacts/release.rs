@@ -2,7 +2,6 @@
 //! can neither compile a replacement nor install a different release.
 use super::{baseline::read_error, loader::private, receipt::StoredBase, BaselineLease};
 use crate::protected;
-#[cfg(feature = "offline-publication")]
 use isoplane_contracts::identity::BaselineId;
 use isoplane_providers::artifact_manager::{ArtifactError, Manifest, ReleaseAuthority};
 #[cfg(feature = "local-build")]
@@ -47,27 +46,20 @@ impl InstalledRelease {
         &self.path
     }
 
-    pub(super) fn binding(&self) -> Result<Manifest, ArtifactError> {
+    pub(super) fn binding(&self) -> Result<(Manifest, BaselineId), ArtifactError> {
         Self::read(&self.path, &self.authority)
     }
 
-    fn read(path: &Path, authority: &ReleaseAuthority) -> Result<Manifest, ArtifactError> {
+    fn read(
+        path: &Path,
+        authority: &ReleaseAuthority,
+    ) -> Result<(Manifest, BaselineId), ArtifactError> {
         protected::existing_directory(path).map_err(private)?;
         let bytes = protected::read(&path.join(SIGNED_BINDING), 4097).map_err(private)?;
         if bytes.len() > 4096 {
             return Err(ArtifactError::Corrupt);
         }
         Manifest::decode(&bytes, authority)
-    }
-
-    pub(super) fn receipt(&self, image: [u8; 32]) -> Result<StoredBase, ArtifactError> {
-        let manifest = self.binding()?;
-        Ok(StoredBase {
-            key: self.authority.storage_key(),
-            release: Some(manifest.verify(&self.authority)?),
-            digest: manifest.output(),
-            image,
-        })
     }
 
     #[cfg(feature = "offline-publication")]
@@ -77,11 +69,10 @@ impl InstalledRelease {
         engine: &WasmSandbox,
         expected: Option<&Manifest>,
     ) -> Result<(BaselineId, RestoredImage), ArtifactError> {
-        let verified = Self::read(directory, &self.authority)?;
+        let (verified, id) = Self::read(directory, &self.authority)?;
         if expected.is_some_and(|manifest| manifest != &verified) {
             return Err(ArtifactError::Conflict);
         }
-        let id = verified.verify(&self.authority)?;
         Ok((id, self.load(directory, engine, &verified)?))
     }
 
@@ -135,10 +126,8 @@ impl InstalledRelease {
         {
             return Err(ArtifactError::Incompatible);
         }
-        let manifest = self.binding()?;
-        if Some(manifest.verify(&self.authority)?) != source.release
-            || manifest.output() != source.digest
-        {
+        let (manifest, id) = self.binding()?;
+        if Some(id) != source.release || manifest.output() != source.digest {
             return Err(ArtifactError::Corrupt);
         }
         Ok(VerifiedRelease {
@@ -151,20 +140,29 @@ impl InstalledRelease {
         self,
         engine: Arc<WasmSandbox>,
         request: BaselineRequest,
-    ) -> Result<BaselineLease, ArtifactError> {
+    ) -> Result<(BaselineLease, StoredBase), ArtifactError> {
         if request.source.baseline_profile(&engine).as_ref().ok() != Some(self.authority.profile())
         {
             return Err(ArtifactError::Incompatible);
         }
         tokio::task::spawn_blocking(move || {
-            let manifest = self.binding()?;
+            let (manifest, id) = self.binding()?;
             let template = self.load(&self.path, &engine, &manifest)?;
             let image = RuntimeImage::loaded(engine, template, &request)
                 .map_err(|_| ArtifactError::Corrupt)?;
-            Ok(BaselineLease {
-                image,
-                compiled: false,
-            })
+            let stored = StoredBase {
+                key: self.authority.storage_key(),
+                release: Some(id),
+                digest: manifest.output(),
+                image: image.restored().identity().0,
+            };
+            Ok((
+                BaselineLease {
+                    image,
+                    compiled: false,
+                },
+                stored,
+            ))
         })
         .await
         .map_err(|_| ArtifactError::Unavailable)?

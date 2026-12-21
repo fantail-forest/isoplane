@@ -113,7 +113,7 @@ async fn retrying_a_release_verifies_the_winner_and_does_not_recompile_or_overwr
     assert_eq!(two, Ok(expected));
     let path = release.path().join("prepared").join("manifest.bin");
     let original = std::fs::read(&path).unwrap();
-    let acquired = install
+    let (acquired, stored) = install
         .source()
         .acquire(install.request.clone())
         .await
@@ -125,13 +125,9 @@ async fn retrying_a_release_verifies_the_winner_and_does_not_recompile_or_overwr
         .fixture()
         .memory_image_arc()
         .page_eq(0, &[0, 0, 0, 0, 17]));
-    assert_eq!(
-        release
-            .receipt(acquired.image.restored().identity().0)
-            .unwrap()
-            .release,
-        Some(expected)
-    );
+    let stored = stored.unwrap();
+    assert_eq!(stored.image, acquired.image.restored().identity().0);
+    assert_eq!(stored.release, Some(expected));
     drop(acquired);
     std::fs::remove_file(&path).unwrap();
     std::fs::write(&path, b"damaged").unwrap();
@@ -177,7 +173,9 @@ async fn a_release_pin_never_falls_back_to_an_unsigned_local_baseline() {
         .await
         .unwrap();
     let slot = install.slot();
-    assert_eq!(slot.binding().unwrap().verify(&install.authority), Ok(id));
+    let (binding, installed) = slot.binding().unwrap();
+    assert_eq!(binding.verify(&install.authority), Ok(id));
+    assert_eq!(installed, id);
     let mut different = install.request.clone();
     different.source.policy.memory_limit = GuestMemoryBytes::new(2 << 20).unwrap();
     assert!(matches!(
@@ -241,7 +239,7 @@ async fn a_bad_signer_or_mismatched_output_cannot_claim_a_release_name() {
         signer.publish(candidate, &install.cache, &conflict).await,
         Err(PublicationError::Install(ArtifactError::Conflict))
     ));
-    assert_eq!(install.slot().binding().unwrap(), manifest);
+    assert_eq!(install.slot().binding().unwrap().0, manifest);
     install
         .source()
         .acquire(install.request.clone())

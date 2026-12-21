@@ -178,15 +178,19 @@ impl Manifest {
     }
 
     /// Reject trailing, noncanonical, incompatible or unauthenticated data.
-    pub fn decode(bytes: &[u8], authority: &ReleaseAuthority) -> Result<Self, ArtifactError> {
+    /// Return the identity established by that same verification.
+    pub fn decode(
+        bytes: &[u8],
+        authority: &ReleaseAuthority,
+    ) -> Result<(Self, BaselineId), ArtifactError> {
         let (binding, signature) =
             postcard::from_bytes(bytes).map_err(|_| ArtifactError::Corrupt)?;
         let manifest = Self { binding, signature };
         if manifest.encode()? != bytes {
             return Err(ArtifactError::Corrupt);
         }
-        manifest.verify(authority)?;
-        Ok(manifest)
+        let id = manifest.verify(authority)?;
+        Ok((manifest, id))
     }
 }
 
@@ -241,7 +245,8 @@ mod tests {
     fn the_signature_covers_every_input_even_when_the_consumer_expects_the_changed_profile() {
         let (policy, manifest) = release();
         let encoded = manifest.encode().unwrap();
-        let restored = Manifest::decode(&encoded, &policy).unwrap();
+        let (restored, id) = Manifest::decode(&encoded, &policy).unwrap();
+        assert_eq!(Ok(id), manifest.verify(&policy));
         assert_eq!(restored, manifest);
         assert_eq!(restored.verify(&policy), manifest.verify(&policy));
         for alter in [
