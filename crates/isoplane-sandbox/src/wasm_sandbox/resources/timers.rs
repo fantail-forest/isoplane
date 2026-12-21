@@ -1,7 +1,62 @@
 use crate::wasm_sandbox::api::{NativeIo, NativeReactor, OperationKind, ReactorWork};
 use isoplane_contracts::guest::native_io::{DurationNanos, Error};
 
+#[cfg(feature = "rust-guests")]
+use crate::wasm_sandbox::api::{Operation, OperationError, OperationValue};
+
+#[cfg(feature = "rust-guests")]
+impl super::GuestResourceTable {
+    /// Registration precedes admission, so this deadline already counts.
+    /// Release the table before starting work or delivering a refusal.
+    pub(in crate::wasm_sandbox) fn arm_deadline(
+        &self,
+        operation: Operation<'_>,
+        delay: std::time::Duration,
+    ) {
+        let pending = operation.pending_deadlines();
+        let deadline = self.generation.lock().deadline(pending, delay);
+        match deadline {
+            Ok(deadline) => {
+                operation.spawn(move |completion| async move {
+                    tokio::time::sleep_until(deadline).await;
+                    completion.settle(Ok(OperationValue::default()));
+                });
+            }
+            Err(error) => operation.settle(Err(error)),
+        }
+    }
+}
+
 impl super::Generation {
+    /// Both native timers and pending Rust deadline operations draw from
+    /// the same instance limit. Include the operation being admitted once.
+    fn over_timer_limit(&self, pending: usize) -> bool {
+        self.entries
+            .values()
+            .filter(|resource| matches!(resource, super::Resource::Timer(_)))
+            .count()
+            .saturating_add(pending)
+            > isoplane_contracts::guest::native_io::MAX_TIMERS
+    }
+
+    #[cfg(feature = "rust-guests")]
+    fn deadline(
+        &self,
+        pending: usize,
+        delay: std::time::Duration,
+    ) -> Result<tokio::time::Instant, OperationError> {
+        if self.over_timer_limit(pending) {
+            return Err(OperationError::Denied(format!(
+                "an instance holds at most {} timers",
+                isoplane_contracts::guest::native_io::MAX_TIMERS
+            )));
+        }
+        self.slice
+            .unwrap_or_else(tokio::time::Instant::now)
+            .checked_add(delay)
+            .ok_or_else(|| OperationError::Denied("invalid deadline".into()))
+    }
+
     pub(super) fn start_timer(
         &mut self,
         duration: DurationNanos,

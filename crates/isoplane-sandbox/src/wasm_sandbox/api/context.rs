@@ -177,11 +177,6 @@ impl OperationContext {
     }
 
     #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox) fn pending_deadlines(&self) -> usize {
-        self.operations.pending_deadlines()
-    }
-
-    #[cfg(feature = "rust-guests")]
     pub(in crate::wasm_sandbox) fn http(&self) -> Option<Arc<dyn super::HttpTransport>> {
         self.http.clone()
     }
@@ -220,7 +215,7 @@ impl NativeReactor<'_> {
 
     #[cfg(feature = "rust-guests")]
     pub fn pending_deadlines(&self) -> usize {
-        self.0.pending_deadlines()
+        self.0.operations.pending_deadlines()
     }
 
     pub fn connections(&self) -> &OutboundConnections {

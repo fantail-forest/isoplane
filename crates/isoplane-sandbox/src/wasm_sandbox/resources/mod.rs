@@ -153,22 +153,6 @@ impl GuestResourceTable {
         self.generation.lock().idle_timers()
     }
 
-    #[cfg(feature = "rust-guests")]
-    pub(super) fn timer_start(
-        &self,
-        deadlines: usize,
-    ) -> Result<Instant, crate::wasm_sandbox::api::OperationError> {
-        let resources = self.generation.lock();
-        // Includes the operation registered by the caller.
-        if resources.over_timer_limit(deadlines) {
-            return Err(crate::wasm_sandbox::api::OperationError::Denied(format!(
-                "an instance holds at most {} timers",
-                isoplane_contracts::guest::native_io::MAX_TIMERS
-            )));
-        }
-        Ok(resources.slice.unwrap_or_else(Instant::now))
-    }
-
     pub(super) fn apply(
         &self,
         request: HandleRequest,
@@ -213,17 +197,6 @@ impl HandleRequest {
 }
 
 impl Generation {
-    /// Both native timers and pending Rust deadline operations draw from
-    /// the same instance limit. Include the operation being admitted once.
-    fn over_timer_limit(&self, pending: usize) -> bool {
-        self.entries
-            .values()
-            .filter(|resource| matches!(resource, Resource::Timer(_)))
-            .count()
-            .saturating_add(pending)
-            > isoplane_contracts::guest::native_io::MAX_TIMERS
-    }
-
     /// The current slice's start. A caller that never began one, such as a
     /// test driving resources directly, gets a slice that begins now.
     fn slice(&mut self, bindings: NativeIo<'_>) -> tokio::time::Instant {

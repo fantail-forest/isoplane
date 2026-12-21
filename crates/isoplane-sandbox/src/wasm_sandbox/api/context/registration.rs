@@ -54,6 +54,11 @@ impl<'a> Operation<'a> {
         })
     }
 
+    #[cfg(feature = "rust-guests")]
+    pub(in crate::wasm_sandbox) fn pending_deadlines(&self) -> usize {
+        self.registration.receiver.pending_deadlines()
+    }
+
     pub(in crate::wasm_sandbox) fn id(&self) -> OperationId {
         self.registration.ticket.id
     }

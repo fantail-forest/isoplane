@@ -6,9 +6,7 @@ use std::sync::Arc;
 
 use super::{BindingError, GuestImport};
 #[cfg(feature = "rust-guests")]
-use crate::wasm_sandbox::{
-    api::OperationValue, outbound_http::OutboundHttp, resources::BodyHandle,
-};
+use crate::wasm_sandbox::{outbound_http::OutboundHttp, resources::BodyHandle};
 use crate::wasm_sandbox::{RequestStreams, ResponseHandle};
 use isoplane_contracts::guest::imports::{self, HostImport, ImportKind};
 use isoplane_contracts::guest::status::TrapCode;
@@ -212,25 +210,10 @@ impl ServingPlatform {
             HostImport::ClockDeadlineIn => self.launch(
                 Some(self.platform.current()),
                 OperationKind::Deadline,
-                |operation, _, context| {
-                    let now = match self
-                        .platform
+                |operation, _, _| {
+                    self.platform
                         .resources
-                        .timer_start(context.pending_deadlines())
-                    {
-                        Ok(start) => start,
-                        Err(error) => return operation.settle(Err(error)),
-                    };
-                    let Some(deadline) =
-                        now.checked_add(std::time::Duration::from_millis(call.scalars[0]))
-                    else {
-                        return operation
-                            .settle(Err(OperationError::Denied("invalid deadline".into())));
-                    };
-                    operation.spawn(move |completion| async move {
-                        tokio::time::sleep_until(deadline).await;
-                        completion.settle(Ok(OperationValue::default()));
-                    });
+                        .arm_deadline(operation, std::time::Duration::from_millis(call.scalars[0]))
                 },
             ),
             #[cfg(feature = "rust-guests")]
