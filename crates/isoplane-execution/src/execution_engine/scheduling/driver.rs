@@ -4,7 +4,7 @@
 use super::{queue::RunningTurn, SliceScheduler, Visit};
 use crate::execution_engine::{
     completion::{InvocationCompletion, InvocationOwner},
-    instances::{fixtures::ResidentInstance, Acquisition, PlacementTurn},
+    instances::{fixtures::ResidentInstance, Acquisition, PlacementTurn, PlacementWait},
     state::{PlacementError, StartLease, UnstartedCause, UnstartedInvocation},
 };
 use std::sync::{Arc, Weak};
@@ -16,7 +16,7 @@ impl SliceScheduler {
         use futures::FutureExt;
         let request = job.owner().placement()?;
         self.instances
-            .begin(&request)
+            .begin(PlacementWait::new(request))
             .now_or_never()
             .expect("fixture has no pending selection")
     }
@@ -37,10 +37,10 @@ impl SliceScheduler {
     ) -> Result<StartLease, (Box<UnstartedInvocation>, PlacementError)> {
         match self
             .immediate_turn(&job)
-            .and_then(|turn| self.place(&job, turn, None))
+            .and_then(|turn| self.place(&job, turn))
         {
             Ok(Acquisition::Reserved(lease)) => Ok(lease.bind(job)),
-            Ok(Acquisition::AwaitSelection(_)) => panic!("fixture expected a selected generation"),
+            Ok(Acquisition::Pending(_)) => panic!("fixture expected a selected generation"),
             Err(error) => Err((Box::new(job), error)),
         }
     }

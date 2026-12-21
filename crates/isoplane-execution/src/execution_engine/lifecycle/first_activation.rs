@@ -2,13 +2,12 @@
 //! Only the publication task can claim and record the durable decision.
 use std::sync::Arc;
 
-use isoplane_contracts::{
-    identity::RegistrationId,
-    lifecycle::{FirstUseDecision, LifecycleError, RegistrationRole, SelectionDecision},
+use isoplane_contracts::lifecycle::{
+    FirstUseDecision, LifecycleError, RegistrationRole, SelectionDecision,
 };
 use tokio::sync::watch;
 
-use super::state::{PlacementError, RegistrationMode};
+use crate::execution_engine::state::{PlacementError, RegistrationMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -21,28 +20,19 @@ enum Phase {
 }
 
 pub(super) struct FirstActivation {
-    registration: RegistrationId,
     phase: watch::Sender<Phase>,
 }
 
 /// Own the only outstanding private restore. A capacity refusal, abandoned
 /// turn or pre-entry cancellation gives the permit back to the next start.
-pub(super) struct RestorePermit(Arc<FirstActivation>);
-
-pub(super) enum RestoreResult {
-    Restored,
-    Failed,
-}
+pub(in crate::execution_engine) struct RestorePermit(Arc<FirstActivation>);
 
 struct DecisionOwner(Arc<FirstActivation>);
 
 impl FirstActivation {
     /// Issue the decision channel together with the gate. A retry can
     /// observe this registration, but cannot create a second channel.
-    pub(super) fn open(
-        registration: RegistrationId,
-        mode: RegistrationMode,
-    ) -> (Arc<Self>, RegistrationRole) {
+    pub(super) fn open(mode: RegistrationMode) -> (Arc<Self>, RegistrationRole) {
         let candidate = mode == RegistrationMode::Candidate;
         let initial = if candidate {
             Phase::Pending
@@ -50,7 +40,6 @@ impl FirstActivation {
             Phase::Ready(SelectionDecision::Selected)
         };
         let gate = Arc::new(Self {
-            registration,
             phase: watch::Sender::new(initial),
         });
         let role = if candidate {
@@ -127,24 +116,26 @@ impl FirstActivation {
             }
         }
     }
+}
 
-    /// A completed restore belongs to this generation, independently of
-    /// the client that caused it. The worker never waits for selection.
-    pub(super) fn complete(
-        &self,
-        permit: RestorePermit,
-        result: RestoreResult,
-    ) -> Result<(), PlacementError> {
-        if self.registration != permit.0.registration {
-            return Err(PlacementError::Stale);
-        }
-        let next = match result {
-            RestoreResult::Restored => Phase::AwaitingDecision,
-            RestoreResult::Failed => Phase::Rejected(LifecycleError::Verification),
+impl RestorePermit {
+    /// Report a completed restore to the same registration that granted it.
+    /// Capacity misses are retryable. Failed verification retires the candidate.
+    pub(in crate::execution_engine) fn restore<T>(
+        self,
+        restore: impl FnOnce() -> Result<T, PlacementError>,
+    ) -> Result<T, PlacementError> {
+        let result = restore();
+        let next = match &result {
+            Ok(_) => Phase::AwaitingDecision,
+            Err(PlacementError::Activation(_)) => Phase::Rejected(LifecycleError::Verification),
+            Err(_) => return result,
         };
-        self.replace(Phase::Restoring, next)
-            .then_some(())
-            .ok_or(PlacementError::Selection(LifecycleError::Stale))
+        if self.0.replace(Phase::Restoring, next) {
+            result
+        } else {
+            Err(PlacementError::Selection(LifecycleError::Stale))
+        }
     }
 }
 

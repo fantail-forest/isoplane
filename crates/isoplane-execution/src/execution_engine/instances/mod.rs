@@ -16,9 +16,7 @@ mod idle;
 mod idle_deadline;
 pub(super) use idle_deadline::{IdleDeadline, IdleWindow};
 mod placement;
-pub(super) use placement::{
-    Acquisition, PendingPlacement, PlacementTurn, StartDecision, Withdrawal,
-};
+pub(super) use placement::{Acquisition, PlacementTurn, PlacementWait, StartDecision, Withdrawal};
 mod reservations;
 mod resident;
 #[cfg(any(test, feature = "test-util"))]

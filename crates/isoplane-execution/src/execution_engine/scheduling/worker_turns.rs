@@ -12,8 +12,8 @@ use tokio::sync::OwnedSemaphorePermit;
 use super::{SliceScheduler, Visit, WakeReservation};
 use crate::execution_engine::{
     completion::{InvocationCompletion, TurnRecovery},
-    instances::{Acquisition, InstanceManager, PendingPlacement, PlacementTurn},
-    state::{PlacementError, PlacementRequest, UnstartedCause, UnstartedInvocation},
+    instances::{Acquisition, InstanceManager, PlacementTurn, PlacementWait},
+    state::{PlacementError, UnstartedCause, UnstartedInvocation},
 };
 
 pub(super) enum TurnGrant {
@@ -26,11 +26,10 @@ pub(super) type Grant = Result<TurnGrant, PlacementError>;
 pub(super) struct WaitingStart {
     job: Box<UnstartedInvocation>,
     _place: OwnedSemaphorePermit,
-    selection: Option<PendingPlacement>,
 }
 
 impl WaitingStart {
-    /// Relinquish the backlog place and any provisional store before
+    /// Relinquish the backlog place before
     /// transferring ownership to a resident or to terminal settlement.
     fn release(self) -> Box<UnstartedInvocation> {
         self.job
@@ -46,11 +45,7 @@ pub(super) enum Selection {
 
 impl Selection {
     pub(super) fn dispatch(job: Box<UnstartedInvocation>, place: OwnedSemaphorePermit) -> Self {
-        Self::New(Visit::Dispatch(WaitingStart {
-            job,
-            _place: place,
-            selection: None,
-        }))
+        Self::New(Visit::Dispatch(WaitingStart { job, _place: place }))
     }
 
     pub(super) fn wake(reservation: WakeReservation) -> Self {
@@ -104,7 +99,9 @@ impl Waiting {
 
     fn request(&self) -> Result<TurnRequest, PlacementError> {
         Ok(match self {
-            Self::Dispatch(start) => TurnRequest::Start(start.job.owner().placement()?),
+            Self::Dispatch(start) => {
+                TurnRequest::Start(PlacementWait::new(start.job.owner().placement()?))
+            }
             Self::Wake(wake) => {
                 TurnRequest::Wake(wake.handle().id(), wake.handle().revision().clone())
             }
@@ -112,10 +109,9 @@ impl Waiting {
     }
 }
 
-/// Only the placement pin or wake identity crosses to the reactor.
-/// The queue keeps ownership of the complete visit until the reply.
+/// Capacity waits never take ownership of the invocation or its queue place.
 enum TurnRequest {
-    Start(Arc<PlacementRequest>),
+    Start(PlacementWait),
     Wake(InstanceId, Revision),
 }
 
@@ -138,10 +134,11 @@ impl TurnRequest {
                     .await?;
                 Ok(TurnGrant::Wake(worker))
             }
-            Self::Start(start) => {
+            Self::Start(wait) => {
+                let start = wait.request().clone();
                 let expires = start.expires();
                 let acquire = async {
-                    let placement = instances.begin(&start).await?;
+                    let placement = instances.begin(wait).await?;
                     let worker = capacity
                         .reserve(
                             CapacityRequest::WorkerTurn {
@@ -209,13 +206,12 @@ impl SliceScheduler {
         };
         match (work, grant) {
             (Visit::Dispatch(start), Ok(TurnGrant::Start(turn, worker))) => {
-                if let Some(waiting) = self.run_start(start, turn) {
+                if let Some((waiting, pending)) = self.run_start(start, turn) {
                     // Release CPU during host selection, retaining the same
                     // bounded place. A first restore is never a second submission.
                     drop(worker);
-                    let work = Visit::Dispatch(waiting);
-                    let next = self.grant(&work);
-                    self.defer(work, next);
+                    let next = self.grant(Ok(TurnRequest::Start(pending)));
+                    self.defer(Visit::Dispatch(waiting), next);
                 }
             }
             (Visit::Wake(wake), Ok(TurnGrant::Wake(_worker))) => {
@@ -228,19 +224,16 @@ impl SliceScheduler {
 
     fn run_start(
         self: &Arc<Self>,
-        mut start: WaitingStart,
+        start: WaitingStart,
         turn: PlacementTurn,
-    ) -> Option<WaitingStart> {
+    ) -> Option<(WaitingStart, PlacementWait)> {
         let owner = start.job.owner().clone();
         owner.in_scope(|| {
-            match self.place(&start.job, turn, start.selection.take()) {
+            match self.place(&start.job, turn) {
                 Ok(Acquisition::Reserved(lease)) => {
                     self.begin_dispatch(lease.bind(*start.release()))
                 }
-                Ok(Acquisition::AwaitSelection(pending)) => {
-                    start.selection = Some(pending);
-                    return Some(start);
-                }
+                Ok(Acquisition::Pending(wait)) => return Some((start, wait)),
                 Err(cause) => InvocationCompletion::finish_unstarted(
                     *start.release(),
                     UnstartedCause::Placement(cause),
@@ -254,14 +247,15 @@ impl SliceScheduler {
         &self,
         job: &UnstartedInvocation,
         turn: PlacementTurn,
-        pending: Option<PendingPlacement>,
     ) -> Result<Acquisition, PlacementError> {
         let request = job.owner().placement()?;
-        self.instances.acquire(&request, turn, pending)
+        self.instances.acquire(request, turn)
     }
 
-    fn grant(&self, work: &Waiting) -> impl Future<Output = Grant> + Send + 'static {
-        let request = work.request();
+    fn grant(
+        &self,
+        request: Result<TurnRequest, PlacementError>,
+    ) -> impl Future<Output = Grant> + Send + 'static {
         let instances = self.instances.clone();
         let capacity = self.capacity.clone();
         std::panic::AssertUnwindSafe(async move { request?.reserve(instances, capacity).await })
@@ -272,7 +266,7 @@ impl SliceScheduler {
     /// The first poll runs on the worker. Only a blocked reservation
     /// needs a return ticket and an asynchronous wait.
     fn reserve_turn(self: &Arc<Self>, work: Waiting) -> Option<(Waiting, Grant)> {
-        let mut pending = Box::pin(self.grant(&work));
+        let mut pending = Box::pin(self.grant(work.request()));
         let first = {
             let _reactor = self.tasks.reactor().enter();
             pending.as_mut().now_or_never()

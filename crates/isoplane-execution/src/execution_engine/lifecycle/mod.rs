@@ -15,8 +15,10 @@ impl RegistrationMode {
     }
 }
 
+mod first_activation;
 #[cfg(any(test, feature = "test-util"))]
 mod fixtures;
+pub(super) use first_activation::RestorePermit;
 mod registration;
 pub use attempts::PreparationAccess;
 mod service;
@@ -38,7 +40,6 @@ use parking_lot::{Mutex, RwLock};
 
 use super::{
     accounting::{self, statistics::ExecutionMetrics, ApplicationUsage},
-    first_activation,
     instances::{self, InstanceManager},
     state::{artifacts::ServingArtifacts, RegistrationMode},
 };
@@ -51,7 +52,7 @@ use isoplane_sandbox::wasm_sandbox::DEBUG_BUDGET_MS;
 pub(super) struct Registration {
     generation: instances::GenerationPool,
     mode: RegistrationMode,
-    first: Arc<super::first_activation::FirstActivation>,
+    first: Arc<first_activation::FirstActivation>,
     work: tokio::sync::watch::Sender<()>,
     accounting: Arc<accounting::GenerationAccounting>,
     authority: isoplane_contracts::identity::RegistrationAuthority,
@@ -112,8 +113,10 @@ impl Registration {
     pub(super) fn retain_work(&self) -> tokio::sync::watch::Receiver<()> {
         self.work.subscribe()
     }
-    pub(super) fn first_activation(&self) -> &Arc<first_activation::FirstActivation> {
-        &self.first
+    pub(super) async fn begin_restore(
+        &self,
+    ) -> Result<Option<RestorePermit>, super::state::PlacementError> {
+        self.first.begin().await
     }
 
     #[cfg(test)]
@@ -236,7 +239,7 @@ impl DeploymentLifecycle {
             revision.clone(),
         )
         .ok_or(LifecycleError::Unavailable)?;
-        let (first, role) = first_activation::FirstActivation::open(authority.id(), mode);
+        let (first, role) = first_activation::FirstActivation::open(mode);
         let entry = Registration {
             mode,
             first,

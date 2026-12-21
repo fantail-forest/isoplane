@@ -582,21 +582,21 @@ mod activation {
     const LIMIT: Duration = Duration::from_secs(5);
 
     fn candidate() -> (Arc<ExecutionEngine>, RevisionRegistration) {
-        candidate_with(3, || {})
+        candidate_with(3, || Ok(()))
     }
 
     fn candidate_with(
         queue_depth_per_worker: usize,
-        during_first_restore: impl FnOnce() + Send + 'static,
+        during_first_restore: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
     ) -> (Arc<ExecutionEngine>, RevisionRegistration) {
         use isoplane_sandbox::wasm_sandbox::testing::{
             InstanceSource, PlatformServices, StoreBackend,
         };
-        struct Restoring {
+        struct Restoring<F> {
             source: FakeActivator,
-            first: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+            first: Mutex<Option<F>>,
         }
-        impl InstanceSource for Restoring {
+        impl<F: FnOnce() -> anyhow::Result<()> + Send + 'static> InstanceSource for Restoring<F> {
             fn module(&self) -> &Revision {
                 self.source.module()
             }
@@ -606,7 +606,7 @@ mod activation {
             ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
                 let store = self.source.activate(bindings)?;
                 if let Some(during_restore) = self.first.lock().take() {
-                    during_restore();
+                    during_restore()?;
                 }
                 Ok(store)
             }
@@ -631,7 +631,7 @@ mod activation {
                 "acme",
                 Arc::new(Restoring {
                     source: FakeActivator::named(revision, FakeBehaviour::done()),
-                    first: Mutex::new(Some(Box::new(during_first_restore))),
+                    first: Mutex::new(Some(during_first_restore)),
                 }),
                 manifest("candidate"),
                 grant,
@@ -656,6 +656,23 @@ mod activation {
     async fn serving(mut accepted: Accepted) {
         assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
         assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
+    }
+
+    #[tokio::test]
+    async fn a_failed_private_restore_reaches_the_decision_owner_before_publication() {
+        let (engine, mut registration) = candidate_with(1, || anyhow::bail!("restore refused"));
+        let accepted = invoke(&engine, "candidate", Cancellation::new()).await;
+        assert_eq!(
+            timeout(LIMIT, registration.first_use()).await.unwrap(),
+            Err(Error::Verification)
+        );
+        let outcome = timeout(LIMIT, accepted.finish()).await.unwrap();
+        assert_eq!(
+            (outcome.reason, outcome.slices),
+            (TerminalReason::AcquisitionFailed, 0)
+        );
+        assert_eq!(registration.confirm(Decision::Selected), Err(Error::Stale));
+        assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
     }
 
     #[tokio::test]
@@ -716,6 +733,7 @@ mod activation {
         let (engine, mut registration) = candidate_with(1, move || {
             entered.send(()).unwrap();
             resume.recv_timeout(LIMIT).unwrap();
+            Ok(())
         });
         let mut first = invoke(&engine, "candidate", Cancellation::new()).await;
         timeout(LIMIT, restoring).await.unwrap().unwrap();
@@ -755,6 +773,7 @@ mod activation {
                 if during_restore {
                     client.cancel();
                 }
+                Ok(())
             });
             let accepted = invoke(&engine, "candidate", cancel.clone()).await;
             timeout(LIMIT, registration.first_use())

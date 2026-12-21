@@ -166,11 +166,7 @@ impl Registration {
         )
         .unwrap();
         Arc::new(Self {
-            first: first_activation::FirstActivation::open(
-                authority.id(),
-                RegistrationMode::Selected,
-            )
-            .0,
+            first: first_activation::FirstActivation::open(RegistrationMode::Selected).0,
             work: tokio::sync::watch::Sender::new(()),
             accounting: accounting::GenerationAccounting::new(
                 &authority,

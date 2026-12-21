@@ -21,28 +21,46 @@ use super::{
 };
 use crate::execution_engine::{
     completion::InvocationOwner,
-    first_activation::{RestorePermit, RestoreResult},
-    lifecycle::Registration,
+    lifecycle::{Registration, RestorePermit},
     state::{PlacementError, PlacementRequest, StartLease, StartedInvocation, UnstartedInvocation},
 };
 
-/// The scheduler carries this grant through the wait for a worker. Only
-/// placement knows whether the grant authorizes a first restore.
-pub(in crate::execution_engine) struct PlacementTurn {
-    invocation: InvocationId,
-    restore: Option<RestorePermit>,
+/// Carries one pinned acquisition across waits for publication. The
+/// scheduler cannot detach the private store or offer it to another start.
+pub(in crate::execution_engine) struct PlacementWait {
+    request: Arc<PlacementRequest>,
+    restored: Option<ProvisionalStore>,
 }
 
-/// Private restoration is part of the original acquisition. The scheduler
-/// can wait with this reservation or release it, but cannot publish the store.
-pub(in crate::execution_engine) struct PendingPlacement {
+impl PlacementWait {
+    pub(in crate::execution_engine) fn new(request: Arc<PlacementRequest>) -> Self {
+        Self {
+            request,
+            restored: None,
+        }
+    }
+
+    pub(in crate::execution_engine) fn request(&self) -> &Arc<PlacementRequest> {
+        &self.request
+    }
+}
+
+/// A placement grant belongs to one waiting invocation. Only a worker
+/// with a CPU lease can turn it into a resident reservation.
+pub(in crate::execution_engine) struct PlacementTurn {
     invocation: InvocationId,
-    restored: ProvisionalStore,
+    action: PlacementAction,
+}
+
+enum PlacementAction {
+    Reserve,
+    Restore(RestorePermit),
+    Publish(ProvisionalStore),
 }
 
 pub(in crate::execution_engine) enum Acquisition {
     Reserved(InstanceLease),
-    AwaitSelection(PendingPlacement),
+    Pending(PlacementWait),
 }
 
 pub(in crate::execution_engine) enum Withdrawal {
@@ -83,45 +101,27 @@ impl InstanceManager {
     /// permit itself is the only authority to perform a private restore.
     pub(in crate::execution_engine) async fn begin(
         &self,
-        request: &PlacementRequest,
+        waiting: PlacementWait,
     ) -> Result<PlacementTurn, PlacementError> {
-        self.check(request)?;
+        let PlacementWait { request, restored } = waiting;
+        self.check(&request)?;
         if request
             .instance()
             .is_some_and(|id| !self.residents.belongs_to(id, request.entry()))
         {
             return Err(PlacementError::Stale);
         }
+        let action = match (request.entry().begin_restore().await?, restored) {
+            (None, None) => PlacementAction::Reserve,
+            (Some(permit), None) => PlacementAction::Restore(permit),
+            (None, Some(store)) => PlacementAction::Publish(store),
+            (Some(_), Some(_)) => return Err(PlacementError::Stale),
+        };
+        self.check(&request)?;
         Ok(PlacementTurn {
             invocation: request.invocation(),
-            restore: request.entry().first_activation().begin().await?,
+            action,
         })
-    }
-
-    fn restore_candidate(
-        &self,
-        request: &PlacementRequest,
-        permit: RestorePermit,
-    ) -> Result<ProvisionalStore, PlacementError> {
-        let started = Instant::now();
-        let gate = request.entry().first_activation();
-        let restore = self.restore_private(request.entry(), request.expires());
-        match restore {
-            Ok(store) => {
-                gate.complete(permit, RestoreResult::Restored)?;
-                self.note_acquired(Allocation::Restored, started.elapsed());
-                // Cancellation after restore began can skip entry, but
-                // cannot undo the deployment's first successful restore.
-                self.check(request)?;
-                Ok(store)
-            }
-            Err(error) => {
-                if matches!(error, PlacementError::Activation(_)) {
-                    gate.complete(permit, RestoreResult::Failed)?;
-                }
-                Err(error)
-            }
-        }
     }
 
     /// Recheck the pin with both the instance guard and sandbox claim held.
@@ -235,34 +235,36 @@ impl InstanceManager {
     /// activation and exhaustion are terminal after the last bounded join.
     pub(in crate::execution_engine) fn acquire(
         &self,
-        request: &PlacementRequest,
+        request: Arc<PlacementRequest>,
         turn: PlacementTurn,
-        pending: Option<PendingPlacement>,
     ) -> Result<Acquisition, PlacementError> {
-        self.check(request)?;
+        self.check(&request)?;
         if request.invocation() != turn.invocation {
             return Err(PlacementError::Stale);
         }
-        match (turn.restore, pending) {
-            (Some(permit), None) => {
-                let restored = tracing::info_span!("acquire", placement = "first_restore")
-                    .in_scope(|| self.restore_candidate(request, permit))?;
-                Ok(Acquisition::AwaitSelection(PendingPlacement {
-                    invocation: turn.invocation,
-                    restored,
+        match turn.action {
+            PlacementAction::Reserve => self.reserve_instance(&request).map(Acquisition::Reserved),
+            PlacementAction::Restore(permit) => {
+                let _span = tracing::info_span!("acquire", placement = "first_restore").entered();
+                let started = Instant::now();
+                let store =
+                    permit.restore(|| self.restore_private(request.entry(), request.expires()))?;
+                self.note_acquired(Allocation::Restored, started.elapsed());
+                // The first restore belongs to the deployment even if the
+                // original client left while the worker was restoring.
+                self.check(&request)?;
+                Ok(Acquisition::Pending(PlacementWait {
+                    request,
+                    restored: Some(store),
                 }))
             }
-            (None, Some(selection)) if selection.invocation == turn.invocation => {
-                // FirstActivation granted another turn only after the decision.
-                let ProvisionalStore(slot) = selection.restored;
+            PlacementAction::Publish(ProvisionalStore(slot)) => {
                 self.residents.track(request.entry(), &slot, &self.metrics);
                 Ok(Acquisition::Reserved(InstanceLease::reserved(
                     slot,
                     Allocation::Restored,
                 )))
             }
-            (None, None) => self.reserve_instance(request).map(Acquisition::Reserved),
-            _ => Err(PlacementError::Stale),
         }
     }
 
