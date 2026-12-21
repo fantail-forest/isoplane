@@ -2,7 +2,7 @@
 //! store policy must follow a live store after its last factory is dropped.
 use super::{
     admission,
-    entry::watchdog::{Shared, Watchdog},
+    entry::watchdog::Watchdog,
     guest,
     image::format::native::{LinkedModule, NativeIndex},
     platform::PlatformAbstractionLayer,
@@ -98,8 +98,8 @@ impl StoreRuntime {
         Ok((store, instance))
     }
 
-    pub(super) fn watchdog(&self) -> Arc<Shared> {
-        self.watchdog.shared().clone()
+    pub(super) fn watchdog(&self) -> &Watchdog {
+        &self.watchdog
     }
 }
 

@@ -13,15 +13,18 @@ pub(in crate::wasm_sandbox) struct SliceMeter {
     deferred: bool,
 }
 
+pub(in crate::wasm_sandbox) struct SliceTiming {
+    pub(in crate::wasm_sandbox) occupancy_ns: Option<u64>,
+    pub(in crate::wasm_sandbox) wall_ns: u64,
+    pub(in crate::wasm_sandbox) interruption: Option<Interruption>,
+    pub(in crate::wasm_sandbox) entered_grace: bool,
+}
+
 impl SliceMeter {
-    pub(in crate::wasm_sandbox) fn new(
-        start_ns: u64,
-        wall_start: Instant,
-        budget: RemainingBudget,
-    ) -> Self {
+    pub(in crate::wasm_sandbox) fn new(start_ns: u64, budget: RemainingBudget) -> Self {
         Self {
             start_ns,
-            wall_start,
+            wall_start: Instant::now(),
             budget,
             interruption: None,
             grace_at_ns: None,
@@ -73,10 +76,21 @@ impl SliceMeter {
         self.deferred = deferred;
     }
 
+    pub(in crate::wasm_sandbox) fn finish(self) -> SliceTiming {
+        SliceTiming {
+            occupancy_ns: super::clock::interval_occupancy_ns(self.start_ns),
+            wall_ns: self.wall_start.elapsed().as_nanos() as u64,
+            interruption: self.interruption,
+            entered_grace: self.grace_at_ns.is_some(),
+        }
+    }
+
+    #[cfg(test)]
     pub(in crate::wasm_sandbox) fn interruption(&self) -> Option<Interruption> {
         self.interruption
     }
 
+    #[cfg(test)]
     pub(in crate::wasm_sandbox) fn grace_at_ns(&self) -> Option<u64> {
         self.grace_at_ns
     }

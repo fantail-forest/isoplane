@@ -11,12 +11,12 @@ pub(crate) const EPOCH_TICK_US: u64 = 200;
 /// the store's budget and deadline checks, which enter grace and continue the
 /// slice or end it. Nothing yields on a tick: wasmtime's epoch-yield needs
 /// fibers, which are not compiled in.
-pub(crate) struct Watchdog {
+pub(in crate::wasm_sandbox) struct Watchdog {
     shared: Arc<Shared>,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
-pub(crate) struct Shared {
+pub(in crate::wasm_sandbox) struct Shared {
     /// Dispatches currently hot in this engine. The ticker runs only while
     /// this is non-zero.
     hot: Mutex<u64>,
@@ -36,26 +36,30 @@ impl Shared {
         self.stop.store(true, Ordering::Release);
         self.wake.notify_all();
     }
+}
 
-    /// Only the 0 to 1 transition touches the condvar.
-    #[inline]
-    pub(crate) fn enter_hot(&self) {
-        let mut n = self.hot.lock();
-        *n += 1;
-        if *n == 1 {
-            self.wake.notify_one();
-        }
-    }
+struct HotSlice<'a>(&'a Shared);
 
-    #[inline]
-    pub(crate) fn exit_hot(&self) {
-        let mut n = self.hot.lock();
-        *n = n.saturating_sub(1);
+impl Drop for HotSlice<'_> {
+    fn drop(&mut self) {
+        let mut n = self.0.hot.lock();
+        *n -= 1;
     }
 }
 
 impl Watchdog {
-    pub(crate) fn start(engine: wasmtime::Engine) -> std::io::Result<Self> {
+    /// Count a synchronous turn until the store has disarmed its epoch deadline.
+    /// Panic unwinding releases the count even when no report is returned.
+    pub(in crate::wasm_sandbox) fn enter(&self) -> impl Drop + '_ {
+        let mut n = self.shared.hot.lock();
+        *n += 1;
+        if *n == 1 {
+            self.shared.wake.notify_one();
+        }
+        HotSlice(&self.shared)
+    }
+
+    pub(in crate::wasm_sandbox) fn start(engine: wasmtime::Engine) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             hot: Mutex::new(0),
             wake: Condvar::new(),
@@ -73,7 +77,8 @@ impl Watchdog {
         })
     }
 
-    pub(crate) fn shared(&self) -> &Arc<Shared> {
+    #[cfg(test)]
+    pub(in crate::wasm_sandbox) fn shared(&self) -> &Arc<Shared> {
         &self.shared
     }
 }

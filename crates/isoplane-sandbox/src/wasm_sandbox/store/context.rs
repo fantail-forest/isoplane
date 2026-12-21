@@ -1,8 +1,7 @@
-use super::CallEvidence;
 use crate::wasm_sandbox::{
     abi::{GuestFailure, GuestTrap, MemoryExports},
     api::Interruption,
-    entry::SliceMeter,
+    entry::{SliceMeter, SliceTiming},
     platform::PlatformAbstractionLayer,
     SandboxProfile,
 };
@@ -168,15 +167,9 @@ impl StoreState {
         Ok(())
     }
 
-    pub(super) fn disarm(&mut self, memory_bytes: u64, storage_failed: bool) -> CallEvidence {
+    pub(super) fn disarm(&mut self) -> (SliceTiming, bool) {
         let meter = self.meter.take().expect("the active call owns the meter");
-        CallEvidence {
-            interruption: meter.interruption(),
-            entered_grace: meter.grace_at_ns().is_some(),
-            growth_refused: self.limits.oom,
-            memory_bytes,
-            storage_failed,
-        }
+        (meter.finish(), self.limits.oom)
     }
 
     pub(super) fn end_call(&mut self, request_grace: bool) -> Option<&'static str> {
@@ -342,10 +335,7 @@ mod occupancy_tests {
             spent_ns: 30 * UNIT,
             ..Default::default()
         };
-        state.begin_slice(
-            0,
-            SliceMeter::new(1_000 * UNIT, std::time::Instant::now(), budget),
-        );
+        state.begin_slice(0, SliceMeter::new(1_000 * UNIT, budget));
         (state, calls)
     }
 

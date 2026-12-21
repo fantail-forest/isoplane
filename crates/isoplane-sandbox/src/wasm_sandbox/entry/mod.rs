@@ -2,7 +2,7 @@
 use isoplane_contracts::identity::DispatchId;
 pub(crate) mod clock;
 mod meter;
-pub(super) use meter::SliceMeter;
+pub(super) use meter::{SliceMeter, SliceTiming};
 #[cfg(feature = "local-debug")]
 mod debug;
 pub(crate) mod watchdog;
@@ -14,11 +14,9 @@ use crate::wasm_sandbox::api::{
     InitializationStep, Metering, RemainingBudget, SliceEntry, SliceReport,
 };
 use crate::wasm_sandbox::store::{InstanceStore, PrivateStore, StoreGuard};
-use clock::interval_occupancy_ns;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::guest::status::PollStatus;
 use isoplane_contracts::guest::{exports, invocation::GuestDispatch};
-use std::time::Instant;
 
 pub(crate) enum Entry<'a> {
     Handle(&'a GuestDispatch),
@@ -42,21 +40,6 @@ impl Entry<'_> {
             Entry::Initialize => exports::INITIALIZE,
             Entry::InitializeRuntime => exports::INITIALIZE_RUNTIME,
         }
-    }
-}
-
-struct HotSlice<'a>(&'a crate::wasm_sandbox::entry::watchdog::Shared);
-
-impl<'a> HotSlice<'a> {
-    fn new(watchdog: &'a crate::wasm_sandbox::entry::watchdog::Shared) -> Self {
-        watchdog.enter_hot();
-        Self(watchdog)
-    }
-}
-
-impl Drop for HotSlice<'_> {
-    fn drop(&mut self) {
-        self.0.exit_hot();
     }
 }
 
@@ -181,42 +164,22 @@ impl SliceExecutor {
         budget: RemainingBudget,
         occupancy_start_ns: u64,
     ) -> SliceReport {
-        let clock_ms = match store.begin_call(entry.export_name()) {
-            Ok(clock) => clock,
+        let is_gc_hint = matches!(entry, Entry::GcHint(_));
+        let (returned, evidence) = match store.with_call(
+            entry.export_name(),
+            occupancy_start_ns,
+            budget,
+            |guest, guard| guest.enter(guard, entry),
+        ) {
+            Ok(outcome) => outcome,
             Err(error) => return Self::refuse(error.kind, error.message),
         };
 
-        let is_gc_hint = matches!(entry, Entry::GcHint(_));
-
-        // The watchdog only ticks while something is hot, so this precedes
-        // arming the deadline.
-        let watchdog = store.watchdog();
-        let hot = HotSlice::new(&watchdog);
-
-        let wall0 = Instant::now();
-        let meter = SliceMeter::new(occupancy_start_ns, wall0, budget);
-        let (guest, guard) = store.arm_call(clock_ms, meter);
-        let returned = guest.enter(guard, entry);
-
-        // Classification and teardown are outside the slice's occupancy meter.
-        let occupancy_end_ns = interval_occupancy_ns(occupancy_start_ns);
-        let (occupancy_ns, occupancy_measurement) = match occupancy_end_ns {
+        let (occupancy_ns, occupancy_measurement) = match evidence.timing.occupancy_ns {
             Some(occupancy_ns) => (occupancy_ns, Metering::Complete),
             None => (0, Metering::Incomplete),
         };
-        let wall_ns = wall0.elapsed().as_nanos() as u64;
-
-        let evidence = store.disarm_call();
-        drop(hot);
-
         let (status, trap) = returned.classify(&evidence);
-        if trap
-            .as_ref()
-            .is_some_and(|trap| trap.kind == GuestTrap::StorageFault)
-        {
-            store.report_storage_failure();
-        }
-
         // A park carries the spend forward. Classify a cooperative exit
         // only when the guest actually returns a terminal status.
         let hard_kill = matches!(
@@ -228,7 +191,7 @@ impl SliceExecutor {
         // first: a guest can return between ticks, and classifying only on
         // `grace_at_ns` would report it as an ordinary `done` with unmeasured
         // overage.
-        let in_grace = evidence.entered_grace || dispatch_occupancy_ns >= budget.budget_ns();
+        let in_grace = evidence.timing.entered_grace || dispatch_occupancy_ns >= budget.budget_ns();
         let completion = if hard_kill {
             Completion::BudgetKill
         } else {
@@ -250,25 +213,30 @@ impl SliceExecutor {
             0
         };
 
-        // A return can cross the budget between epoch checks.
-        store.end_call(
-            completion,
-            is_gc_hint,
-            in_grace && !evidence.entered_grace && !hard_kill,
-        );
-        SliceReport {
+        let report = SliceReport {
             status,
             completion,
             occupancy_ns,
             occupancy_measurement,
             memory_high_water_bytes: evidence.memory_bytes,
-            execution_limit: evidence.interruption.map(|stop| stop.limit()).or_else(|| {
-                (completion == Completion::BudgetExit).then_some(ExecutionLimit::Occupancy)
-            }),
-            wall_ns,
+            execution_limit: evidence
+                .timing
+                .interruption
+                .map(|stop| stop.limit())
+                .or_else(|| {
+                    (completion == Completion::BudgetExit).then_some(ExecutionLimit::Occupancy)
+                }),
+            wall_ns: evidence.timing.wall_ns,
             trap,
             grace_end,
             overage_ns,
-        }
+        };
+        // A return can cross the budget between epoch checks.
+        store.end_call(
+            &report,
+            is_gc_hint,
+            in_grace && !evidence.timing.entered_grace && !hard_kill,
+        );
+        report
     }
 }

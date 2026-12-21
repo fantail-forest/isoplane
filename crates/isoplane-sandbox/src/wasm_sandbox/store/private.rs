@@ -66,10 +66,6 @@ impl PrivateStore {
         Arc::ptr_eq(&self.runtime, runtime)
     }
 
-    pub(in crate::wasm_sandbox) fn report_storage_failure(&self) {
-        self.mapping.pages.template().report_storage_failure();
-    }
-
     pub(in crate::wasm_sandbox) fn backing_failed(&self) -> bool {
         self.mapping.backing_failed()
     }

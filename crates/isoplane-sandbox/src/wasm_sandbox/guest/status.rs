@@ -62,7 +62,7 @@ impl GuestStatus {
 }
 
 fn classify(evidence: &CallEvidence, err: &wasmtime::Error) -> GuestFailure {
-    if let Some(stop) = evidence.interruption {
+    if let Some(stop) = evidence.timing.interruption {
         let kind = match stop.limit() {
             ExecutionLimit::Occupancy => GuestTrap::Occupancy,
             ExecutionLimit::Wall => GuestTrap::Wall,
