@@ -16,22 +16,34 @@ use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
 pub struct Response {
     /// The dispatch that created it.
     pub dispatch: DispatchId,
-    /// Response metadata and the complete buffered body, including appended writes.
-    pub head: ResponseHead,
+    /// A disconnected requester leaves a finishable guest handle with no output.
+    pub head: Option<ResponseHead>,
     /// Whether the guest closed this response against further writes.
     pub finished: bool,
 }
 
 impl Response {
-    /// Copies the buffered body, including appended writes, for its requester.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn body(&self) -> Vec<u8> {
-        self.head.body.clone()
+        self.head
+            .as_ref()
+            .expect("expected a response body")
+            .body
+            .clone()
+    }
+
+    pub(super) fn streaming(&self) -> Option<&ResponseHead> {
+        self.head.as_ref().filter(|head| head.streaming)
+    }
+
+    fn output_bytes(&self) -> usize {
+        self.head.as_ref().map_or(0, |head| {
+            head.body.capacity() + RetainedBytes::header_bytes(&head.headers)
+        })
     }
 
     fn retained_bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.head.body.capacity()
-            + RetainedBytes::header_bytes(&self.head.headers)
+        size_of::<Self>() + self.output_bytes()
     }
 }
 
@@ -135,7 +147,7 @@ impl ReplyHandles {
         payload: &[u8],
     ) -> Result<ResponseHandle, ResponseError> {
         let head = self.decode_head(payload)?;
-        self.retain(dispatch, head)
+        self.retain(dispatch, Some(head))
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -145,17 +157,37 @@ impl ReplyHandles {
         head: ResponseHead,
     ) -> Result<ResponseHandle, ResponseError> {
         self.check_count()?;
-        self.retain(dispatch, head)
+        self.retain(dispatch, Some(head))
+    }
+
+    /// The SDK still needs a handle to finish. Charge the slot alone and
+    /// never let a failed allocation replace the original cancellation.
+    pub(super) fn cancelled(
+        &mut self,
+        dispatch: DispatchId,
+    ) -> Result<ResponseHandle, ResponseError> {
+        self.check_count()
+            .and_then(|()| self.retain(dispatch, None))
+            .map_err(|_| ResponseError::Cancelled)
+    }
+
+    pub(super) fn discard_output(&mut self, handle: ResponseHandle) {
+        let entry = self.open.get_mut(&handle).expect("newly issued response");
+        self.buffers.refund(entry.output_bytes());
+        entry.head = None;
     }
 
     fn retain(
         &mut self,
         dispatch: DispatchId,
-        mut head: ResponseHead,
+        mut head: Option<ResponseHead>,
     ) -> Result<ResponseHandle, ResponseError> {
-        // Deserializers may leave spare collection capacity; retain only the data.
-        head.headers = head.headers.into_boxed_slice().into_vec();
-        head.body = head.body.into_boxed_slice().into_vec();
+        if let Some(head) = &mut head {
+            head.headers = std::mem::take(&mut head.headers)
+                .into_boxed_slice()
+                .into_vec();
+            head.body = std::mem::take(&mut head.body).into_boxed_slice().into_vec();
+        }
         let response = Response {
             dispatch,
             head,
@@ -173,34 +205,31 @@ impl ReplyHandles {
     /// Appends only after checking the aggregate byte ceiling, without retaining
     /// a separate allocation or metadata entry for each write.
     pub fn write(&mut self, handle: ResponseHandle, chunk: &[u8]) -> Result<usize, ResponseError> {
-        let response = self.open.get(&handle).ok_or(ResponseError::NoSuchHandle)?;
-        if response.finished {
-            return Err(ResponseError::AlreadyFinished);
-        }
-        self.check_bytes(chunk.len())?;
         let response = self
             .open
             .get_mut(&handle)
             .ok_or(ResponseError::NoSuchHandle)?;
-        let previous_bytes = response.head.body.capacity();
-        response
-            .head
-            .body
-            .try_reserve_exact(chunk.len())
+        let head = response.head.as_mut().ok_or(ResponseError::Cancelled)?;
+        if response.finished {
+            return Err(ResponseError::AlreadyFinished);
+        }
+        if chunk.len() > self.buffers.available() {
+            return Err(ResponseError::BufferLimit);
+        }
+        let body = &mut head.body;
+        let previous_bytes = body.capacity();
+        body.try_reserve_exact(chunk.len())
             .map_err(|_| ResponseError::BufferLimit)?;
         if self
             .buffers
-            .reserve(response.head.body.capacity() - previous_bytes)
+            .reserve(body.capacity() - previous_bytes)
             .is_none()
         {
-            response.head.body = std::mem::take(&mut response.head.body)
-                .into_boxed_slice()
-                .into_vec();
-            self.buffers
-                .refund(previous_bytes - response.head.body.capacity());
+            *body = std::mem::take(body).into_boxed_slice().into_vec();
+            self.buffers.refund(previous_bytes - body.capacity());
             return Err(ResponseError::BufferLimit);
         }
-        response.head.body.extend_from_slice(chunk);
+        body.extend_from_slice(chunk);
         Ok(chunk.len())
     }
 
@@ -229,7 +258,7 @@ impl ReplyHandles {
     /// Transfers a retained body to its requester with its byte charge.
     pub fn take_body(&mut self, handle: ResponseHandle) -> Option<Bytes> {
         let response = self.open.get_mut(&handle)?;
-        let body = std::mem::take(&mut response.head.body);
+        let body = std::mem::take(&mut response.head.as_mut()?.body);
         Some(self.buffers.transfer(body))
     }
 
@@ -250,7 +279,7 @@ impl ReplyHandles {
     /// A finished streaming response of `dispatch`.
     pub fn finished_stream(&self, dispatch: DispatchId) -> Option<ResponseHandle> {
         self.open.iter().find_map(|(handle, response)| {
-            (response.dispatch == dispatch && response.head.streaming && response.finished)
+            (response.dispatch == dispatch && response.streaming().is_some() && response.finished)
                 .then_some(*handle)
         })
     }
@@ -278,13 +307,15 @@ impl ReplyHandles {
     pub fn is_streaming(&self, handle: ResponseHandle) -> bool {
         self.open
             .get(&handle)
-            .is_some_and(|response| response.head.streaming && !response.finished)
+            .is_some_and(|response| response.streaming().is_some() && !response.finished)
     }
 }
 
 /// A response allocation, ownership or protocol refusal.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ResponseError {
+    #[error("requester disconnected")]
+    Cancelled,
     /// The handle is absent from this instance.
     #[error("no such response handle")]
     NoSuchHandle,

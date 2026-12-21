@@ -21,27 +21,27 @@ impl RequestStreams {
         let Some(response) = replies.get(handle) else {
             return ReplyOutput::Empty;
         };
-        if response.head.streaming && !response.finished {
+        if let Some(head) = response.streaming().filter(|_| !response.finished) {
             return ReplyOutput::Streaming((!attached).then(|| {
                 (
                     ReplyHead {
-                        status: response.head.status,
-                        headers: response.head.headers.clone(),
+                        status: head.status,
+                        headers: head.headers.clone(),
                     },
-                    response.body().into(),
+                    head.body.clone().into(),
                 )
             }));
         }
         let Some(body) = replies.take_body(handle) else {
             return ReplyOutput::Empty;
         };
-        let Some(response) = replies.take(handle) else {
+        let Some(head) = replies.take(handle).and_then(|response| response.head) else {
             return ReplyOutput::Empty;
         };
         ReplyOutput::Buffered(
             ReplyHead {
-                status: response.head.status,
-                headers: response.head.headers,
+                status: head.status,
+                headers: head.headers,
             },
             body,
         )

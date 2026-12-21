@@ -47,6 +47,31 @@ mod tests {
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
 
     #[test]
+    fn requester_loss_visible_at_slice_entry_precedes_response_quota_and_decode() {
+        let mut context = ctx();
+        Arc::get_mut(&mut context)
+            .expect("new context")
+            .configure_resources(isoplane_sandbox::wasm_sandbox::GuestResourceLimits {
+                response_handles: 0,
+                ..Default::default()
+            });
+        let scope = context.start_dispatch(1, 1);
+        let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
+        scope.attach_reply(transport.clone());
+        transport.cancel();
+        assert!(scope.request_cancellation());
+
+        let mut bindings = context.bindings();
+        bindings.begin_slice();
+        assert_eq!(bindings.call_sync(call("resp_new", &[], [1, 0, 0])), 0);
+        assert_eq!(
+            context.take_trap(),
+            None,
+            "a lost requester must not turn a cancelled response into a guest trap"
+        );
+    }
+
+    #[test]
     fn a_response_budget_refusal_cannot_publish_streaming_headers() {
         let mut context = ctx();
         Arc::get_mut(&mut context)
@@ -272,6 +297,7 @@ mod tests {
                     .take(handle as u32)
                     .expect("response")
                     .head
+                    .expect("the buffered head")
                     .body,
                 bytes
             );
@@ -310,7 +336,11 @@ mod tests {
             .streams()
             .take(h as u32)
             .expect("the response");
-        assert_eq!(r.head.status, 201, "the head is the guest's");
+        assert_eq!(
+            r.head.expect("the response head").status,
+            201,
+            "the head is the guest's"
+        );
         assert!(r.finished, "and it is finished");
     }
 }

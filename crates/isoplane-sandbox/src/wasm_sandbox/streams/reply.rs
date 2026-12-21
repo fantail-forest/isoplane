@@ -60,7 +60,7 @@ impl State {
         match &self.end {
             Some(ReplyEnd::Disconnected) => Err(StreamError::Cancelled),
             Some(ReplyEnd::Failed(error)) => Err(StreamError::Failed(error.clone())),
-            _ => Ok(()),
+            None | Some(ReplyEnd::Suppressed(_)) => Ok(()),
         }
     }
 
@@ -172,9 +172,8 @@ impl ReplyStream {
         }
     }
 
-    #[cfg(any(test, feature = "test-util"))]
     pub fn is_cancelled(&self) -> bool {
-        matches!(self.requested_end(), Some(ReplyEnd::Disconnected))
+        matches!(self.state.lock().end, Some(ReplyEnd::Disconnected))
     }
 
     pub(super) fn start(&self, head: &ResponseHead) -> Result<(), OperationError> {

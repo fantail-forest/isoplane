@@ -222,7 +222,7 @@ impl RequestStreams {
         };
         if let Some(stream) = exchange
             .reply()
-            .filter(|_| record.head.streaming && !record.finished)
+            .filter(|_| record.streaming().is_some() && !record.finished)
         {
             let bytes = table.copy_stream_payload(payload);
             drop(table);
@@ -237,6 +237,7 @@ impl RequestStreams {
         }
         let result = match table.write(*handle, payload) {
             Ok(n) => written(n),
+            Err(ResponseError::Cancelled) => Err(OperationError::Cancelled),
             Err(ResponseError::BufferLimit) => Err(OperationError::BufferLimit),
             Err(error) => Err(OperationError::Stream(format!("resp_write: {error}"))),
         };
@@ -248,17 +249,23 @@ impl RequestStreams {
     pub(super) fn start(
         &self,
         exchange: &Exchange,
+        cancellation_observed: bool,
         payload: &[u8],
         executor: Option<OperationExecutor>,
     ) -> Result<ResponseHandle, ResponseError> {
+        let stream = exchange.reply();
         let mut responses = self.replies.lock();
+        // A budget grace period by itself still permits a successful reply.
+        if cancellation_observed && stream.as_ref().is_some_and(|s| s.is_cancelled()) {
+            return responses.cancelled(exchange.dispatch);
+        }
         let handle = responses.open(exchange.dispatch, payload)?;
-        if let Some(stream) = exchange.reply() {
+        if let Some(stream) = stream {
             let response = responses
                 .get(handle)
                 .expect("inserted above while holding the table lock");
-            if response.head.streaming {
-                match stream.start(&response.head) {
+            if let Some(head) = response.streaming() {
+                match stream.start(head) {
                     Ok(()) => {
                         let body = responses
                             .take_body(handle)
@@ -268,7 +275,7 @@ impl RequestStreams {
                         }
                     }
                     // The requester left before the guest could observe cancellation.
-                    Err(OperationError::Cancelled) => {}
+                    Err(OperationError::Cancelled) => responses.discard_output(handle),
                     Err(error) => {
                         responses.take(handle);
                         tracing::warn!(

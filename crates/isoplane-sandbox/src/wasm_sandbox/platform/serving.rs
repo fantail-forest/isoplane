@@ -396,6 +396,7 @@ impl ServingPlatform {
         };
         match self.platform.streams().start(
             dispatch.exchange(),
+            dispatch.cancelled(),
             payload,
             self.platform
                 .context_for(&dispatch)
@@ -413,6 +414,7 @@ impl ServingPlatform {
     ) -> i64 {
         use crate::wasm_sandbox::streams::ResponseError;
         let code = match error {
+            ResponseError::Cancelled => return 0,
             ResponseError::Malformed(_)
             | ResponseError::NoSuchHandle
             | ResponseError::AlreadyFinished => {

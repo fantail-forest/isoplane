@@ -545,10 +545,9 @@ impl SessionVisitor {
     async fn visit(&mut self, method: &str, path: &str) -> Visit {
         let outcome = self.dispatch(method, path).await;
         let response = self.guest.response_of_outcome(outcome);
+        let head = response.head.as_ref().expect("the response head");
         let header = |wanted: &'static str| {
-            response
-                .head
-                .headers
+            head.headers
                 .iter()
                 .filter(|(name, _)| name.eq_ignore_ascii_case(wanted))
                 .map(|(_, value)| value.clone())
@@ -563,7 +562,7 @@ impl SessionVisitor {
             self.cookies.push((name.to_owned(), value.to_owned()));
         }
         Visit {
-            status: response.head.status,
+            status: head.status,
             location: header("location").into_iter().next(),
             body: String::from_utf8_lossy(&response.body()).into_owned(),
             left_work_pending: self
