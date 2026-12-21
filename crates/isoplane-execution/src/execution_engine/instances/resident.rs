@@ -335,7 +335,7 @@ impl ResidentInstance {
     }
 
     pub(super) fn memory_bytes(&self) -> u64 {
-        self.store.memory_len() as u64
+        self.store.memory_bytes()
     }
 
     pub(super) fn observe(

@@ -26,7 +26,7 @@ use super::{
 use isoplane_contracts::config::LifecycleTier;
 use isoplane_contracts::identity::InstanceId;
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 #[cfg(any(test, feature = "test-util"))]
@@ -93,7 +93,7 @@ pub struct Serving {
     released: tokio::sync::Notify,
     state_hint: AtomicU8,
     population: std::sync::OnceLock<Arc<StorePopulation>>,
-    bytes: AtomicUsize,
+    bytes: AtomicU64,
     parks: AtomicU64,
 }
 
@@ -113,8 +113,12 @@ impl Drop for Serving {
 
 impl InstanceStore {
     /// Consume a restored guest and bind its revocation scope once.
-    fn bind(guest: ResidentGuest, resources: Arc<InstancePlatform>, backing: Backing) -> Self {
-        let bytes = AtomicUsize::new(guest.memory_len());
+    fn bind(
+        guest: ResidentGuest,
+        bytes: u64,
+        resources: Arc<InstancePlatform>,
+        backing: Backing,
+    ) -> Self {
         let guest = Backend {
             guest,
             _backing: backing,
@@ -126,7 +130,7 @@ impl InstanceStore {
                 released: tokio::sync::Notify::new(),
                 population: Default::default(),
                 state_hint: AtomicU8::new(tier_as_u8(LifecycleTier::Parked)),
-                bytes,
+                bytes: AtomicU64::new(bytes),
                 parks: AtomicU64::new(0),
             },
         }
@@ -157,8 +161,8 @@ impl InstanceStore {
         tier_from_u8(self.content.state_hint.load(Ordering::Acquire))
     }
 
-    /// Size sampled at the last empty-stack boundary.
-    pub fn memory_len(&self) -> usize {
+    /// Initial linear memory and the high water mark of completed slices.
+    pub fn memory_bytes(&self) -> u64 {
         self.content.bytes.load(Ordering::Acquire)
     }
 
@@ -242,6 +246,13 @@ impl StoreGuard<'_> {
         };
         if !report.completion.instance_survives() || self.store.content.resources.has_trap() {
             self.store.discard();
+        } else {
+            // The report already sampled memory on the empty stack. Publish it
+            // before releasing the loan. Dropping an unused permit has no sample.
+            self.store
+                .content
+                .bytes
+                .fetch_max(report.memory_high_water_bytes, Ordering::Release);
         }
         Some(report)
     }
@@ -256,10 +267,6 @@ impl Drop for StoreGuard<'_> {
         let mut state = self.store.content.residence.lock();
         if matches!(*state, Residence::Running) {
             if let Some(guest) = self.guest.take() {
-                self.store
-                    .content
-                    .bytes
-                    .store(guest.guest.memory_len(), Ordering::Release);
                 *state = Residence::Parked(guest);
                 self.store.publish(LifecycleTier::Parked);
                 self.store.content.released.notify_waiters();

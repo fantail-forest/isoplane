@@ -184,8 +184,8 @@ fn an_activated_store_owns_one_charge_until_revocation_and_a_capacity_miss_can_r
     drop(next);
     drop(lease);
     assert_eq!(
-        restored.memory_len(),
-        2 * isoplane_contracts::guest::WASM_PAGE_SIZE
+        restored.memory_bytes(),
+        2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64
     );
     drop(restored);
     assert_eq!(charged2.load(Ordering::Relaxed), 1);
@@ -242,8 +242,8 @@ fn a_transient_grant_read_can_recover_before_entering_the_guest() {
     let (mut reservation, resources, _) = request(&lease);
     let live = WasmSandbox::activate(&lease, &mut reservation, None).unwrap();
     assert_eq!(
-        live.memory_len(),
-        2 * isoplane_contracts::guest::WASM_PAGE_SIZE
+        live.memory_bytes(),
+        2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64
     );
     assert_eq!(resources.bindings.load(Ordering::Relaxed), 1);
 }
@@ -302,8 +302,8 @@ fn a_prefetched_mapping_can_only_serve_its_issuing_publication() {
     let (mut fresh, _, _) = request(&other);
     let live = WasmSandbox::activate(&other, &mut fresh, Some(owned)).unwrap();
     assert_eq!(
-        live.memory_len(),
-        2 * isoplane_contracts::guest::WASM_PAGE_SIZE
+        live.memory_bytes(),
+        2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64
     );
 }
 
@@ -367,8 +367,8 @@ fn a_quarantined_mapping_cannot_be_rebound_or_replaced_by_identical_bytes_from_a
     let live = WasmSandbox::activate(&lease, &mut fresh, None).unwrap();
     assert_eq!(attempts.load(Ordering::Relaxed), 2);
     assert_eq!(
-        live.memory_len(),
-        2 * isoplane_contracts::guest::WASM_PAGE_SIZE
+        live.memory_bytes(),
+        2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64
     );
 }
 

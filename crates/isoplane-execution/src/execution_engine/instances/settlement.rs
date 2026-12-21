@@ -76,19 +76,15 @@ impl SettlementLease<'_> {
     /// Recheck the sandbox's last empty-stack measurement on every return.
     /// Memory cannot shrink. An instance at its ceiling may finish admitted
     /// requests but cannot be reused or take any pending joins.
-    pub(in crate::execution_engine) fn observe_memory(&self, high_water: u64) {
+    pub(in crate::execution_engine) fn observe_memory(&self) {
         let slot = self.0.slot;
-        if slot.state() == LifecycleTier::Discarded {
-            return;
-        }
-        let bytes = high_water.max(slot.memory_bytes());
-        if bytes < slot.memory_limit() || !slot.retire() {
+        if slot.state() == LifecycleTier::Discarded || slot.below_memory_limit() || !slot.retire() {
             return;
         }
         #[cfg(any(test, feature = "test-util"))]
         self.0.manager.metrics.count(Count::MemoryRetirement);
         tracing::info!(tenant=%slot.tenant(),instance=%slot.id(),
-            memory_mib=bytes>>20,limit_mib=slot.memory_limit()>>20,
+            memory_mib=slot.memory_bytes()>>20,limit_mib=slot.memory_limit()>>20,
             "instance reached its memory limit and will retire after active requests");
     }
 }

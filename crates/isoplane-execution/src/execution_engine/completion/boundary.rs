@@ -37,6 +37,7 @@ impl InvocationCompletion {
             Ok(slice) => slice,
         };
         owner.add_slice(&report);
+        slot.observe_memory();
         if !owner.is_request() {
             slot.background()
                 .charge(Duration::from_nanos(report.occupancy_ns));
@@ -45,7 +46,6 @@ impl InvocationCompletion {
                 .report(owner.entry.tenant(), owner.entry.revision());
             return disposition;
         }
-        slot.observe_memory(report.memory_high_water_bytes);
         self.settle_request(owner, slot, report)
     }
 
@@ -289,7 +289,6 @@ impl InvocationCompletion {
         };
         owner.select(reason, status);
         let reuse = if completion.instance_survives() {
-            slot.observe_memory(report.memory_high_water_bytes);
             Reuse::Eligible
         } else {
             slot.discard_store();

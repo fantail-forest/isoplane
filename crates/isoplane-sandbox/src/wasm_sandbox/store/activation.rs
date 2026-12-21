@@ -72,7 +72,7 @@ pub(super) enum ResidentGuest {
 }
 
 impl ResidentGuest {
-    pub(super) fn memory_len(&self) -> usize {
+    fn memory_len(&self) -> usize {
         match self {
             Self::Prepared(state) => state.memory_len(),
             #[cfg(feature = "local-debug")]
@@ -135,7 +135,8 @@ impl InstanceStore {
         open: impl FnOnce(ServingPlatform) -> Result<ResidentGuest, ActivationError>,
     ) -> Result<Self, ActivationError> {
         let guest = open(request.bind(lease)?)?;
-        if guest.memory_len() as u64 > lease.policy.memory_max_bytes() {
+        let bytes = guest.memory_len() as u64;
+        if bytes > lease.policy.memory_max_bytes() {
             return Err(ActivationError::MemoryLimit);
         }
         let charge = request.backing.take().ok_or_else(|| {
@@ -143,6 +144,7 @@ impl InstanceStore {
         })?;
         Ok(Self::bind(
             guest,
+            bytes,
             request.resources.clone(),
             Backing::Leased {
                 _image: lease.clone(),
@@ -158,7 +160,13 @@ impl InstanceStore {
         resources: Arc<InstancePlatform>,
         guest: Box<dyn super::StoreBackend + Send>,
     ) -> Self {
-        Self::bind(ResidentGuest::Fixture(guest), resources, Backing::Fixture)
+        let bytes = guest.memory_len() as u64;
+        Self::bind(
+            ResidentGuest::Fixture(guest),
+            bytes,
+            resources,
+            Backing::Fixture,
+        )
     }
 }
 
