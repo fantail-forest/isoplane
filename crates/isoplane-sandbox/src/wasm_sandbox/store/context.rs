@@ -176,6 +176,12 @@ impl StoreState {
         state
     }
 
+    pub(in crate::wasm_sandbox) fn verification(cfg: &SandboxProfile, memory_limit: u64) -> Self {
+        let mut state = Self::unbound(cfg, memory_limit);
+        state.limits.initializing = true;
+        state
+    }
+
     pub(crate) fn unbound(cfg: &SandboxProfile, memory_limit: u64) -> Self {
         let mut limits = Limits::new(cfg);
         limits.ceiling_bytes = isoplane_contracts::config::memory_ceiling_bytes(memory_limit)
@@ -272,8 +278,8 @@ impl StoreState {
         Ok(())
     }
 
-    pub(in crate::wasm_sandbox) fn detach(&mut self) {
-        self.platform = None;
+    pub(super) fn detach(&mut self) -> Option<PlatformAbstractionLayer> {
+        self.platform.take()
     }
 }
 

@@ -6,8 +6,8 @@ use super::{context::StoreState, PrivateStore};
 use crate::wasm_sandbox::platform::{InitializationBindings, PlatformServices};
 use crate::wasm_sandbox::{
     api::ActivationError,
-    image::{ImageResources, MappedMemory, MappedState, TemplateImage},
-    platform::{InitializationPlatform, PlatformAbstractionLayer, Services},
+    image::{ImageResources, TemplateImage},
+    platform::{PlatformAbstractionLayer, Services},
     runtime::StoreRuntime,
 };
 use std::sync::Arc;
@@ -23,35 +23,17 @@ pub(super) fn bind(
     Ok(runtime.bind(platform))
 }
 
-fn map(
-    runtime: &Arc<StoreRuntime>,
-    template: &TemplateImage,
-    services: Services,
-) -> Result<MappedState, ActivationError> {
-    template.map(runtime, |runtime, resources| {
-        bind(runtime, resources, services)
-    })
-}
-
 impl PrivateStore {
     pub(super) fn restore(
         runtime: &Arc<StoreRuntime>,
         template: &TemplateImage,
         services: Services,
     ) -> Result<Self, ActivationError> {
-        let mapping = map(runtime, template, services)?;
+        let mapping = template.map(runtime, |runtime, resources| {
+            bind(runtime, resources, services)
+        })?;
         Ok(Self::from_mapping(runtime, mapping))
     }
-}
-
-/// Verify with the same bindings as initialization. A probe has no
-/// operation channel and the caller receives no guest entry points.
-pub(in crate::wasm_sandbox) fn probe(
-    runtime: &Arc<StoreRuntime>,
-    template: &TemplateImage,
-    bindings: InitializationPlatform,
-) -> Result<MappedMemory, ActivationError> {
-    Ok(map(runtime, template, Services::Initialization(bindings))?.into_memory())
 }
 
 #[cfg(any(test, feature = "test-util"))]

@@ -33,6 +33,7 @@ mod connector;
 pub use connector::{ConnectionOwner, Connector, DnsError, Resolver};
 
 mod capture;
+pub(super) use capture::InitializationRecord;
 pub use capture::{
     CaptureError, InitializationStep, InitializationTurn, PreparationCompletion, PreparationId,
 };

@@ -1,15 +1,14 @@
 //! Execution state of one private store. Only a completed initializer can
 //! surrender its mapping, and that handoff drops the callable guest exports.
 use crate::wasm_sandbox::{
-    api::{CaptureError, Completion},
+    api::{CaptureError, Completion, InitializationRecord},
     image::{MappedMemory, MappedState},
     runtime::StoreRuntime,
-    Result,
 };
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{
     entry::{Entry, SliceExecutor},
-    CapturedState, RemainingBudget, SliceReport,
+    CapturedState, RemainingBudget, Result, SliceReport,
 };
 use std::sync::Arc;
 
@@ -24,6 +23,7 @@ pub struct PrivateStore {
     pub(super) last_violation: Option<&'static str>,
 }
 
+#[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::lifecycle::CapabilityCount;
 
 impl PrivateStore {
@@ -45,7 +45,16 @@ impl PrivateStore {
         self.mapping.pages().backing_failed()
     }
 
-    pub(super) fn into_capture_memory(self) -> std::result::Result<MappedMemory, CaptureError> {
+    pub(super) fn initialization_failure(&self, detail: String) -> String {
+        match self.mapping.context().platform() {
+            Some(host) => host.initialization_failure(detail),
+            None => detail,
+        }
+    }
+
+    pub(super) fn into_capture(
+        mut self,
+    ) -> std::result::Result<(MappedMemory, InitializationRecord), CaptureError> {
         // A self-contained module without an initializer has no guest turn.
         if self.discarded.is_some()
             || self.mapping.context().wasm_depth != 0
@@ -56,7 +65,15 @@ impl PrivateStore {
                 "capture requires completed initialization",
             ));
         }
-        Ok(self.mapping.into_memory())
+        let record = self
+            .mapping
+            .context_mut()
+            .detach()
+            .ok_or(CaptureError::InvalidRequest(
+                "capture requires a bound initializer",
+            ))?
+            .finish_initialization()?;
+        Ok((self.mapping.into_memory(), record))
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -71,6 +88,7 @@ impl PrivateStore {
         Ok(self.mapping.pages_mut())
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub fn initialization_pal_calls(&self) -> Result<Vec<CapabilityCount>> {
         self.mapping
             .context()

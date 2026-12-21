@@ -71,6 +71,11 @@ impl StoreRuntime {
         StoreState::unbound(&self.profile, bytes)
     }
 
+    /// Verification uses the initialization ceiling with no live services.
+    pub(super) fn verification(&self, bytes: u64) -> StoreState {
+        StoreState::verification(&self.profile, bytes)
+    }
+
     pub(super) fn bind(&self, platform: PlatformAbstractionLayer) -> StoreState {
         StoreState::with_platform(platform, &self.profile)
     }

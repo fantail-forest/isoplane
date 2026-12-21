@@ -71,7 +71,7 @@ fn discard_pages(mapping: &mut MappedState) -> Result<()> {
     );
     #[cfg(target_os = "linux")]
     mapping.discard_private_pages()?;
-    mapping.context_mut().detach();
+    drop(mapping.context_mut().detach());
     Ok(())
 }
 

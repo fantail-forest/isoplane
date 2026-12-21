@@ -3,9 +3,8 @@
 pub(super) mod mutable;
 use super::format::{ImageReader, LayerKind, PreparedIdentity, PreparedTemplate};
 use crate::wasm_sandbox::{
-    api::{ActivationError, CaptureError},
+    api::{ActivationError, CaptureError, InitializationRecord},
     image::MappedMemory,
-    platform::InitializationPlatform,
     RestoredImage, TemplateImage,
 };
 use isoplane_contracts::lifecycle::CapabilityCount;
@@ -24,9 +23,7 @@ pub(in crate::wasm_sandbox) struct CaptureState {
     source: CaptureBasis,
     identity: PreparedIdentity,
     memory: MappedMemory,
-    bindings: InitializationPlatform,
-    resources: isoplane_contracts::guest::native_io::PreparedResources,
-    calls: Vec<CapabilityCount>,
+    record: InitializationRecord,
 }
 
 impl CaptureState {
@@ -34,18 +31,14 @@ impl CaptureState {
         source: CaptureBasis,
         identity: PreparedIdentity,
         memory: MappedMemory,
-        bindings: InitializationPlatform,
-        calls: Vec<CapabilityCount>,
-    ) -> Result<Self, CaptureError> {
-        let resources = bindings.resources()?;
-        Ok(Self {
+        record: InitializationRecord,
+    ) -> Self {
+        Self {
             source,
             identity,
             memory,
-            bindings,
-            calls,
-            resources,
-        })
+            record,
+        }
     }
 }
 
@@ -72,12 +65,9 @@ impl TemplateImage {
         mut state: CaptureState,
         reader: ImageReader<'_>,
         storage: &Path,
-        probe: impl FnOnce(
-            &TemplateImage,
-            InitializationPlatform,
-        ) -> Result<MappedMemory, ActivationError>,
+        probe: impl FnOnce(&TemplateImage, u64) -> Result<MappedMemory, ActivationError>,
     ) -> Result<VerifiedCapture, CaptureError> {
-        let resources = state.resources;
+        let resources = state.record.resources;
         let guest = &mut state.memory;
         let target = reader.target();
         let template = guest.template().clone();
@@ -103,8 +93,8 @@ impl TemplateImage {
         let restored = reader
             .product(&prepared, base, storage)
             .map_err(|e| CaptureError::mapping(e.into()))?;
-        let mut probe =
-            probe(&restored.template, state.bindings.probe()).map_err(CaptureError::activation)?;
+        let mut probe = probe(&restored.template, state.record.memory_limit_bytes)
+            .map_err(CaptureError::activation)?;
         let equal = probe.memory() == guest.memory();
         if guest.backing_failed() || probe.backing_failed() {
             return Err(CaptureError::StorageFault);
@@ -123,8 +113,8 @@ impl TemplateImage {
         Ok(VerifiedCapture {
             prepared,
             restored,
-            pal_calls: state.calls,
-            logs: state.bindings.logs(),
+            pal_calls: state.record.calls,
+            logs: state.record.logs,
         })
     }
 }

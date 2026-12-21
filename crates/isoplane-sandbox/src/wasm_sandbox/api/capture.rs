@@ -2,6 +2,15 @@
 //! files or a scoped native-operation table.
 use isoplane_contracts::{guest::result::ResultRecord, identity::InstanceId};
 
+/// The data that survives private initialization. No store, service handles,
+/// settings source or operation scope can travel to the image encoder.
+pub(in crate::wasm_sandbox) struct InitializationRecord {
+    pub memory_limit_bytes: u64,
+    pub resources: isoplane_contracts::guest::native_io::PreparedResources,
+    pub calls: Vec<isoplane_contracts::lifecycle::CapabilityCount>,
+    pub logs: Vec<String>,
+}
+
 /// Preparation failures classified independently of guest error text.
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {

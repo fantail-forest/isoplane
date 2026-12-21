@@ -10,7 +10,7 @@ use crate::wasm_sandbox::{
         capture::{CaptureBasis, CaptureState},
         format::PreparedIdentity,
     },
-    platform::InitializationPlatform,
+    platform::{InitializationPlatform, Services},
     runtime::StoreRuntime,
     Completion, ExecutionLimit, GuestTrap, SliceReport, TemplateImage,
 };
@@ -37,7 +37,6 @@ pub struct Initializing {
     identity: PreparedIdentity,
     source: CaptureBasis,
     guest: PrivateStore,
-    bindings: InitializationPlatform,
     boundary: Boundary,
 }
 
@@ -94,12 +93,8 @@ impl InstanceStore<Initializing> {
         source: CaptureBasis,
         bindings: InitializationPlatform,
     ) -> Result<Self, CaptureError> {
-        let guest = PrivateStore::restore(
-            runtime,
-            &template,
-            crate::wasm_sandbox::platform::Services::Initialization(bindings.clone()),
-        )
-        .map_err(CaptureError::activation)?;
+        let guest = PrivateStore::restore(runtime, &template, Services::Initialization(bindings))
+            .map_err(CaptureError::activation)?;
         let boundary = match &source {
             CaptureBasis::Runtime
                 if !template.has_initialize() || !guest.has_initialize_runtime() =>
@@ -130,7 +125,6 @@ impl InstanceStore<Initializing> {
                 identity,
                 source,
                 guest,
-                bindings,
                 boundary,
             },
         })
@@ -196,12 +190,13 @@ impl InstanceStore<Initializing> {
                 "capture requires completed initialization",
             ));
         }
-        let calls = state
-            .guest
-            .initialization_pal_calls()
-            .map_err(CaptureError::mapping)?;
-        let memory = state.guest.into_capture_memory()?;
-        CaptureState::seal(state.source, state.identity, memory, state.bindings, calls)
+        let (memory, record) = state.guest.into_capture()?;
+        Ok(CaptureState::seal(
+            state.source,
+            state.identity,
+            memory,
+            record,
+        ))
     }
 }
 
@@ -253,7 +248,7 @@ impl Initializing {
             .unwrap_or_else(|| "initializer did not return successfully".into());
         CaptureError::Initialization {
             completion: report.completion,
-            detail: self.bindings.failure(detail),
+            detail: self.guest.initialization_failure(detail),
         }
     }
 }

@@ -1,7 +1,6 @@
 //! Store exclusivity. No scheduler operation can borrow the guest's memory.
 mod activation;
 mod bindings;
-pub(super) use bindings::probe;
 mod lease;
 pub use activation::StoreRequest;
 #[cfg(any(test, feature = "test-util"))]
