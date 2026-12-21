@@ -31,7 +31,7 @@ pub(super) struct WaitingStart {
 impl WaitingStart {
     /// Relinquish the backlog place before
     /// transferring ownership to a resident or to terminal settlement.
-    fn release(self) -> Box<UnstartedInvocation> {
+    pub(super) fn release(self) -> Box<UnstartedInvocation> {
         self.job
     }
 }
@@ -58,10 +58,6 @@ impl Selection {
         }
     }
 
-    pub(super) fn application(&self) -> &str {
-        &self.waiting().revision().app
-    }
-
     pub(super) fn recovery(&self) -> Option<TurnRecovery> {
         match self.waiting() {
             Visit::Dispatch(start) => Some(start.job.recovery()),
@@ -83,7 +79,7 @@ impl Selection {
 }
 
 impl Waiting {
-    fn revision(&self) -> &Revision {
+    pub(super) fn revision(&self) -> &Revision {
         match self {
             Self::Dispatch(start) => start.job.revision(),
             Self::Wake(wake) => wake.handle().revision(),

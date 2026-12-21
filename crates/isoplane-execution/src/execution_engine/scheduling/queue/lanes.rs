@@ -6,7 +6,8 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::{ScheduledInvocation, Selection, UnstartedInvocation, WakeReservation};
+use super::super::worker_turns::WaitingStart;
+use super::{Grant, ScheduledInvocation, Selection, UnstartedInvocation, Waiting, WakeReservation};
 
 struct QueuedStart {
     scheduled: ScheduledInvocation,
@@ -22,27 +23,49 @@ struct QueuedWake {
 struct Application {
     wakes: VecDeque<QueuedWake>,
     dispatches: VecDeque<QueuedStart>,
+    // An issued grant still belongs to this lane. Only the ordinary
+    // dispatch backlog may lend a place to another application.
+    granted_starts: VecDeque<(WaitingStart, Grant)>,
+    granted_wakes: VecDeque<(WakeReservation, Grant)>,
     running: usize,
     last_was_wake: bool,
     ticket: u64,
 }
 
 impl Application {
+    fn has_starts(&self) -> bool {
+        !self.dispatches.is_empty() || !self.granted_starts.is_empty()
+    }
+
     fn runnable(&self) -> bool {
-        !(self.wakes.is_empty() && self.dispatches.is_empty())
+        self.has_starts() || !self.wakes.is_empty() || !self.granted_wakes.is_empty()
     }
 
     fn take(&mut self) -> Option<Selection> {
-        if !self.last_was_wake || self.dispatches.is_empty() {
-            if let Some(wake) = self.wakes.pop_front() {
+        if !self.last_was_wake || !self.has_starts() {
+            let wake = self
+                .granted_wakes
+                .pop_front()
+                .map(|(wake, grant)| Selection::Resumed(Waiting::Wake(wake), grant))
+                .or_else(|| {
+                    self.wakes
+                        .pop_front()
+                        .map(|queued| Selection::wake(queued.reservation))
+                });
+            if wake.is_some() {
                 self.last_was_wake = true;
-                return Some(Selection::wake(wake.reservation));
+                return wake;
             }
         }
         self.last_was_wake = false;
-        self.dispatches
+        self.granted_starts
             .pop_front()
-            .map(|queued| Selection::dispatch(queued.scheduled.job, queued.place))
+            .map(|(start, grant)| Selection::Resumed(Waiting::Dispatch(start), grant))
+            .or_else(|| {
+                self.dispatches
+                    .pop_front()
+                    .map(|queued| Selection::dispatch(queued.scheduled.job, queued.place))
+            })
     }
 }
 
@@ -160,29 +183,20 @@ impl ApplicationTurns {
             });
     }
 
-    pub(super) fn select(
-        &mut self,
-        worker: usize,
-        granted: Option<Selection>,
-    ) -> Option<Selection> {
-        // Grants were ordered at the original fair selection. Account the
-        // running turn only while a worker is actually assigned to it.
-        let (app, selected) = if let Some(ready) = granted {
-            let app: Arc<str> = Arc::from(ready.application());
-            let queue = self.apps.entry(app.clone()).or_default();
-            if queue.runnable() {
-                self.ready.remove(&(queue.running, queue.ticket));
-            }
-            (app, ready)
-        } else {
-            // Every waiting start already owns a returning queue place.
-            // Wakes have an independent bound of one reservation per store.
-            // Applying the start cap to both can strand a runnable instance.
-            let (_, app) = self.ready.pop_first()?;
-            let selected = self.apps.get_mut(&app)?.take()?;
-            (app, selected)
-        };
+    /// Becoming runnable again changes the fairness decision. Preserve
+    /// the existing capacity lease without bypassing a less represented peer.
+    pub(super) fn resume(&mut self, work: Waiting, grant: Grant) {
+        let lane = self.queue_for(&work.revision().app);
+        match work {
+            Waiting::Dispatch(start) => lane.granted_starts.push_back((start, grant)),
+            Waiting::Wake(wake) => lane.granted_wakes.push_back((wake, grant)),
+        }
+    }
+
+    pub(super) fn select(&mut self, worker: usize) -> Option<Selection> {
+        let (_, app) = self.ready.pop_first()?;
         let queue = self.apps.get_mut(&app)?;
+        let selected = queue.take()?;
         queue.running += 1;
         if queue.runnable() {
             queue.ticket = self.next_ticket;
@@ -243,15 +257,26 @@ impl ApplicationTurns {
         self.ready.clear();
         std::mem::take(&mut self.apps)
             .into_values()
-            .flat_map(|lane| lane.dispatches)
-            .map(|queued| *queued.scheduled.job)
+            .flat_map(|lane| {
+                let starts = lane
+                    .dispatches
+                    .into_iter()
+                    .map(|queued| *queued.scheduled.job);
+                let granted = lane
+                    .granted_starts
+                    .into_iter()
+                    .map(|(start, _)| *start.release());
+                starts.chain(granted)
+            })
     }
 
     #[cfg(test)]
     pub(super) fn depth(&self) -> usize {
         self.apps
             .values()
-            .map(|a| a.wakes.len() + a.dispatches.len())
+            .map(|a| {
+                a.wakes.len() + a.dispatches.len() + a.granted_wakes.len() + a.granted_starts.len()
+            })
             .sum()
     }
 }

@@ -18,10 +18,7 @@ use crate::execution_engine::{
 use isoplane_contracts::dispatch::Cancellation;
 use lanes::ApplicationTurns;
 use parking_lot::{Condvar, Mutex};
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// The queue decides only whether a start can wait. The scheduler
@@ -62,7 +59,8 @@ impl Drop for RunningTurn<'_> {
 
 struct QueueState {
     lanes: ApplicationTurns,
-    grants: PendingTurns,
+    pending: HashMap<TurnTicket, Waiting>,
+    next_ticket: u64,
     closed: bool,
     handoff: Option<usize>,
     #[cfg(test)]
@@ -71,46 +69,6 @@ struct QueueState {
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub(super) struct TurnTicket(u64);
-
-#[derive(Default)]
-struct PendingTurns {
-    next: u64,
-    pending: HashMap<TurnTicket, Waiting>,
-    granted: VecDeque<Selection>,
-}
-
-impl PendingTurns {
-    fn defer(&mut self, work: Waiting) -> Result<TurnTicket, Visit> {
-        let ticket = TurnTicket(self.next);
-        let Some(next) = self.next.checked_add(1) else {
-            return Err(work.release());
-        };
-        self.next = next;
-        self.pending.insert(ticket, work);
-        Ok(ticket)
-    }
-
-    fn resolve(&mut self, ticket: TurnTicket, grant: Grant) -> Result<(), Grant> {
-        let Some(work) = self.pending.remove(&ticket) else {
-            return Err(grant);
-        };
-        self.granted.push_back(Selection::Resumed(work, grant));
-        Ok(())
-    }
-
-    fn next_ready(&mut self) -> Option<Selection> {
-        self.granted.pop_front()
-    }
-
-    fn drain_into(self, stopped: &mut Vec<UnstartedInvocation>) {
-        let waiting = self.pending.into_values().map(Waiting::release);
-        for visit in waiting.chain(self.granted.into_iter().map(Selection::release)) {
-            if let Visit::Dispatch(job) = visit {
-                stopped.push(*job);
-            }
-        }
-    }
-}
 
 struct QueuePlaces {
     queue: Arc<ReadyQueue>,
@@ -159,7 +117,8 @@ impl ReadyQueue {
             available: Condvar::new(),
             handoffs: (0..workers).map(|_| Arc::default()).collect(),
             state: Mutex::new(QueueState {
-                grants: PendingTurns::default(),
+                pending: HashMap::new(),
+                next_ticket: 0,
                 lanes: ApplicationTurns::new(workers),
                 closed: false,
                 handoff: None,
@@ -293,6 +252,8 @@ impl ReadyQueue {
 
     #[cfg(test)]
     pub(super) fn pop(&self, worker: usize) -> Option<Visit> {
+        // Test drivers may request another visit without a RunningTurn guard.
+        self.job_done(worker);
         self.select(worker).map(Selection::release)
     }
 
@@ -308,12 +269,9 @@ impl ReadyQueue {
     }
 
     fn select(&self, worker: usize) -> Option<Selection> {
-        clear_observation();
         let mut state = self.state.lock();
-        state.lanes.finish(worker);
         loop {
-            let granted = state.grants.next_ready();
-            if let Some(selected) = state.lanes.select(worker, granted) {
+            if let Some(selected) = state.lanes.select(worker) {
                 self.update_handoff(&mut state);
                 return Some(selected);
             }
@@ -341,12 +299,16 @@ impl ReadyQueue {
 
     pub(super) fn drain_stopped(&self) -> Vec<UnstartedInvocation> {
         let mut state = self.state.lock();
-        let grants = std::mem::take(&mut state.grants);
+        let pending = std::mem::take(&mut state.pending);
         let queued = state.lanes.drain();
         drop(state);
-        let mut unstarted: Vec<_> = queued.collect();
-        grants.drain_into(&mut unstarted);
-        unstarted
+        let waiting = pending
+            .into_values()
+            .filter_map(|work| match work.release() {
+                Visit::Dispatch(job) => Some(*job),
+                Visit::Wake(_) => None,
+            });
+        queued.chain(waiting).collect()
     }
 
     #[cfg(test)]
@@ -359,7 +321,13 @@ impl ReadyQueue {
         if state.closed {
             return Err(work.release());
         }
-        state.grants.defer(work)
+        let ticket = TurnTicket(state.next_ticket);
+        let Some(next) = state.next_ticket.checked_add(1) else {
+            return Err(work.release());
+        };
+        state.next_ticket = next;
+        state.pending.insert(ticket, work);
+        Ok(ticket)
     }
 
     pub(super) fn resume(&self, ticket: TurnTicket, grant: Grant) {
@@ -367,12 +335,13 @@ impl ReadyQueue {
         if state.closed {
             return;
         }
-        // Releasing a late capacity grant can wake another waiter.
-        let result = state.grants.resolve(ticket, grant);
+        let Some(work) = state.pending.remove(&ticket) else {
+            return;
+        };
+        state.lanes.resume(work, grant);
+        self.update_handoff(&mut state);
         drop(state);
-        if result.is_ok() {
-            self.available.notify_one();
-        }
+        self.available.notify_one();
     }
 }
 

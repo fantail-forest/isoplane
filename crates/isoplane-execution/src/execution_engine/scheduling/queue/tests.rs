@@ -211,6 +211,45 @@ fn a_sole_application_uses_every_worker_and_only_a_waiting_peer_requests_a_hando
 }
 
 #[test]
+fn a_resumed_wake_yields_to_an_application_with_no_worker() {
+    use crate::execution_engine::scheduling::worker_turns::TurnGrant;
+    use isoplane_contracts::capacity::CapacityLease;
+
+    let queue = Arc::new(ReadyQueue::new(2, 2));
+    let slot = a_slot();
+    let submit = |app| {
+        let job = job_on(std::sync::mpsc::sync_channel(1).0, 1, app);
+        assert!(queue
+            .push_dispatch(ScheduledInvocation::waiting(job))
+            .is_ok());
+    };
+    submit(&slot.revision().app);
+    let (_active, _first) = queue.take_turn(0).unwrap();
+
+    // A wake for the running application has to await its worker grant.
+    assert_eq!(queue.push_wake(&slot.wake_handle()), ScheduleResult::Queued);
+    let (Selection::New(work), second) = queue.take_turn(1).unwrap() else {
+        panic!("expected a new wake");
+    };
+    let ticket = queue.defer(work).ok().expect("deferred wake");
+    drop(second);
+    queue.resume(ticket, Ok(TurnGrant::Wake(CapacityLease::hold(()))));
+    submit("idle-peer");
+    queue.close();
+
+    let Some(Visit::Dispatch(job)) = queue.pop(1) else {
+        panic!("a resumed wake took both workers ahead of the waiting peer");
+    };
+    assert_eq!(job.revision().app, "idle-peer");
+    queue.job_done(1);
+    let Some(Visit::Wake(wake)) = queue.pop(1) else {
+        panic!("the reserved wake was lost");
+    };
+    assert_eq!(wake.handle().id(), slot.id());
+    queue.job_done(1);
+}
+
+#[test]
 fn a_signal_preserves_the_ready_record_and_distinguishes_closed_and_stale() {
     use crate::execution_engine::scheduling::notifications::ScheduleNotification;
     let queue = Arc::new(ReadyQueue::new(1, 1));
