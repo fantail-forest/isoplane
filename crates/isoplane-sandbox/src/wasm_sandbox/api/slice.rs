@@ -1,7 +1,8 @@
 use super::GuestFailure;
 use isoplane_contracts::guest::status::PollStatus;
+use isoplane_contracts::identity::DispatchId;
 
-use isoplane_contracts::guest::{invocation::DispatchRecord, result::ResultRecord};
+use isoplane_contracts::guest::{invocation::GuestDispatch, result::ResultRecord};
 
 /// A refusal before transfer of guest work. Only a busy store can be retried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -17,14 +18,14 @@ pub enum EntryError {
 /// The execution owner selects an entry and supplies the remaining budget.
 /// A wake retains the dispatch to which the completed operation belongs.
 pub enum SliceEntry<'work> {
-    Start(&'work DispatchRecord),
+    Start(&'work GuestDispatch),
     /// Instance work uses the guest's reserved background dispatch.
     Background {
         operation: u64,
         result: &'work ResultRecord,
     },
     Resume {
-        dispatch: u64,
+        dispatch: DispatchId,
         operation: u64,
         result: &'work ResultRecord,
     },

@@ -1,8 +1,9 @@
+use isoplane_contracts::identity::DispatchId;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::bindings::{Recorder, TestBindings};
-use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::invocation::{DispatchKind, GuestDispatch, HttpRequest};
 pub use isoplane_fixtures::GuestRuntime;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{PrivateStore, StoreBackend, TemplateImage},
@@ -186,9 +187,9 @@ impl Request {
         self
     }
 
-    pub fn record(&self) -> DispatchRecord {
-        DispatchRecord {
-            dispatch_id: 1,
+    pub fn record(&self) -> GuestDispatch {
+        GuestDispatch {
+            dispatch_id: DispatchId::from_number(1),
             kind: DispatchKind::Http(HttpRequest {
                 method: self.method.into(),
                 url: format!("https://probe.test{}", self.path),
@@ -240,14 +241,14 @@ impl Request {
                 let mut slices = recorder.ready_slices.lock();
                 slices
                     .iter()
-                    .position(|(dispatch, _)| *dispatch == record.dispatch_id)
+                    .position(|(dispatch, _)| *dispatch == record.dispatch_id.number())
                     .and_then(|index| slices.remove(index))
             };
             let Some((dispatch, future)) = requested else {
                 break;
             };
             outcome = instance.wake(
-                dispatch,
+                DispatchId::from_number(dispatch),
                 future,
                 &isoplane_contracts::guest::result::ResultRecord::Ok(Vec::new()),
                 budget(),

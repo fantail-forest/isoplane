@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 use std::sync::Arc;
 
 use super::{failure::HostFailure, BoundaryAction, InvocationCompletion};
@@ -45,7 +46,7 @@ impl InvocationCompletion {
     pub(super) fn fail_dispatch(
         &self,
         slot: &SettlementLease<'_>,
-        dispatch: u64,
+        dispatch: DispatchId,
         failure: HostFailure,
     ) {
         let Some(owner) = slot.owner(dispatch) else {
@@ -57,7 +58,7 @@ impl InvocationCompletion {
 
     /// Teardown of an instance already chosen for disposal needs no
     /// coordination with the warm pool.
-    pub(super) fn detach(&self, slot: &SettlementLease<'_>, did: u64) {
+    pub(super) fn detach(&self, slot: &SettlementLease<'_>, did: DispatchId) {
         let removal = slot.detach(did);
         drop(self.close_scope(slot, did, removal, None));
     }
@@ -65,7 +66,7 @@ impl InvocationCompletion {
     fn close_scope(
         &self,
         slot: &SettlementLease<'_>,
-        did: u64,
+        did: DispatchId,
         removal: Removal,
         keep: Option<operations::RetainedOperations>,
     ) -> EndedDispatch {
@@ -104,7 +105,7 @@ impl InvocationCompletion {
         self: &Arc<Self>,
         slot: &SettlementLease<'_>,
         entry: &Arc<Registration>,
-        did: u64,
+        did: DispatchId,
         reuse: Reuse,
     ) -> BoundaryAction {
         self.release(slot, entry, did, reuse, None)
@@ -114,7 +115,7 @@ impl InvocationCompletion {
         self: &Arc<Self>,
         slot: &SettlementLease<'_>,
         entry: &Arc<Registration>,
-        did: u64,
+        did: DispatchId,
         reuse: Reuse,
         keep: Option<operations::RetainedOperations>,
     ) -> BoundaryAction {

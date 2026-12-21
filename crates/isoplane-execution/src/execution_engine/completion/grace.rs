@@ -1,5 +1,6 @@
 #[cfg(any(test, feature = "test-util"))]
 use crate::execution_engine::accounting::statistics::Count;
+use isoplane_contracts::identity::DispatchId;
 use std::sync::Arc;
 
 use super::{failure::HostFailure, InvocationCompletion};
@@ -58,7 +59,7 @@ impl InvocationCompletion {
         true
     }
 
-    fn fail_grace_expired(&self, slot: &SettlementLease<'_>, dispatch: u64) {
+    fn fail_grace_expired(&self, slot: &SettlementLease<'_>, dispatch: DispatchId) {
         #[cfg(any(test, feature = "test-util"))]
         self.metrics.count(Count::GraceExpiry);
         self.fail_dispatch(slot, dispatch, HostFailure::GRACE_EXPIRED);

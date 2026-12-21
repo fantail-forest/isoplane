@@ -1,5 +1,4 @@
 use crate::wasm_sandbox::api::ExecutableLease;
-use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 
 mod scopes;
 use crate::wasm_sandbox::{
@@ -11,7 +10,7 @@ use isoplane_contracts::lifecycle::TemplateReference;
 use isoplane_contracts::{
     config::Limits,
     guest::status::TrapCode,
-    identity::{HostGrant, InstanceId, Revision},
+    identity::{DispatchId, HostGrant, InstanceId, Revision},
 };
 use isoplane_providers::application_secret_source::SettingsError;
 use parking_lot::Mutex;
@@ -149,11 +148,11 @@ impl InstancePlatform {
         limits: GuestResourceLimits,
         grant: HostGrant,
     ) -> Self {
-        let outside = Arc::new(DispatchScope::new(0));
+        let outside = Arc::new(DispatchScope::new(DispatchId::NONE));
         Self {
             dispatches: Mutex::new(Dispatches::new(outside.clone())),
             outside,
-            retained: Arc::new(DispatchScope::new(INSTANCE_WORK)),
+            retained: Arc::new(DispatchScope::new(DispatchId::BACKGROUND)),
             handoff: || false,
             retire: None,
             #[cfg(feature = "test-util")]
@@ -250,11 +249,11 @@ impl InstancePlatform {
         &self.resources
     }
 
-    pub fn is_foreign(&self, dispatch: u64, handle: u32) -> bool {
+    pub fn is_foreign(&self, dispatch: DispatchId, handle: u32) -> bool {
         self.responses.lock().is_foreign(dispatch, handle)
     }
 
-    pub fn finished_stream(&self, dispatch: u64) -> Option<u32> {
+    pub fn finished_stream(&self, dispatch: DispatchId) -> Option<u32> {
         self.responses.lock().finished_stream(dispatch)
     }
 

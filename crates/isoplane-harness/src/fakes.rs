@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 
 use isoplane_contracts::guest::calls::*;
-use isoplane_contracts::guest::invocation::DispatchRecord;
+use isoplane_contracts::guest::invocation::GuestDispatch;
 use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_contracts::guest::PAGE_SIZE;
@@ -226,7 +226,7 @@ impl FakeInstance {
         &mut self,
         budget: RemainingBudget,
         dispatch: u64,
-        rec: Option<&DispatchRecord>,
+        rec: Option<&GuestDispatch>,
     ) -> SliceReport {
         self.bindings.begin_slice();
         let outcome = self.run(budget, dispatch, rec);
@@ -238,7 +238,7 @@ impl FakeInstance {
         &mut self,
         budget: RemainingBudget,
         dispatch: u64,
-        rec: Option<&DispatchRecord>,
+        rec: Option<&GuestDispatch>,
     ) -> SliceReport {
         self.stack_empty = false;
         let interval = OccupancyInterval::start();
@@ -546,13 +546,13 @@ impl StoreBackend for FakeInstance {
         use isoplane_sandbox::wasm_sandbox::SliceEntry;
         let (dispatch, future, result) = match entry {
             SliceEntry::Start(record) => {
-                return self.slice(budget, record.dispatch_id, Some(record))
+                return self.slice(budget, record.dispatch_id.number(), Some(record))
             }
             SliceEntry::Resume {
                 dispatch,
                 operation,
                 result,
-            } => (dispatch, operation, result),
+            } => (dispatch.number(), operation, result),
             SliceEntry::Background { operation, result } => (
                 isoplane_contracts::guest::invocation::INSTANCE_WORK,
                 operation,

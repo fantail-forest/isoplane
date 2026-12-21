@@ -526,8 +526,10 @@ async fn check_guest_timer_after_clock_advances(runtime: GuestRuntime) {
         .slot(armed.instance)
         .expect("the reused handler must remain resident");
     let after_deadline_ms = slot.test_context().slice_clock_ms() + 2 * 24 * 60 * 60 * 1000;
-    slot.test_context()
-        .begin_slice(after_deadline_ms, slot.test_context().dispatch_id());
+    slot.test_context().begin_slice(
+        after_deadline_ms,
+        slot.test_context().dispatch_id().number(),
+    );
 
     let requester = executor.clone();
     let request_module = module.clone();
@@ -558,8 +560,10 @@ async fn check_guest_timer_after_clock_advances(runtime: GuestRuntime) {
     })
     .await
     .expect("clock advancement must occur after the guest returns to its parked boundary");
-    slot.test_context()
-        .begin_slice(after_deadline_ms + 10, slot.test_context().dispatch_id());
+    slot.test_context().begin_slice(
+        after_deadline_ms + 10,
+        slot.test_context().dispatch_id().number(),
+    );
     work.release_clock.notify_one();
     let result = response
         .await

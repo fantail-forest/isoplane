@@ -5,7 +5,7 @@ use crate::wasm_sandbox::{
     streams::{ReplyStream, RequestStreams, UploadReader},
     NetworkLifetime,
 };
-use isoplane_contracts::identity::InvocationId;
+use isoplane_contracts::identity::{DispatchId, InvocationId};
 #[cfg(feature = "rust-guests")]
 use std::sync::atomic::AtomicU64;
 #[cfg(any(feature = "test-util", feature = "rust-guests"))]
@@ -18,7 +18,7 @@ use std::{
     },
 };
 
-use super::{InstancePlatform, INSTANCE_WORK};
+use super::InstancePlatform;
 mod cancellation;
 use cancellation::Cancellation;
 
@@ -38,12 +38,12 @@ impl DispatchScope {
         self.log_bytes.store(used, Ordering::Relaxed);
     }
     /// A turn that carries no caller-owned HTTP exchange.
-    pub fn new(dispatch: u64) -> Self {
+    pub fn new(dispatch: DispatchId) -> Self {
         Self::bind(RequestStreams::new(dispatch))
     }
 
     pub fn request(
-        dispatch: u64,
+        dispatch: DispatchId,
         invocation: InvocationId,
         upload: Option<Arc<UploadReader>>,
         reply: Option<Arc<ReplyStream>>,
@@ -51,7 +51,7 @@ impl DispatchScope {
         Self::bind(RequestStreams::request(dispatch, invocation, upload, reply))
     }
 
-    pub fn id(&self) -> u64 {
+    pub fn id(&self) -> DispatchId {
         self.streams.dispatch()
     }
     pub fn close_upload(&self) {
@@ -125,7 +125,7 @@ impl DispatchScope {
 }
 
 pub(super) struct Dispatches {
-    active: HashMap<u64, Arc<DispatchScope>>,
+    active: HashMap<DispatchId, Arc<DispatchScope>>,
     current: Arc<DispatchScope>,
     closed: bool,
 }
@@ -193,7 +193,7 @@ impl InstancePlatform {
     pub fn start_background(&self, now_ms: u64) -> Arc<DispatchScope> {
         self.start_dispatch(
             now_ms,
-            DispatchScope::new(INSTANCE_WORK),
+            DispatchScope::new(DispatchId::BACKGROUND),
             self.retained.operations.clone(),
         )
     }
@@ -242,7 +242,7 @@ impl InstancePlatform {
     }
 
     /// Resolve only an existing dispatch, without changing the running slice.
-    pub fn dispatch(&self, dispatch: u64) -> Option<Arc<DispatchScope>> {
+    pub fn dispatch(&self, dispatch: DispatchId) -> Option<Arc<DispatchScope>> {
         self.dispatches.lock().active.get(&dispatch).cloned()
     }
 
@@ -289,7 +289,7 @@ impl InstancePlatform {
     }
 
     /// Tear down the dispatch and its guest resources together.
-    pub fn end_dispatch(&self, dispatch: u64) {
+    pub fn end_dispatch(&self, dispatch: DispatchId) {
         let removed = {
             let mut scopes = self.dispatches.lock();
             if scopes.current.id() == dispatch {
@@ -304,7 +304,7 @@ impl InstancePlatform {
                 let dropped_spans = scope.trace_dropped.load(Ordering::Relaxed);
                 let abandoned_spans = self.spans.lock().end_dispatch(dispatch);
                 if abandoned_spans != 0 || dropped_spans != 0 {
-                    tracing::debug!(tenant=%self.tenant,instance=%self.instance,dispatch,abandoned_spans,dropped_spans,"guest trace resources released");
+                    tracing::debug!(tenant=%self.tenant,instance=%self.instance,dispatch=dispatch.number(),abandoned_spans,dropped_spans,"guest trace resources released");
                 }
             }
         }

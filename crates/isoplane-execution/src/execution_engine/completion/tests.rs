@@ -621,7 +621,7 @@ fn real_completion_outcome(
         real_completion_wasm("", "", body),
         slice_wall_ms_cap,
     );
-    let record = DispatchRecord {
+    let record = GuestDispatch {
         occupancy_budget_ms: occupancy_ms,
         ..http(123)
     };

@@ -391,7 +391,7 @@ mod tests {
             panic!("a timer must wake its own attempt")
         };
         assert_eq!(usage.occupied_ns, ops.reactor_occupancy_ns());
-        assert_eq!(delivery.dispatch, 0);
+        assert_eq!(delivery.dispatch.number(), 0);
         assert_eq!(first.take_usage().occupied_ns, 0);
         let measure = || {
             let _parked = ops.polls.park();

@@ -2,7 +2,8 @@ use super::*;
 use crate::wasm_sandbox::api::DEBUG_BUDGET_MS;
 use crate::wasm_sandbox::{store::inspection::Quiet, CapturedState, Completion, RemainingBudget};
 use isoplane_contracts::guest::invocation::{DispatchKind, HttpRequest};
-use isoplane_contracts::guest::{invocation::DispatchRecord, result::ResultRecord};
+use isoplane_contracts::guest::{invocation::GuestDispatch, result::ResultRecord};
+use isoplane_contracts::identity::DispatchId;
 
 fn activator(initialize: Option<&str>) -> Result<DebugProgram, DebugFault> {
     activator_with_wake(initialize, "")
@@ -50,9 +51,9 @@ fn activate(activator: DebugProgram) -> Box<dyn StoreBackend + Send> {
         .expect("the raw fixture must activate")
 }
 
-fn record() -> DispatchRecord {
-    DispatchRecord {
-        dispatch_id: 1,
+fn record() -> GuestDispatch {
+    GuestDispatch {
+        dispatch_id: DispatchId::from_number(1),
         kind: DispatchKind::Http(HttpRequest {
             method: "GET".into(),
             url: "http://debug.test/".into(),
@@ -119,7 +120,7 @@ fn asynchronous_initialization_runs_the_saved_dispatch_after_its_final_wake() {
     assert_eq!(
         instance
             .wake(
-                1,
+                DispatchId::from_number(1),
                 1,
                 &ResultRecord::Ok(Vec::new()),
                 RemainingBudget::default()
@@ -136,7 +137,7 @@ fn asynchronous_initialization_runs_the_saved_dispatch_after_its_final_wake() {
     assert_eq!(
         instance
             .wake(
-                1,
+                DispatchId::from_number(1),
                 2,
                 &ResultRecord::Ok(Vec::new()),
                 RemainingBudget::default()
@@ -168,7 +169,7 @@ fn a_failed_initialization_wake_never_runs_the_saved_dispatch() {
     assert_eq!(
         instance
             .wake(
-                1,
+                DispatchId::from_number(1),
                 1,
                 &ResultRecord::Ok(Vec::new()),
                 RemainingBudget::default()

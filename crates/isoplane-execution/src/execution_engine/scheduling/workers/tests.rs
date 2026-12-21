@@ -8,6 +8,7 @@ use crate::execution_engine::{
 };
 use crate::fakes::*;
 use crate::test_events::Events;
+use isoplane_contracts::identity::DispatchId;
 use isoplane_contracts::identity::Revision;
 use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
 use isoplane_test_support::wait_for;
@@ -305,7 +306,10 @@ fn a_stale_panic_handler_does_not_answer_the_caller_of_another_dispatch() {
     let id = *executor.resident_ids().first().expect("resident");
     assert!(
         wait_for(
-            || executor.instances.first_active(id, |a| a.dispatch_id()) == Some(LIVE),
+            || executor
+                .instances
+                .first_active(id, |a| a.dispatch_id().number())
+                == Some(LIVE),
             Duration::from_secs(10)
         ),
         "dispatch {LIVE} never reached `active`"
@@ -321,7 +325,9 @@ fn a_stale_panic_handler_does_not_answer_the_caller_of_another_dispatch() {
         "a handler holding a stale dispatch id answered the live dispatch's caller"
     );
     assert_eq!(
-        executor.instances.first_active(id, |a| a.dispatch_id()),
+        executor
+            .instances
+            .first_active(id, |a| a.dispatch_id().number()),
         Some(LIVE),
         "and it deleted the live dispatch's entry on the way past"
     );
@@ -340,7 +346,7 @@ fn a_stale_panic_handler_does_not_answer_the_caller_of_another_dispatch() {
         Some("host_panic"),
         "and names the panic"
     );
-    assert_eq!(out.dispatch_id, LIVE, "for the live dispatch");
+    assert_eq!(out.dispatch_id.number(), LIVE, "for the live dispatch");
     executor.shutdown_blocking();
 }
 
@@ -517,7 +523,7 @@ async fn a_client_going_away_leaves_the_other_dispatches_on_its_instance_running
     assert_eq!(gone.status, 502, "the client is answered for its transport");
     assert!(
         wait_for(
-            || executor.instances.active_dispatch_ids(instance) == [1],
+            || executor.instances.active_dispatch_ids(instance) == [DispatchId::from_number(1)],
             Duration::from_secs(10)
         ),
         "the abandoned dispatch must end once its guest stops"

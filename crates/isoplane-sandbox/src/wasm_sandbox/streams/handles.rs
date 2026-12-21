@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 use std::collections::HashMap;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -14,7 +15,7 @@ use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
 #[derive(Debug, Clone)]
 pub struct Response {
     /// The dispatch that created it.
-    pub dispatch: u64,
+    pub dispatch: DispatchId,
     /// Response metadata and the complete buffered body, including appended writes.
     pub head: ResponseHead,
     /// Whether the guest closed this response against further writes.
@@ -170,7 +171,11 @@ impl ReplyHandles {
     }
 
     /// Retains a head if both table budgets permit it; zero is never a handle.
-    pub fn create(&mut self, dispatch: u64, mut head: ResponseHead) -> Result<u32, ResponseError> {
+    pub fn create(
+        &mut self,
+        dispatch: DispatchId,
+        mut head: ResponseHead,
+    ) -> Result<u32, ResponseError> {
         self.check_count()?;
         // Deserializers may leave spare collection capacity; retain only the data.
         head.headers = head.headers.into_boxed_slice().into_vec();
@@ -296,14 +301,14 @@ impl ReplyHandles {
 
     /// Whether `handle` names a response that a dispatch other than `dispatch`
     /// created. An unknown handle is not foreign.
-    pub fn is_foreign(&self, dispatch: u64, handle: u32) -> bool {
+    pub fn is_foreign(&self, dispatch: DispatchId, handle: u32) -> bool {
         self.open
             .get(&handle)
             .is_some_and(|response| response.dispatch != dispatch)
     }
 
     /// A finished streaming response of `dispatch`.
-    pub fn finished_stream(&self, dispatch: u64) -> Option<u32> {
+    pub fn finished_stream(&self, dispatch: DispatchId) -> Option<u32> {
         self.open.iter().find_map(|(handle, response)| {
             (response.dispatch == dispatch && response.head.streaming && response.finished)
                 .then_some(*handle)
@@ -311,7 +316,7 @@ impl ReplyHandles {
     }
 
     /// Drops only the responses a dispatch left behind and releases their budget.
-    pub fn end_dispatch(&mut self, dispatch: u64) {
+    pub fn end_dispatch(&mut self, dispatch: DispatchId) {
         self.open.retain(|_, response| {
             if response.dispatch == dispatch {
                 self.retained_bytes -= response.retained_bytes();
@@ -590,19 +595,21 @@ mod tests {
     fn response_budgets_include_headers_and_release_only_the_ended_dispatch() {
         let bytes = (size_of::<Response>() + 4) as u64;
         let mut table = ReplyHandles::new(2, bytes * 2);
-        let first = table.create(1, head(false)).expect("first fits");
+        let first = table
+            .create(DispatchId::from_number(1), head(false))
+            .expect("first fits");
         let second = table
-            .create(2, head(false))
+            .create(DispatchId::from_number(2), head(false))
             .expect("exact aggregate boundary fits");
         assert_eq!(
-            table.create(1, head(false)),
+            table.create(DispatchId::from_number(1), head(false)),
             Err(ResponseError::HandleLimit)
         );
         assert_eq!(table.write(first, b"x"), Err(ResponseError::BufferLimit));
-        table.end_dispatch(1);
+        table.end_dispatch(DispatchId::from_number(1));
         assert!(table.get(second).is_some());
         let third = table
-            .create(3, head(false))
+            .create(DispatchId::from_number(3), head(false))
             .expect("dispatch teardown releases budget");
         table.take(second).expect("take second");
         assert_eq!(table.write(third, b"four"), Ok(4), "take releases bytes");
@@ -623,7 +630,7 @@ mod tests {
         };
         let mut table = ReplyHandles::new(2, bytes);
         assert_eq!(
-            table.create(1, headers),
+            table.create(DispatchId::from_number(1), headers),
             Err(ResponseError::BufferLimit),
             "even empty headers retain pair metadata"
         );
@@ -682,7 +689,8 @@ mod tests {
     fn handles_are_never_zero() {
         let mut t = ReplyHandles::default();
         assert_ne!(
-            t.create(1, head(false)).expect("create"),
+            t.create(DispatchId::from_number(1), head(false))
+                .expect("create"),
             0,
             "0 means `no response` in PollStatus::Done"
         );
@@ -691,7 +699,9 @@ mod tests {
     #[test]
     fn streaming_appends_after_done() {
         let mut t = ReplyHandles::default();
-        let h = t.create(1, head(true)).expect("create");
+        let h = t
+            .create(DispatchId::from_number(1), head(true))
+            .expect("create");
         assert!(
             t.is_streaming(h),
             "an unfinished streaming response is open"
@@ -710,7 +720,9 @@ mod tests {
     #[test]
     fn writes_after_finish_are_refused() {
         let mut t = ReplyHandles::default();
-        let h = t.create(1, head(true)).expect("create");
+        let h = t
+            .create(DispatchId::from_number(1), head(true))
+            .expect("create");
         t.finish(h).expect("finish");
         assert_eq!(
             t.write(h, &[1]),

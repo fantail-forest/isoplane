@@ -1040,7 +1040,7 @@ fn alpha_request(
     executor: &isoplane_execution::execution_engine::ExecutionEngine,
     module: &isoplane_contracts::identity::Revision,
     path: &str,
-) -> isoplane_contracts::guest::invocation::DispatchRecord {
+) -> isoplane_contracts::guest::invocation::GuestDispatch {
     executor.http_record(
         module,
         isoplane_contracts::guest::invocation::HttpRequest {
@@ -1125,7 +1125,7 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
         .collect();
     assert_eq!(
         resumed_in,
-        vec![resumed.dispatch_id],
+        vec![resumed.dispatch_id.number()],
         "step 4: the waiting request's continuation must run in its own dispatch's slice, not the one that opened the gate"
     );
     executor.shutdown_blocking();

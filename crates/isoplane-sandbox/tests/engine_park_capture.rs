@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 mod common;
 #[path = "common/managed.rs"]
 mod managed;
@@ -17,11 +18,11 @@ fn read_u32(m: &[u8], off: usize) -> u32 {
 /// `PollStatus::Pending`.
 const PENDING: &str = "(i64.const 1)";
 
-/// A `DispatchRecord` with nothing interesting in it.
-fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::DispatchRecord {
+/// A `GuestDispatch` with nothing interesting in it.
+fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::GuestDispatch {
     use isoplane_contracts::guest::invocation::*;
-    DispatchRecord {
-        dispatch_id: id,
+    GuestDispatch {
+        dispatch_id: DispatchId::from_number(id),
         kind: DispatchKind::Http(HttpRequest {
             method: "GET".into(),
             url: "https://example.test/x".into(),
@@ -53,7 +54,12 @@ fn an_instance_is_parked_only_after_returning_pending() {
     );
     assert!(i.is_parked(), "an instance that returned pending is parked");
 
-    i.wake(1, 1, &ResultRecord::Ok(vec![]), RemainingBudget::default());
+    i.wake(
+        DispatchId::from_number(1),
+        1,
+        &ResultRecord::Ok(vec![]),
+        RemainingBudget::default(),
+    );
     assert!(
         !i.is_parked(),
         "an instance that returned done is not parked"
@@ -286,7 +292,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
         .expect("the suspended request state must restore");
     restored.memory().copy_from_slice(&memory);
     let result = restored.wake(
-        1,
+        DispatchId::from_number(1),
         42,
         &ResultRecord::Err(isoplane_contracts::guest::result::FutureError::Cancelled),
         budget,
@@ -317,7 +323,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
         http.path = "/scope".into();
         http.url = "http://example.test/scope".into();
     }
-    request.dispatch_id += 1;
+    request.dispatch_id = DispatchId::from_number(request.dispatch_id.number() + 1);
     request.cancel_future += 1;
     let result = restored.dispatch(&request, budget);
     let result = acknowledge_response_writes(
@@ -347,7 +353,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
 fn acknowledge_response_writes(
     instance: &mut PrivateStore,
     recorder: &Recorder,
-    dispatch: u64,
+    dispatch: DispatchId,
     mut outcome: SliceReport,
     budget: RemainingBudget,
 ) -> SliceReport {
@@ -356,7 +362,7 @@ fn acknowledge_response_writes(
             return outcome;
         }
         let (future, result) = recorder
-            .take_ready(dispatch)
+            .take_ready(dispatch.number())
             .unwrap_or_else(|| panic!("the parked ASP.NET fixture must request a slice or await a response write; calls: {:?}", recorder.calls.lock()));
         outcome = instance.wake(dispatch, future, &result, budget);
     }

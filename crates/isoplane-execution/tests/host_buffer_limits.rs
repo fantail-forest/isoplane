@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 use isoplane_harness::execution;
 use isoplane_test_support::WAT_DISPATCH_ID;
 
@@ -216,13 +217,13 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
         streaming: false,
     };
     assert_eq!(
-        responses.create(2, next_response()),
+        responses.create(DispatchId::from_number(2), next_response()),
         Err(isoplane_sandbox::wasm_sandbox::testing::ResponseError::BufferLimit),
         "the requester still holds the first body"
     );
     drop(result);
     let handle = responses
-        .create(2, next_response())
+        .create(DispatchId::from_number(2), next_response())
         .expect("dropping the result returns capacity to its producer");
     responses.take(handle).unwrap();
     drop(responses);

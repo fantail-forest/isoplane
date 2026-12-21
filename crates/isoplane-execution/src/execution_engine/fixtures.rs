@@ -2,8 +2,9 @@
 use super::{ExecutionConfig, ExecutionEngine};
 pub(super) use crate::fakes::manifest;
 use crate::fakes::{FakeActivator, FakeBehaviour};
+use isoplane_contracts::identity::DispatchId;
 use isoplane_contracts::{
-    guest::invocation::{DispatchKind, DispatchRecord},
+    guest::invocation::{DispatchKind, GuestDispatch},
     identity::Revision,
 };
 use isoplane_sandbox::wasm_sandbox::{testing::InstanceSource, OperationServices};
@@ -13,9 +14,9 @@ pub(super) fn services() -> Arc<OperationServices> {
     crate::fakes::scripted_services(Vec::new(), 64).0
 }
 
-pub(super) fn http(id: u64) -> DispatchRecord {
-    DispatchRecord {
-        dispatch_id: id,
+pub(super) fn http(id: u64) -> GuestDispatch {
+    GuestDispatch {
+        dispatch_id: DispatchId::from_number(id),
         kind: DispatchKind::Http(isoplane_contracts::guest::HttpRequest {
             method: "GET".into(),
             url: "http://app.example/go".into(),

@@ -1,4 +1,5 @@
 use super::*;
+use isoplane_contracts::identity::DispatchId;
 use std::collections::BTreeMap;
 
 use isoplane_contracts::identity::Revision;
@@ -389,7 +390,7 @@ async fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_
                 Visit::Wake(wake) => executor.scheduler.run_reserved_wake(wake, &mut None),
             }
         };
-        assert_eq!(queued.owner().dispatch_id(), id);
+        assert_eq!(queued.owner().dispatch_id().number(), id);
         assert_eq!(
             queued.owner().usage().thread_wait_ns,
             waited.as_nanos() as u64,
@@ -716,7 +717,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
         let result = WasmSandbox::run(
             guard,
             SliceEntry::Resume {
-                dispatch: 1,
+                dispatch: DispatchId::from_number(1),
                 operation: 0,
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
             },
@@ -735,7 +736,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
     executor.scheduler.run_queued_wake(&slot);
     assert_eq!(
         executor.instances.active_dispatch_ids(slot.id()),
-        vec![1],
+        vec![DispatchId::from_number(1)],
         "the join did not start"
     );
     executor.scheduler.close();
@@ -1041,7 +1042,11 @@ fn a_grace_kill_opens_only_the_responsible_routes_breaker() {
     {
         let execution = slot.lock_execution();
         let lease = executor.instances.settlement(&execution);
-        let target = lease.grace_target(&lease.owner(2).expect("second request"));
+        let target = lease.grace_target(
+            &lease
+                .owner(DispatchId::from_number(2))
+                .expect("second request"),
+        );
         assert!(target.hold(tokio::time::Instant::now()));
         slot.background().request();
     }

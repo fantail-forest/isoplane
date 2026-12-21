@@ -5,7 +5,7 @@ use crate::wasm_sandbox::{
     Completion, PlatformServices, RemainingBudget, RestoredImage, SandboxProfile,
 };
 use isoplane_contracts::{
-    identity::{CodeTier, InstanceId, Revision, RuntimeVersion},
+    identity::{CodeTier, DispatchId, InstanceId, Revision, RuntimeVersion},
     lifecycle::{TemplateReference, TemplateScope},
 };
 use isoplane_providers::{
@@ -390,7 +390,7 @@ fn a_slice_permit_already_holds_its_start_reading() {
         WasmSandbox::run(
             permit,
             SliceEntry::Resume {
-                dispatch: 1,
+                dispatch: DispatchId::from_number(1),
                 operation: 2,
                 result: &ResultRecord::Ok(vec![]),
             },

@@ -177,21 +177,29 @@ mod tests {
         })
         .expect("encode");
         assert_eq!(
-            bindings.call_sync(call("req_body_can_have_body", &[], [first.id(), 0, 0])),
+            bindings.call_sync(call(
+                "req_body_can_have_body",
+                &[],
+                [first.id().number(), 0, 0]
+            )),
             1
         );
         assert_eq!(
-            bindings.call_sync(call("req_body_can_have_body", &[], [second.id(), 0, 0])),
+            bindings.call_sync(call(
+                "req_body_can_have_body",
+                &[],
+                [second.id().number(), 0, 0]
+            )),
             0
         );
         assert_ne!(
-            bindings.call_sync(call("resp_new", &head, [first.id(), 0, 0])),
+            bindings.call_sync(call("resp_new", &head, [first.id().number(), 0, 0])),
             0
         );
         assert!(first_stream.has_started());
         assert!(!second_stream.has_started());
         context.end_dispatch(first.id());
-        for owner in [0, first.id(), 303] {
+        for owner in [0, first.id().number(), 303] {
             assert_eq!(
                 bindings.call_sync(call("resp_new", &head, [owner, 0, 0])),
                 0
@@ -238,7 +246,7 @@ mod tests {
             .await
             .expect("upload completion");
             assert_eq!(
-                (ready.future, ready.dispatch, ready.result),
+                (ready.future, ready.dispatch.number(), ready.result),
                 (id, owner, ResultRecord::Ok(bytes.to_vec()))
             );
             let head = postcard::to_allocvec(&ResponseHead {
@@ -253,7 +261,7 @@ mod tests {
             let ready = futures
                 .take_ready(context.instance())
                 .expect("buffered write completion");
-            assert_eq!((ready.future, ready.dispatch), (write, owner));
+            assert_eq!((ready.future, ready.dispatch.number()), (write, owner));
             assert_eq!(
                 context
                     .test_platform()

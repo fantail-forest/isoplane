@@ -1,4 +1,5 @@
 use super::*;
+use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 use isoplane_contracts::guest::result::FutureError;
 
 #[tokio::test]
@@ -394,7 +395,7 @@ fn instance_results_are_delivered_only_to_background_slices() {
     );
     let first = t.take_ready(owner).expect("a dispatch's own result");
     assert_eq!(
-        (first.future, first.dispatch),
+        (first.future, first.dispatch.number()),
         (own, 2),
         "a dispatch's own result is not held up behind the instance's"
     );
@@ -407,7 +408,7 @@ fn instance_results_are_delivered_only_to_background_slices() {
         .take_background_ready(owner)
         .expect("the instance's result");
     assert_eq!(
-        (hosted.future, hosted.dispatch),
+        (hosted.future, hosted.dispatch.number()),
         (left, INSTANCE_WORK),
         "instance work keeps its background identity"
     );

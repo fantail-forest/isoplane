@@ -96,7 +96,7 @@ impl InvocationCompletion {
                     && slot.scopes().platform().is_foreign(did, response) =>
             {
                 tracing::warn!(
-                    tenant = %entry.tenant(), instance = %slot.id(), dispatch = did, response,
+                    tenant = %entry.tenant(), instance = %slot.id(), dispatch = did.number(), response,
                     "completion named another dispatch's response"
                 );
                 Completion::Failed

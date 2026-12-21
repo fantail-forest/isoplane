@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -105,7 +106,7 @@ impl WakeHandle {
         self.0.tenant()
     }
 
-    pub(in crate::execution_engine) fn dispatch_id(&self) -> u64 {
+    pub(in crate::execution_engine) fn dispatch_id(&self) -> DispatchId {
         self.0.scopes.dispatch_id()
     }
 
@@ -314,7 +315,7 @@ impl ResidentInstance {
     /// Records demand from requests without treating other dispatches as demand.
     pub(in crate::execution_engine) fn record_dispatch(
         &self,
-        record: &isoplane_contracts::guest::DispatchRecord,
+        record: &isoplane_contracts::guest::GuestDispatch,
     ) {
         match record.kind {
             isoplane_contracts::guest::DispatchKind::Http(_) => {
@@ -554,7 +555,7 @@ mod tests {
         let report = WasmSandbox::run(
             permit,
             SliceEntry::Resume {
-                dispatch: 1,
+                dispatch: DispatchId::from_number(1),
                 operation: 1,
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
             },
@@ -580,7 +581,7 @@ mod tests {
         let report = WasmSandbox::run(
             permit,
             SliceEntry::Resume {
-                dispatch: 1,
+                dispatch: DispatchId::from_number(1),
                 operation: 1,
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
             },

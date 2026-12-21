@@ -1,5 +1,7 @@
 //! Select named survivors while the request still owns its admission.
 //! Commit transfer and revoke the other tickets under the same owner lock.
+#[cfg(any(test, feature = "test-util"))]
+use isoplane_contracts::identity::DispatchId;
 use std::{collections::BTreeSet, sync::Arc};
 
 use isoplane_contracts::{guest::result::FutureError, identity::InstanceId};
@@ -178,13 +180,22 @@ impl PendingOperations {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn end_dispatch(&self, instance: InstanceId, dispatch: u64) -> bool {
-        self.finish(OperationOwner::Dispatch { instance, dispatch }, None)
-            .abandoned
+        self.finish(
+            OperationOwner::Dispatch {
+                instance,
+                dispatch: DispatchId::from_number(dispatch),
+            },
+            None,
+        )
+        .abandoned
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn finish_retaining(&self, instance: InstanceId, dispatch: u64) -> usize {
-        let owner = OperationOwner::Dispatch { instance, dispatch };
+        let owner = OperationOwner::Dispatch {
+            instance,
+            dispatch: DispatchId::from_number(dispatch),
+        };
         let keep = self.survivors(owner).accept(instance).ok();
         self.finish(owner, keep).transferred
     }
@@ -207,7 +218,7 @@ mod tests {
         table.complete(read, ResultRecord::Ok(vec![7; 16]));
         let source = OperationOwner::Dispatch {
             instance,
-            dispatch: 3,
+            dispatch: DispatchId::from_number(3),
         };
         let keep = background.retain(table.survivors(source)).ok();
         assert!(keep.is_some());
@@ -243,7 +254,7 @@ mod tests {
         let id = table.alloc(instance, 8, "clock_deadline_in", 8).unwrap();
         let source = OperationOwner::Dispatch {
             instance,
-            dispatch: 8,
+            dispatch: DispatchId::from_number(8),
         };
         let rejected = peer.retain(table.survivors(source)).err().unwrap();
         assert!(retired.retain(rejected).is_err());

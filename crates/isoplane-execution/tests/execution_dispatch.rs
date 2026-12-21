@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 use isoplane_harness::execution;
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,7 +65,7 @@ fn a_budget_killed_spinner_does_not_block_another_tenants_wake() {
     let mut spins = Vec::new();
     for i in 0..2 {
         let mut rec = http(&executor, &spin_mod, "/spin");
-        rec.dispatch_id = 1000 + i;
+        rec.dispatch_id = DispatchId::from_number(1000 + i);
         rec.occupancy_budget_ms = 50;
         spins.push(
             executor
@@ -190,7 +191,7 @@ fn the_breaker_fails_a_repeat_offender_fast_without_entering_the_guest() {
     let activations_before = act.activation_count();
 
     let mut rec = http(&executor, &module, "/hang");
-    rec.dispatch_id = 99;
+    rec.dispatch_id = DispatchId::from_number(99);
     rec.occupancy_budget_ms = 10;
     let out = executor
         .dispatch_blocking(
@@ -265,7 +266,7 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
     >(1024);
 
     let mut rec = http(&executor, &slow_mod, "/slow");
-    rec.dispatch_id = SLOW_ID;
+    rec.dispatch_id = DispatchId::from_number(SLOW_ID);
     executor
         .submit_with(
             &slow_mod,
@@ -279,7 +280,7 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
 
     for i in 1..=FAST {
         let mut rec = http(&executor, &fast_mod, "/fast");
-        rec.dispatch_id = i;
+        rec.dispatch_id = DispatchId::from_number(i);
         executor
             .submit_with(
                 &fast_mod,
@@ -301,7 +302,7 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
             "unexpected status for dispatch {}",
             res.dispatch_id
         );
-        ids.push(res.dispatch_id);
+        ids.push(res.dispatch_id.number());
     }
     assert!(
         rx.recv_timeout(Duration::from_millis(50)).is_err(),
@@ -356,7 +357,7 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
     >(128);
     let mut rec = http(&executor, &module, "/spin");
     const HELD: u64 = 1;
-    rec.dispatch_id = HELD;
+    rec.dispatch_id = DispatchId::from_number(HELD);
     rec.occupancy_budget_ms = 50;
     executor
         .submit_with(
@@ -375,7 +376,7 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
     const QUEUED: u64 = HELD + 1;
     for i in QUEUED..=64 {
         let mut rec = http(&executor, &module, "/spin");
-        rec.dispatch_id = i;
+        rec.dispatch_id = DispatchId::from_number(i);
         rec.occupancy_budget_ms = 50;
         executor
             .submit_with(
@@ -392,7 +393,7 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
     let shed: Vec<_> = rx.try_iter().collect();
     assert_eq!(
         shed.iter()
-            .map(|result| result.dispatch_id)
+            .map(|result| result.dispatch_id.number())
             .collect::<Vec<_>>(),
         (QUEUED + 1..=64).collect::<Vec<_>>(),
         "one Hot and one queued; everything else must be answered at admission"
@@ -417,7 +418,7 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
             let result = rx
                 .recv_timeout(Duration::from_secs(10))
                 .expect("accepted work is answered once released");
-            (result.dispatch_id, result.status)
+            (result.dispatch_id.number(), result.status)
         })
         .collect();
     accepted.sort_unstable();

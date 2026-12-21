@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use isoplane_contracts::{
     dispatch::{Cancellation, MatchDeadline, Refusal, WorkPermit},
-    guest::invocation::DispatchRecord,
-    identity::{InstanceId, InvocationId, LocalTarget, Revision},
+    guest::invocation::GuestDispatch,
+    identity::{DispatchId, InstanceId, InvocationId, LocalTarget, Revision},
 };
 
 use super::{
@@ -42,13 +42,13 @@ pub(super) enum TargetMatch {
 #[derive(Clone, Copy)]
 pub(super) struct DispatchAddress {
     pub(super) instance: InstanceId,
-    pub(super) dispatch_id: u64,
+    pub(super) dispatch_id: DispatchId,
 }
 
 /// Entry moves the request scope to the resident before exposing
 /// the record to the scheduler. Only the live invocation keeps a responder.
 pub(super) struct StartedInvocation {
-    pub(super) record: DispatchRecord,
+    pub(super) record: GuestDispatch,
     pub(super) owner: Arc<InvocationOwner>,
     pub(super) responder: Responder,
 }
@@ -58,7 +58,7 @@ pub(super) struct StartedInvocation {
 /// value. Only entry or final withdrawal separates the resources.
 #[must_use]
 pub(super) struct UnstartedInvocation {
-    record: DispatchRecord,
+    record: GuestDispatch,
     owner: Arc<InvocationOwner>,
     responder: Responder,
     scope: DispatchScope,
@@ -66,7 +66,7 @@ pub(super) struct UnstartedInvocation {
 
 impl UnstartedInvocation {
     pub(super) fn new(
-        record: DispatchRecord,
+        record: GuestDispatch,
         owner: Arc<InvocationOwner>,
         responder: Responder,
         scope: DispatchScope,
@@ -308,7 +308,7 @@ pub enum ReadyWork {
     /// A stream state change or a cancellation grace deadline.
     Dispatch {
         instance: InstanceId,
-        dispatch: u64,
+        dispatch: DispatchId,
     },
     Background(BackgroundTurn),
 }

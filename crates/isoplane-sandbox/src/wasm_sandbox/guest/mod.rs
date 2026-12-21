@@ -140,7 +140,7 @@ impl GuestInterface {
             }
             Entry::Wake(dispatch, future, res) => {
                 let record = isoplane_contracts::guest::result::WakeRecord {
-                    dispatch,
+                    dispatch: dispatch.number(),
                     result: res.clone(),
                 };
                 use wasmtime::error::Context;

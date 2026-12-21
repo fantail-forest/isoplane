@@ -88,6 +88,36 @@ impl fmt::Display for Revision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct BaselineId(pub [u8; 32]);
 
+/// An instance's guest-visible dispatch label. This can select existing work
+/// within a store, but confers no authority outside it. Host correlation uses
+/// InvocationId even when multiple turns share the background label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+#[serde(transparent)]
+pub struct DispatchId(u64);
+
+impl DispatchId {
+    /// No dispatch is active during initialization and between turns.
+    pub const NONE: Self = Self(0);
+    /// Guest work charged to the resident instance.
+    pub const BACKGROUND: Self = Self(crate::guest::invocation::INSTANCE_WORK);
+
+    /// Bind a label at admission or when reading a guest argument.
+    pub const fn from_number(number: u64) -> Self {
+        Self(number)
+    }
+
+    /// Preserve the guest protocol and numeric telemetry fields.
+    pub const fn number(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for DispatchId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// Process-local identity allocated for an application instance.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,

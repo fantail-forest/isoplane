@@ -1,8 +1,9 @@
 #![cfg(target_os = "linux")]
 
+use isoplane_contracts::identity::DispatchId;
 use std::path::Path;
 
-use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
+use isoplane_contracts::guest::invocation::{DispatchKind, GuestDispatch};
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::testing::checkpoint::LocalCheckpoint;
 use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
@@ -84,8 +85,8 @@ fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fres
     let directory = tempfile::tempdir().unwrap();
     let template = template(&engine, directory.path());
     let mut instance = Box::new(engine.open_fixture(&template, Box::new(NoImports)).unwrap());
-    let request = DispatchRecord {
-        dispatch_id: 1,
+    let request = GuestDispatch {
+        dispatch_id: DispatchId::from_number(1),
         kind: DispatchKind::Background,
         cancel_future: 0,
         occupancy_budget_ms: 30_000,
@@ -115,7 +116,12 @@ fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fres
         checkpoint.restore(&template, target).unwrap();
         assert_eq!(
             target
-                .wake(1, 1, &ResultRecord::Ok(vec![]), RemainingBudget::default())
+                .wake(
+                    DispatchId::from_number(1),
+                    1,
+                    &ResultRecord::Ok(vec![]),
+                    RemainingBudget::default()
+                )
                 .completion,
             Completion::Done
         );

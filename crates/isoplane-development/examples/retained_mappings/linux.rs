@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 use anyhow::{ensure, Context, Result};
+use isoplane_contracts::identity::DispatchId;
 
-use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::invocation::{DispatchKind, GuestDispatch, HttpRequest};
 use isoplane_contracts::identity::{InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
@@ -140,7 +141,7 @@ fn run(
         let tasks: Vec<_> = guests.chunks_mut(guests.len().div_ceil(workers)).map(|chunk| {
             let barrier = &barrier;
             scope.spawn(move || -> Result<Vec<serde_json::Value>> {
-                let record = DispatchRecord { dispatch_id: 1, kind: DispatchKind::Http(HttpRequest {
+                let record = GuestDispatch { dispatch_id: DispatchId::from_number(1), kind: DispatchKind::Http(HttpRequest {
                     method: "GET".into(), url: "https://mapping.test/".into(), path: "/".into(), query: vec![], headers: vec![],
                 }), cancel_future: 0, occupancy_budget_ms: request_budget().occupancy_ms, pending_futures_limit: 64, now_ms: 0 };
                 barrier.wait();

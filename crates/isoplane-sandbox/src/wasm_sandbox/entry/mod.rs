@@ -1,4 +1,5 @@
 //! One call with a frozen clock and the budget supplied by the scheduler.
+use isoplane_contracts::identity::DispatchId;
 pub(crate) mod clock;
 #[cfg(feature = "local-debug")]
 mod debug;
@@ -14,15 +15,15 @@ use crate::wasm_sandbox::store::{
     context::Meter, InstanceStore, PrivateStore, ResidentGuest, StoreGuard,
 };
 use clock::interval_occupancy_ns;
-use isoplane_contracts::guest::invocation::DispatchRecord;
+use isoplane_contracts::guest::invocation::GuestDispatch;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::guest::status::PollStatus;
 use std::time::Instant;
 
 pub(crate) enum Entry<'a> {
-    Handle(&'a DispatchRecord),
+    Handle(&'a GuestDispatch),
     /// The dispatch the slice runs, the completed future and its result.
-    Wake(u64, u64, &'a ResultRecord),
+    Wake(DispatchId, u64, &'a ResultRecord),
     GcHint(u8),
     Initialize,
     InitializeRuntime,
@@ -64,11 +65,9 @@ impl<'a> From<SliceEntry<'a>> for Entry<'a> {
                 operation,
                 result,
             } => Self::Wake(dispatch, operation, result),
-            SliceEntry::Background { operation, result } => Self::Wake(
-                isoplane_contracts::guest::invocation::INSTANCE_WORK,
-                operation,
-                result,
-            ),
+            SliceEntry::Background { operation, result } => {
+                Self::Wake(DispatchId::BACKGROUND, operation, result)
+            }
         }
     }
 }
@@ -159,7 +158,7 @@ impl SliceExecutor {
                 InitializationStep::Application => Entry::Initialize,
                 InitializationStep::Resume {
                     operation, result, ..
-                } => Entry::Wake(0, operation, result),
+                } => Entry::Wake(DispatchId::NONE, operation, result),
                 InitializationStep::Collect => {
                     Entry::GcHint(isoplane_contracts::guest::exports::GC_HINT_SNAPSHOT)
                 }

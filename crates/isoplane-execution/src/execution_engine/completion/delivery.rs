@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 use std::sync::Arc;
 
 use isoplane_sandbox::wasm_sandbox::Completion;
@@ -83,7 +84,12 @@ impl InvocationCompletion {
         }
     }
 
-    pub(super) fn respond(&self, slot: &SettlementLease<'_>, did: u64, result: InvocationReply) {
+    pub(super) fn respond(
+        &self,
+        slot: &SettlementLease<'_>,
+        did: DispatchId,
+        result: InvocationReply,
+    ) {
         let Some(owner) = slot.owner(did) else {
             return;
         };
@@ -115,7 +121,7 @@ impl InvocationCompletion {
     pub(super) fn end_stream_at_boundary(
         self: &Arc<Self>,
         slot: &SettlementLease<'_>,
-        did: u64,
+        did: DispatchId,
         completion: Option<Completion>,
     ) -> Option<BoundaryAction> {
         let owner = slot.owner(did)?;

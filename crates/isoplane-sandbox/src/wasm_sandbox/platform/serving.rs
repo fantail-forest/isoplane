@@ -8,20 +8,20 @@ use isoplane_contracts::guest::status::TrapCode;
 
 use crate::wasm_sandbox::api::{ControlSignal, Operation, OperationKind, SignalResult};
 use crate::wasm_sandbox::api::{OperationContext, ResourceOwner};
-use isoplane_contracts::guest::invocation::{INSTANCE_WORK, INVALID_FUTURE};
-use isoplane_contracts::identity::InstanceId;
+use isoplane_contracts::guest::invocation::INVALID_FUTURE;
+use isoplane_contracts::identity::{DispatchId, InstanceId};
 
 /// One per instance, moved into the engine at activation.
 pub struct ServingPlatform {
     pub(super) platform: Arc<InstancePlatform>,
-    native_owner: u64,
+    native_owner: DispatchId,
 }
 
 impl ServingPlatform {
     pub fn new(platform: Arc<InstancePlatform>) -> Self {
         Self {
             platform,
-            native_owner: 0,
+            native_owner: DispatchId::NONE,
         }
     }
     pub fn boxed(platform: Arc<InstancePlatform>) -> Box<dyn PlatformServices> {
@@ -34,16 +34,16 @@ impl ServingPlatform {
 
     fn native_dispatch(&self) -> Option<Arc<DispatchScope>> {
         match self.native_owner {
-            0 => Some(self.platform.current()),
-            INSTANCE_WORK => Some(self.platform.retained()),
+            DispatchId::NONE => Some(self.platform.current()),
+            DispatchId::BACKGROUND => Some(self.platform.retained()),
             owner => self.platform.dispatch(owner),
         }
     }
 
-    fn request_turn(&self, dispatch: u64) -> u64 {
+    fn request_turn(&self, dispatch: DispatchId) -> u64 {
         let (target, signal) = match dispatch {
-            0 => return INVALID_FUTURE,
-            INSTANCE_WORK => (self.platform.retained(), ControlSignal::Background),
+            DispatchId::NONE => return INVALID_FUTURE,
+            DispatchId::BACKGROUND => (self.platform.retained(), ControlSignal::Background),
             id => match self.platform.dispatch(id) {
                 Some(owner) => (owner, ControlSignal::Continuation),
                 None => return INVALID_FUTURE,
@@ -76,7 +76,7 @@ impl ServingPlatform {
             self.platform.launch_refused();
             tracing::warn!(
                 tenant = %self.platform.tenant, instance = %self.platform.instance,
-                dispatch = owner.id(), import = kind.import().name(),
+                dispatch = owner.id().number(), import = kind.import().name(),
                 "pending-futures cap refused an operation"
             );
             return INVALID_FUTURE;
@@ -163,9 +163,12 @@ impl PlatformServices for ServingPlatform {
 
     fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
         match call.import {
-            HostImport::DispatchReady => self.request_turn(call.scalars[0]),
+            HostImport::DispatchReady => {
+                self.request_turn(DispatchId::from_number(call.scalars[0]))
+            }
             HostImport::ReqBodyRead => self.launch(
-                self.platform.dispatch(call.scalars[1]),
+                self.platform
+                    .dispatch(DispatchId::from_number(call.scalars[1])),
                 OperationKind::UploadRead,
                 |operation, owner| owner.streams.read(operation, call.scalars[0]),
             ),
@@ -267,7 +270,7 @@ impl PlatformServices for ServingPlatform {
 
             HostImport::WorkerHandoff => i64::from(self.platform.handoff_requested()),
             HostImport::NativeIoDispatch => {
-                self.native_owner = call.scalars[0];
+                self.native_owner = DispatchId::from_number(call.scalars[0]);
                 0
             }
             HostImport::ClockNowCoarse => ctx.slice_clock_ms() as i64,
@@ -278,8 +281,12 @@ impl PlatformServices for ServingPlatform {
                 }
                 0
             }
-            HostImport::ReqBodyCanHaveBody => self.req_body_can_have_body(call.scalars[0]),
-            HostImport::RespNew => self.resp_new(call.payload, call.scalars[0]),
+            HostImport::ReqBodyCanHaveBody => {
+                self.req_body_can_have_body(DispatchId::from_number(call.scalars[0]))
+            }
+            HostImport::RespNew => {
+                self.resp_new(call.payload, DispatchId::from_number(call.scalars[0]))
+            }
             HostImport::RespFinish => self.resp_finish(call.scalars),
 
             other => {
@@ -321,15 +328,15 @@ impl PlatformServices for ServingPlatform {
 
     /// Snapshots native timer time and cancellation as the engine enters the guest.
     fn begin_slice(&mut self) {
-        self.native_owner = 0;
+        self.native_owner = DispatchId::NONE;
         self.platform.begin_slice();
     }
     fn enter_grace(&mut self) {
         let scope = self.platform.current();
-        if scope.id() != INSTANCE_WORK && scope.request_cancellation() {
+        if scope.id() != DispatchId::BACKGROUND && scope.request_cancellation() {
             tracing::debug!(
                 tenant = %self.platform.tenant, instance = %self.platform.instance,
-                dispatch = scope.id(),
+                dispatch = scope.id().number(),
                 "dispatch entered its grace window: cancellation requested"
             );
         }
@@ -369,7 +376,7 @@ impl ResourceOwner for ServingPlatform {
 }
 
 impl ServingPlatform {
-    pub(super) fn req_body_can_have_body(&self, owner: u64) -> i64 {
+    pub(super) fn req_body_can_have_body(&self, owner: DispatchId) -> i64 {
         if let Some(present) = self
             .platform
             .dispatch(owner)
@@ -382,7 +389,7 @@ impl ServingPlatform {
         0
     }
 
-    pub(super) fn resp_new(&self, payload: &[u8], owner: u64) -> i64 {
+    pub(super) fn resp_new(&self, payload: &[u8], owner: DispatchId) -> i64 {
         let Some(dispatch) = self.platform.dispatch(owner) else {
             return 0;
         };
@@ -398,7 +405,7 @@ impl ServingPlatform {
 
     fn response_refused(
         &self,
-        owner: u64,
+        owner: DispatchId,
         error: crate::wasm_sandbox::streams::handles::ResponseError,
     ) -> i64 {
         use crate::wasm_sandbox::streams::handles::ResponseError;
@@ -413,7 +420,7 @@ impl ServingPlatform {
             }
         };
         tracing::warn!(tenant = %self.platform.tenant, instance = %self.platform.instance,
-            dispatch = owner, %error, "response creation refused");
+            dispatch = owner.number(), %error, "response creation refused");
         self.platform.latch_trap(code);
         0
     }
@@ -438,7 +445,7 @@ impl ServingPlatform {
                 app = %self.platform.module.app,
                 version = %self.platform.module.version,
                 instance = %self.platform.instance,
-                dispatch = dispatch.id(),
+                dispatch = dispatch.id().number(),
                 level,
                 "guest log level outside 0..=4 recorded as error"
             );
@@ -466,7 +473,7 @@ impl ServingPlatform {
             .expect("the update closure always returns Some");
         if dropped == 0 {
             tracing::warn!(tenant = %self.platform.tenant, instance = %self.platform.instance,
-                dispatch = dispatch.id(), span_limit = self.platform.guest_resources.trace_spans,
+                dispatch = dispatch.id().number(), span_limit = self.platform.guest_resources.trace_spans,
                 name_bytes_limit = self.platform.guest_resources.trace_name_bytes, "guest trace spans truncated");
         }
         0
@@ -475,7 +482,7 @@ impl ServingPlatform {
     fn trace_span_end(&self, scalars: [u64; 3]) -> i64 {
         let id = scalars[0] as i32;
         if let Some(span) = self.platform.spans.lock().end(id) {
-            tracing::debug!(tenant = %self.platform.tenant, dispatch = span.dispatch, span = %span.name, began_ms = span.began_ms, "span end");
+            tracing::debug!(tenant = %self.platform.tenant, dispatch = span.dispatch.number(), span = %span.name, began_ms = span.began_ms, "span end");
         }
         0
     }

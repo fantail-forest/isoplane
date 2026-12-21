@@ -152,7 +152,7 @@ async fn dispatch_admission_follows_guest_completion_with_an_unread_response() {
         let instance = executor.resident_ids()[0];
         let slot = executor.slot(instance).unwrap();
         let timer = loop {
-            let timers = executor.futures().pending_of_dispatch(instance, slot.test_context().dispatch_id(), "clock_deadline_in");
+            let timers = executor.futures().pending_of_dispatch(instance, slot.test_context().dispatch_id().number(), "clock_deadline_in");
             if let Some(id) = timers.first() { break *id; }
             tokio::task::yield_now().await;
         };
@@ -235,7 +235,7 @@ async fn suppressing_a_response_body_keeps_leftover_work_running() {
         let dispatch = slot.test_context().dispatch_id();
         let timers = executor
             .futures()
-            .pending_of_dispatch(instance, dispatch, "clock_deadline_in");
+            .pending_of_dispatch(instance, dispatch.number(), "clock_deadline_in");
         assert_eq!(timers.len(), 1);
         executor.complete_future(timers[0], isoplane_contracts::guest::result::ResultRecord::Ok(vec![]));
         while executor.counters().measured_dispatches() == 0 {

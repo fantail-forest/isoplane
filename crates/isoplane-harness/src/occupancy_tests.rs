@@ -21,7 +21,7 @@ fn ready(reactor: &Reactor) {
         .futures
         .alloc(
             reactor.context.instance(),
-            reactor.context.dispatch_id(),
+            reactor.context.dispatch_id().number(),
             "sleep",
             isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
         )

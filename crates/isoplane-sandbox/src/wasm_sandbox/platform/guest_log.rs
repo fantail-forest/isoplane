@@ -45,7 +45,7 @@ impl ServingPlatform {
             at_ms = platform.slice_clock_ms(),
             module = %platform.module,
             instance = %platform.instance,
-            dispatch = dispatch.id(),
+            dispatch = dispatch.id().number(),
             level,
             %fields,
             "guest log"

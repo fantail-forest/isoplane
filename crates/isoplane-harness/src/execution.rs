@@ -1,6 +1,6 @@
 //! Execution fixtures shared across integration binaries. Each call binds
 //! new services and an isolated worker pool to the requested configuration.
-use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::invocation::{GuestDispatch, HttpRequest};
 use isoplane_contracts::identity::Revision;
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ pub fn start(cfg: ExecutionConfig) -> Arc<ExecutionEngine> {
     start_resolving(cfg, "93.184.216.34:80").0
 }
 
-pub fn http(executor: &ExecutionEngine, module: &Revision, path: &str) -> DispatchRecord {
+pub fn http(executor: &ExecutionEngine, module: &Revision, path: &str) -> GuestDispatch {
     executor.http_record(
         module,
         HttpRequest {

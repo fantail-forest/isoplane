@@ -2,11 +2,8 @@
 use std::sync::Arc;
 
 use isoplane_contracts::{
-    guest::{
-        invocation::INSTANCE_WORK,
-        result::{FutureError, ResultRecord},
-    },
-    identity::InstanceId,
+    guest::result::{FutureError, ResultRecord},
+    identity::{DispatchId, InstanceId},
 };
 use isoplane_sandbox::wasm_sandbox::{
     CompletionStatus, ControlSignal, OperationError, OperationGeneration, OperationId,
@@ -77,7 +74,7 @@ impl OperationAuthority {
         let OperationOwner::Dispatch { dispatch, .. } = self.owner else {
             return None;
         };
-        if dispatch == 0 || dispatch == INSTANCE_WORK {
+        if matches!(dispatch, DispatchId::NONE | DispatchId::BACKGROUND) {
             return None;
         }
         let mut state = self.account.inner.lock();
@@ -352,7 +349,7 @@ mod tests {
             .bind(
                 OperationOwner::Dispatch {
                     instance,
-                    dispatch: 1,
+                    dispatch: DispatchId::from_number(1),
                 },
                 1,
                 signals.clone(),
@@ -373,7 +370,7 @@ mod tests {
         let signals = Arc::new(Receiver::default());
         let owner = OperationOwner::Dispatch {
             instance,
-            dispatch: 3,
+            dispatch: DispatchId::from_number(3),
         };
         let make = |authority| table.bind(authority, 0, signals.clone()).unwrap();
         let port = make(owner);
@@ -420,7 +417,7 @@ mod tests {
             .bind(
                 OperationOwner::Dispatch {
                     instance,
-                    dispatch: 3,
+                    dispatch: DispatchId::from_number(3),
                 },
                 1,
                 signals.clone(),
@@ -450,7 +447,7 @@ mod tests {
         let signals = Arc::new(Receiver::default());
         let scope = OperationOwner::Dispatch {
             instance,
-            dispatch: 9,
+            dispatch: DispatchId::from_number(9),
         };
         let port = table.bind(scope, 1, signals.clone()).unwrap();
         let ticket = port.register(Socket).unwrap();
@@ -510,7 +507,7 @@ mod tests {
         let signals = Arc::new(Receiver::default());
         let scope = OperationOwner::Dispatch {
             instance,
-            dispatch: 2,
+            dispatch: DispatchId::from_number(2),
         };
         let port = table.bind(scope, 2, signals.clone()).unwrap();
         let ticket = port.register(Socket).unwrap();
@@ -550,7 +547,7 @@ mod tests {
             .bind(
                 OperationOwner::Dispatch {
                     instance,
-                    dispatch: 3,
+                    dispatch: DispatchId::from_number(3),
                 },
                 1,
                 signals,
@@ -619,7 +616,7 @@ mod tests {
             .bind(
                 OperationOwner::Dispatch {
                     instance,
-                    dispatch: 1,
+                    dispatch: DispatchId::from_number(1),
                 },
                 2,
                 signals.clone(),
@@ -673,7 +670,7 @@ mod tests {
             let instance = InstanceId::issue().unwrap();
             let scope = OperationOwner::Dispatch {
                 instance,
-                dispatch: 1,
+                dispatch: DispatchId::from_number(1),
             };
             let waiting = table
                 .bind(scope, 2, Arc::new(Reply(ScheduleResult::Coalesced)))

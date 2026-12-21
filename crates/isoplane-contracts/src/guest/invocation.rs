@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 /// One unit of work handed to a guest via `isoplane_handle`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DispatchRecord {
-    pub dispatch_id: u64,
+pub struct DispatchRecord<Id = u64> {
+    pub dispatch_id: Id,
     pub kind: DispatchKind,
     /// The future the host completes to cancel this dispatch. A guest observes
     /// it at its next await; one that never awaits is killed at its occupancy budget.
@@ -17,6 +17,11 @@ pub struct DispatchRecord {
     /// Wall clock at dispatch start, frozen for the slice.
     pub now_ms: u64,
 }
+
+/// The host carries a typed label all the way to the guest encoder.
+/// The SDK and protocol generators see the same u64 field as before.
+#[cfg(feature = "host")]
+pub type GuestDispatch = DispatchRecord<crate::identity::DispatchId>;
 
 /// What a dispatch delivers to a guest.
 #[derive(Debug, Clone, Serialize, Deserialize, strum::EnumMessage, strum::IntoStaticStr)]

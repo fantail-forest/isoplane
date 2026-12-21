@@ -13,8 +13,8 @@ use std::{sync::Arc, time::Duration};
 
 use isoplane_contracts::{
     dispatch::{Refusal, WorkPermit},
-    guest::{invocation::DispatchRecord, status::TrapCode},
-    identity::{DispatchToken, InstanceId},
+    guest::{invocation::GuestDispatch, status::TrapCode},
+    identity::{DispatchId, DispatchToken, InstanceId},
     outcome::Outcome,
 };
 use isoplane_sandbox::wasm_sandbox::{Completion, OperationOwner, RemainingBudget, SliceReport};
@@ -83,7 +83,7 @@ impl InvocationCompletion {
 
     pub(super) fn background_owner(
         entry: Arc<Registration>,
-        record: &DispatchRecord,
+        record: &GuestDispatch,
         budget: RemainingBudget,
     ) -> Result<Arc<InvocationOwner>, CorrelationExhausted> {
         InvocationOwner::new(entry, record, budget, None)
@@ -167,7 +167,7 @@ pub(super) struct InvocationOwner {
 impl InvocationOwner {
     /// Bind the terminal record and the placement to the same registration.
     pub(super) fn request(
-        record: &DispatchRecord,
+        record: &GuestDispatch,
         budget: RemainingBudget,
         receipt: Receipt,
     ) -> Result<Arc<Self>, CorrelationExhausted> {
@@ -181,7 +181,7 @@ impl InvocationOwner {
 
     fn new(
         entry: Arc<Registration>,
-        record: &DispatchRecord,
+        record: &GuestDispatch,
         budget: RemainingBudget,
         receipt: Option<Receipt>,
     ) -> Result<Arc<Self>, CorrelationExhausted> {
@@ -429,7 +429,7 @@ impl InvocationOwner {
         state.outcome = Some((reason, result.status));
     }
 
-    pub(super) fn dispatch_id(&self) -> u64 {
+    pub(super) fn dispatch_id(&self) -> DispatchId {
         self.accounting.dispatch_id()
     }
 
@@ -501,7 +501,7 @@ impl InvocationOwner {
             if let Some(outcome) = measured.into_outcome() {
                 if receipt.terminal.send(outcome).is_err() {
                     tracing::trace!(
-                        dispatch_id = self.dispatch_id(),
+                        dispatch_id = self.dispatch_id().number(),
                         "terminal result reader released"
                     );
                 }

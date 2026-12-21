@@ -1,6 +1,7 @@
 //! Cancellation can arrive while the guest is running. A callback holds
 //! only the right to signal that owner, even if a dispatch number is reused.
 use super::Occupancy;
+use isoplane_contracts::identity::DispatchId;
 use std::sync::{Arc, Weak};
 
 use crate::execution_engine::{
@@ -14,8 +15,8 @@ use tokio::time::Instant;
 /// group after the occupancy lock is released.
 pub(in crate::execution_engine) struct GraceStatus {
     pub(in crate::execution_engine) registration: Arc<Registration>,
-    pub(in crate::execution_engine) expired: Vec<u64>,
-    pub(in crate::execution_engine) collateral: Vec<u64>,
+    pub(in crate::execution_engine) expired: Vec<DispatchId>,
+    pub(in crate::execution_engine) collateral: Vec<DispatchId>,
 }
 
 #[derive(Clone)]

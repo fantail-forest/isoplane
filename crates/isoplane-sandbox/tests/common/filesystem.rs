@@ -1,7 +1,8 @@
 use crate::common::{activate, guest, DONE};
 use isoplane_contracts::guest::filesystem::{Operation, IMPORTS};
 use isoplane_contracts::guest::imports::Ty;
-use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::invocation::{DispatchKind, GuestDispatch, HttpRequest};
+use isoplane_contracts::identity::DispatchId;
 use isoplane_sandbox::wasm_sandbox::{
     testing::StoreBackend, Completion, RemainingBudget, WasmSandbox,
 };
@@ -106,9 +107,9 @@ pub fn run(engine: &WasmSandbox, wasm: &[u8]) -> Vec<u8> {
     instance.memory().to_vec()
 }
 
-pub fn dispatch() -> DispatchRecord {
-    DispatchRecord {
-        dispatch_id: 1,
+pub fn dispatch() -> GuestDispatch {
+    GuestDispatch {
+        dispatch_id: DispatchId::from_number(1),
         kind: DispatchKind::Http(HttpRequest {
             method: "GET".into(),
             url: "https://filesystem.test/".into(),

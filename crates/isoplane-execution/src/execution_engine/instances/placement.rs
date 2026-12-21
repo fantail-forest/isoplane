@@ -8,7 +8,7 @@ use std::{
 
 use isoplane_contracts::{
     capacity::CapacityLease,
-    guest::invocation::DispatchRecord,
+    guest::invocation::GuestDispatch,
     identity::{InstanceId, InvocationId},
 };
 use isoplane_sandbox::wasm_sandbox::SlicePermit;
@@ -61,7 +61,7 @@ impl From<PlacementError> for Withdrawal {
 pub(in crate::execution_engine) enum StartDecision<'s> {
     Enter {
         permit: SlicePermit<'s>,
-        record: DispatchRecord,
+        record: GuestDispatch,
         owner: Arc<InvocationOwner>,
     },
     Withdraw {

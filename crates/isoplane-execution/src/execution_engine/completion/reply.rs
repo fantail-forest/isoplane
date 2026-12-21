@@ -1,7 +1,7 @@
 //! The per-invocation answer and its handoff to the HTTP stream.
-use isoplane_contracts::dispatch::Cancellation;
 #[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::identity::InstanceId;
+use isoplane_contracts::{dispatch::Cancellation, identity::DispatchId};
 use isoplane_sandbox::wasm_sandbox::{Completion, ReplyStream};
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 pub struct InvocationReply {
     /// Echoed so a caller draining one channel for many dispatches can match
     /// a result to its dispatch; completions arrive out of order.
-    pub dispatch_id: u64,
+    pub dispatch_id: DispatchId,
     pub status: u16,
     pub headers: Vec<(String, String)>,
     /// Buffered response bytes remain charged while any requester holds them.
@@ -107,7 +107,7 @@ impl Responder {
     /// after acceptance, independently of the caller polling for headers.
     pub(in crate::execution_engine) fn for_http(
         stream: Arc<ReplyStream>,
-        dispatch_id: u64,
+        dispatch_id: DispatchId,
         cancel: Cancellation,
     ) -> (Self, impl std::future::Future<Output = ()> + Send + 'static) {
         let (responder, mut answer) = Self::channel();
@@ -158,7 +158,7 @@ impl Responder {
         };
         if disconnected {
             tracing::debug!(
-                dispatch_id,
+                dispatch_id = dispatch_id.number(),
                 "the caller stopped waiting before its dispatch was answered"
             );
         }
@@ -167,7 +167,7 @@ impl Responder {
 
 fn deliver(
     stream: &ReplyStream,
-    dispatch_id: u64,
+    dispatch_id: DispatchId,
     result: Result<InvocationReply, tokio::sync::oneshot::error::RecvError>,
 ) {
     match result {

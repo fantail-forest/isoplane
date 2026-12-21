@@ -45,7 +45,7 @@ fn request(
     module: &Revision,
     path: &str,
     query: Vec<(String, String)>,
-) -> isoplane_contracts::guest::invocation::DispatchRecord {
+) -> isoplane_contracts::guest::invocation::GuestDispatch {
     executor.http_record(
         module,
         HttpRequest {

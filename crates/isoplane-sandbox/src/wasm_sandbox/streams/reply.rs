@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -293,10 +294,10 @@ impl ReplyStream {
         PendingWrite::new(self.clone(), bytes.into(), &mut self.state.lock())
     }
 
-    pub fn record_buffers(&self, dispatch_id: u64) {
+    pub fn record_buffers(&self, dispatch_id: DispatchId) {
         let state = self.state.lock();
         tracing::debug!(
-            dispatch_id,
+            dispatch_id = dispatch_id.number(),
             response_queued_peak_bytes = state.queued_peak_bytes,
             response_pending_write_peak_bytes = state.pending_peak_bytes,
             response_queued_bytes = state.queued_bytes,
@@ -545,7 +546,7 @@ mod tests {
         );
         let handle = table
             .create(
-                1,
+                DispatchId::from_number(1),
                 ResponseHead {
                     status: 200,
                     headers: vec![],

@@ -28,6 +28,7 @@ use std::sync::Arc;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use isoplane_contracts::identity::DispatchId;
     use {
         crate::execution_engine::operations::INVALID_FUTURE,
         isoplane_contracts::identity::InstanceId,
@@ -94,8 +95,8 @@ mod tests {
         owner
             .test_runtime()
             .futures()
-            .end_dispatch(owner.instance(), id);
-        let second = owner.start_dispatch(50, id);
+            .end_dispatch(owner.instance(), id.number());
+        let second = owner.start_dispatch(50, id.number());
         assert!(owner.test_platform().test_context(&second).is_some());
         assert!(
             owner.test_platform().test_context(&first).is_none(),
@@ -111,7 +112,7 @@ mod tests {
         let owner = execution.instance();
         let table = execution.test_runtime().futures();
         let next = execution.start_dispatch(51, 2);
-        let limit = execution.pending_futures_limit(2);
+        let limit = execution.pending_futures_limit(DispatchId::from_number(2));
         for _ in 0..limit {
             table.alloc(owner, 2, "blocked", limit).unwrap();
         }
@@ -128,10 +129,10 @@ mod tests {
         assert_eq!(table.pending_total(owner), limit as usize);
         for (dispatch, id) in [(2, current), (1, peer)] {
             let result = table.take_ready(owner).unwrap();
-            assert_eq!((result.dispatch, result.future), (dispatch, id));
+            assert_eq!((result.dispatch.number(), result.future), (dispatch, id));
         }
         assert!(table.take_ready(owner).is_none());
-        let again = signal(next.id());
+        let again = signal(next.id().number());
         assert_ne!(again, 0);
         assert_ne!(
             again, current,

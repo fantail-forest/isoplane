@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -8,7 +9,7 @@ pub(super) struct TraceSpans {
 }
 
 pub(super) struct GuestSpan {
-    pub(super) dispatch: u64,
+    pub(super) dispatch: DispatchId,
     pub(super) name: Box<str>,
     pub(super) began_ms: u64,
 }
@@ -16,7 +17,7 @@ pub(super) struct GuestSpan {
 impl TraceSpans {
     pub(super) fn begin(
         &mut self,
-        dispatch: u64,
+        dispatch: DispatchId,
         payload: &[u8],
         began_ms: u64,
         limits: crate::wasm_sandbox::resources::GuestResourceLimits,
@@ -60,7 +61,7 @@ impl TraceSpans {
         self.names_bytes = 0;
     }
 
-    pub(super) fn end_dispatch(&mut self, dispatch: u64) -> usize {
+    pub(super) fn end_dispatch(&mut self, dispatch: DispatchId) -> usize {
         let before = self.open.len();
         self.open.retain(|_, span| {
             if span.dispatch == dispatch {
@@ -93,32 +94,36 @@ mod tests {
             ..Default::default()
         };
         let first = spans
-            .begin(1, &[0xff], 10, limits)
+            .begin(DispatchId::from_number(1), &[0xff], 10, limits)
             .expect("replacement character fits");
         assert_eq!(spans.names_bytes, 3);
         let second = spans
-            .begin(2, b"abc", 10, limits)
+            .begin(DispatchId::from_number(2), b"abc", 10, limits)
             .expect("exact byte boundary fits");
         assert!(
-            spans.begin(1, b"", 10, limits).is_none(),
+            spans
+                .begin(DispatchId::from_number(1), b"", 10, limits)
+                .is_none(),
             "empty names still consume the count allowance"
         );
         assert!(spans.end(first).is_some());
         assert!(
-            spans.begin(1, b"abcd", 10, limits).is_none(),
+            spans
+                .begin(DispatchId::from_number(1), b"abcd", 10, limits)
+                .is_none(),
             "aggregate byte allowance applies across dispatches"
         );
         let third = spans
-            .begin(1, b"abc", 10, limits)
+            .begin(DispatchId::from_number(1), b"abc", 10, limits)
             .expect("ended span releases its bytes");
         assert!(third > second, "stale handles cannot address a new span");
-        spans.end_dispatch(1);
+        spans.end_dispatch(DispatchId::from_number(1));
         assert_eq!(spans.names_bytes, 3);
         assert!(
             spans.open.contains_key(&second),
             "another dispatch retains its span"
         );
-        spans.end_dispatch(2);
+        spans.end_dispatch(DispatchId::from_number(2));
         assert_eq!(spans.names_bytes, 0);
     }
 
@@ -135,7 +140,9 @@ mod tests {
             },
         ] {
             let mut spans = TraceSpans::default();
-            assert!(spans.begin(1, b"a", 1, limits).is_none());
+            assert!(spans
+                .begin(DispatchId::from_number(1), b"a", 1, limits)
+                .is_none());
             assert!(spans.open.is_empty());
             assert_eq!(spans.names_bytes, 0);
         }
@@ -143,7 +150,9 @@ mod tests {
             next: i32::MAX,
             ..Default::default()
         };
-        assert!(spans.begin(1, b"a", 1, Default::default()).is_none());
+        assert!(spans
+            .begin(DispatchId::from_number(1), b"a", 1, Default::default())
+            .is_none());
         assert!(spans.open.is_empty());
     }
 }

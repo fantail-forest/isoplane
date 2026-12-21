@@ -1,5 +1,5 @@
 //! In-process submission helpers for scripted execution tests.
-use isoplane_contracts::{guest::invocation::DispatchRecord, identity::Revision};
+use isoplane_contracts::{guest::invocation::GuestDispatch, identity::Revision};
 use std::{sync::Arc, time::Duration};
 
 #[cfg(test)]
@@ -20,7 +20,7 @@ pub(in crate::execution_engine) struct ScriptedExchange {
 
 impl UnstartedInvocation {
     pub(in crate::execution_engine) fn fixture(
-        record: DispatchRecord,
+        record: GuestDispatch,
         owner: Arc<super::InvocationOwner>,
         responder: Responder,
         exchange: ScriptedExchange,
@@ -56,7 +56,7 @@ impl ExecutionEngine {
         &self,
         module: &Revision,
         target: RequestRoute,
-        rec: DispatchRecord,
+        rec: GuestDispatch,
         timeout: Duration,
     ) -> anyhow::Result<InvocationReply> {
         self.dispatch_with_stream(module, target, rec, timeout, None)
@@ -66,7 +66,7 @@ impl ExecutionEngine {
         &self,
         module: &Revision,
         target: RequestRoute,
-        rec: DispatchRecord,
+        rec: GuestDispatch,
         timeout: Duration,
         stream: Option<Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>>,
     ) -> anyhow::Result<InvocationReply> {
@@ -84,7 +84,7 @@ impl ExecutionEngine {
         &self,
         module: &Revision,
         target: RequestRoute,
-        rec: DispatchRecord,
+        rec: GuestDispatch,
         resources: ScriptedExchange,
         responder: Responder,
     ) -> anyhow::Result<()> {
@@ -107,7 +107,7 @@ impl ExecutionEngine {
         &self,
         module: &Revision,
         target: RequestRoute,
-        rec: DispatchRecord,
+        rec: GuestDispatch,
     ) -> anyhow::Result<InvocationReply> {
         let (tx, rx) = Responder::channel();
         self.enqueue_dispatch(module, target, rec, ScriptedExchange::default(), tx)?;
@@ -121,7 +121,7 @@ impl ExecutionEngine {
         &self,
         module: &Revision,
         target: RequestRoute,
-        rec: DispatchRecord,
+        rec: GuestDispatch,
     ) -> anyhow::Result<std::sync::mpsc::Receiver<InvocationReply>> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.submit_with(module, target, rec, tx)?;
@@ -137,7 +137,7 @@ impl ExecutionEngine {
         &self,
         module: &Revision,
         target: RequestRoute,
-        rec: DispatchRecord,
+        rec: GuestDispatch,
         responder: std::sync::mpsc::SyncSender<InvocationReply>,
     ) -> anyhow::Result<()> {
         self.enqueue_dispatch(
@@ -154,7 +154,7 @@ impl ExecutionEngine {
         self: &Arc<Self>,
         module: &Revision,
         target: RequestRoute,
-        rec: DispatchRecord,
+        rec: GuestDispatch,
         timeout: Duration,
     ) -> anyhow::Result<InvocationReply> {
         tokio::time::timeout(timeout, self.dispatch_resources_async(module, target, rec))
@@ -175,7 +175,7 @@ impl ExecutionEngine {
         &self,
         module: &Revision,
         req: isoplane_contracts::guest::HttpRequest,
-    ) -> DispatchRecord {
+    ) -> GuestDispatch {
         // Some test guests embed the dispatch ID in their Wasm assertions
         // and therefore construct a record before compiling or registering.
         let entry = self.lifecycle.current(module);

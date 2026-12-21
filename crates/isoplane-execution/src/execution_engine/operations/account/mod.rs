@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use isoplane_contracts::{
     guest::result::{FutureError, ResultRecord},
-    identity::InstanceId,
+    identity::{DispatchId, InstanceId},
 };
 use isoplane_sandbox::wasm_sandbox::{
     CompletionStatus, ControlSignal, OperationGeneration, OperationId, OperationKind,
@@ -29,19 +29,8 @@ pub(in crate::execution_engine) use retention::{RetainedOperations, RetainedWork
 
 #[cfg(any(test, feature = "test-util"))]
 use super::INVALID_FUTURE;
-use super::{
-    OperationIds, OperationLimit, PendingCapScope, PendingOperations, WakeTarget, INSTANCE_WORK,
-};
+use super::{OperationIds, OperationLimit, PendingCapScope, PendingOperations, WakeTarget};
 use payload::{ByteBudget, ByteCharge, Payload, ReadSpace};
-
-/// Convert to the guest convention only for the entry record and tracing.
-fn guest_dispatch(owner: OperationOwner) -> u64 {
-    match owner {
-        OperationOwner::Dispatch { dispatch, .. } => dispatch,
-        OperationOwner::Retained(_) => INSTANCE_WORK,
-        OperationOwner::Initialization(_) => 0,
-    }
-}
 
 /// Producer identity is immutable even when a foreground operation is
 /// transferred to the retained queue.
@@ -117,7 +106,7 @@ impl OperationNotice {
 pub struct Ready {
     _charge: ByteCharge,
     pub future: u64,
-    pub dispatch: u64,
+    pub dispatch: DispatchId,
     pub result: ResultRecord,
     pub waited: Option<std::time::Duration>,
 }

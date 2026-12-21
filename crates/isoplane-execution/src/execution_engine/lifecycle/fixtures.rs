@@ -3,7 +3,7 @@ use std::sync::{atomic::Ordering, Arc};
 
 use isoplane_contracts::{
     config::AppManifest,
-    guest::invocation::DispatchRecord,
+    guest::invocation::GuestDispatch,
     identity::{CodeTier, HostGrant, InstanceId, Revision},
     lifecycle::RevisionRegistration,
 };
@@ -190,7 +190,7 @@ impl ExecutionEngine {
     pub(in crate::execution_engine) fn completion_owner(
         &self,
         module: &Revision,
-        record: &DispatchRecord,
+        record: &GuestDispatch,
     ) -> anyhow::Result<Arc<InvocationOwner>> {
         let entry = self
             .lifecycle

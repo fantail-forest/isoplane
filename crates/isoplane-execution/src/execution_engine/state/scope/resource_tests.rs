@@ -5,6 +5,7 @@ use isoplane_contracts::guest::native_io::{
     AddressFamily, ByteCount, Error, KeepAlive, KeepAliveChange, Request, ResourceHandle,
     ResourceKind, Response, SocketBuffer,
 };
+use isoplane_contracts::identity::DispatchId;
 use isoplane_sandbox::wasm_sandbox::testing::{
     ConnectedPeer, NativeResources, Output, ResourceCount, ResourceLimits, ResourceOwner,
 };
@@ -924,7 +925,7 @@ mod timer_tests {
             "step 1: their wakes end with the dispatch"
         );
 
-        context.end_dispatch(1);
+        context.end_dispatch(DispatchId::from_number(1));
         tokio::time::advance(std::time::Duration::from_millis(20)).await;
         context.begin_dispatch(20, 2);
         assert!(
@@ -986,7 +987,7 @@ mod timer_tests {
         assert_eq!(
             futures
                 .take_background_ready(context.instance())
-                .map(|ready| ready.dispatch),
+                .map(|ready| ready.dispatch.number()),
             Some(crate::execution_engine::operations::INSTANCE_WORK),
             "it retains background execution identity"
         );
@@ -1011,8 +1012,8 @@ mod timer_tests {
             .futures()
             .take_ready(context.instance())
             .expect("the timer completed");
-        assert_eq!(ready.dispatch, 1);
-        context.end_dispatch(1);
+        assert_eq!(ready.dispatch.number(), 1);
+        context.end_dispatch(DispatchId::from_number(1));
         assert!(matches!(
             bindings.native_io(Request::Timer(DurationNanos(1))),
             Err(Error::Denied(_))

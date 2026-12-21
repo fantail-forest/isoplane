@@ -10,8 +10,8 @@ use crate::execution_engine::operations::{RetainedOperations, RetainedWork};
 use crate::execution_engine::state::scope::{ReadySignal, RequestBackgroundTurn};
 use crate::execution_engine::state::tasks::TaskScope;
 use isoplane_contracts::{
-    guest::invocation::{DispatchKind, DispatchRecord, INSTANCE_WORK},
-    identity::InstanceId,
+    guest::invocation::{DispatchKind, GuestDispatch},
+    identity::{DispatchId, InstanceId},
 };
 use isoplane_sandbox::wasm_sandbox::{IdleTimers, RemainingBudget};
 
@@ -191,7 +191,7 @@ impl BackgroundWork {
         &self,
         slice_wall_ms_cap: u32,
         pending_futures_limit: u32,
-    ) -> Option<(DispatchRecord, RemainingBudget)> {
+    ) -> Option<(GuestDispatch, RemainingBudget)> {
         if !self.ready() || self.credit.lock().retired {
             return None;
         }
@@ -204,8 +204,8 @@ impl BackgroundWork {
             slice_wall_ms_cap,
             spent_ns: u64::from(occupancy_ms) * 1_000_000 - allowance.as_nanos() as u64,
         };
-        let record = DispatchRecord {
-            dispatch_id: INSTANCE_WORK,
+        let record = GuestDispatch {
+            dispatch_id: DispatchId::BACKGROUND,
             kind: DispatchKind::Background,
             cancel_future: 0,
             occupancy_budget_ms: occupancy_ms,

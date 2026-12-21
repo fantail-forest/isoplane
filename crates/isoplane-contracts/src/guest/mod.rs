@@ -9,6 +9,8 @@ pub mod pal;
 pub mod result;
 pub mod status;
 
+#[cfg(feature = "host")]
+pub use invocation::GuestDispatch;
 pub use invocation::{DispatchKind, DispatchRecord, HttpRequest, ResponseHead};
 
 /// Custom section identifying artifacts restricted to a local debugger session.

@@ -26,7 +26,7 @@ impl DeliveryTicket {
     pub(in crate::execution_engine) fn destination(&self) -> DispatchAddress {
         DispatchAddress {
             instance: self.receiver.instance(),
-            dispatch_id: super::guest_dispatch(self.receiver),
+            dispatch_id: self.receiver.dispatch(),
         }
     }
 
@@ -146,7 +146,7 @@ impl PendingOperations {
         OperationRead::Ready(Ready {
             _charge: payload.charge,
             future: ticket.key.id().0,
-            dispatch: super::guest_dispatch(ticket.receiver),
+            dispatch: ticket.receiver.dispatch(),
             result: payload.record,
             waited: (!matches!(ticket.receiver, OperationOwner::Retained(_)))
                 .then(|| payload.since.elapsed()),
@@ -193,6 +193,7 @@ mod tests {
     use crate::execution_engine::instances::fixtures::FixturePool;
     use crate::fakes::{FakeActivator, FakeBehaviour};
     use isoplane_contracts::guest::result::ResultRecord;
+    use isoplane_contracts::identity::DispatchId;
     use isoplane_sandbox::wasm_sandbox::OperationId;
 
     #[test]
@@ -210,7 +211,7 @@ mod tests {
             key,
             receiver: OperationOwner::Dispatch {
                 instance: first.id(),
-                dispatch: 1,
+                dispatch: DispatchId::from_number(1),
             },
         };
         let permit = first.hold_store();

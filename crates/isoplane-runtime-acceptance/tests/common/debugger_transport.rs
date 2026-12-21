@@ -1,10 +1,11 @@
+use isoplane_contracts::identity::DispatchId;
 use isoplane_harness::logging::GuestLogs;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::invocation::{DispatchKind, GuestDispatch, HttpRequest};
 use isoplane_contracts::guest::native_io::{ByteCount, Error, Request, Response};
 use isoplane_execution::execution_engine::testing::LivePlatform;
 use isoplane_harness::{Network, Reactor};
@@ -196,10 +197,10 @@ pub(super) fn debug_reactor(endpoint: SocketAddr) -> Reactor {
 }
 
 /// The first dispatch of `GET path`, with three minutes of occupancy.
-pub(super) fn first_dispatch(path: &str) -> (DispatchRecord, RemainingBudget) {
+pub(super) fn first_dispatch(path: &str) -> (GuestDispatch, RemainingBudget) {
     (
-        DispatchRecord {
-            dispatch_id: 1,
+        GuestDispatch {
+            dispatch_id: DispatchId::from_number(1),
             kind: DispatchKind::Http(HttpRequest {
                 method: "GET".into(),
                 url: format!("http://guest.test{path}"),

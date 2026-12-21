@@ -4,7 +4,8 @@ use crate::wasm_sandbox::{
     entry::SliceExecutor, CapturedState, Completion, RemainingBudget, Result, SliceEntry,
     SliceReport,
 };
-use isoplane_contracts::guest::{invocation::DispatchRecord, result::ResultRecord};
+use isoplane_contracts::guest::{invocation::GuestDispatch, result::ResultRecord};
+use isoplane_contracts::identity::DispatchId;
 
 pub trait StoreBackend {
     /// Discard resident linear-memory pages after a checkpoint has been saved.
@@ -21,13 +22,13 @@ pub trait StoreBackend {
         started_ns: u64,
     ) -> SliceReport;
 
-    fn dispatch(&mut self, record: &DispatchRecord, budget: RemainingBudget) -> SliceReport {
+    fn dispatch(&mut self, record: &GuestDispatch, budget: RemainingBudget) -> SliceReport {
         self.exercise(SliceEntry::Start(record), budget)
     }
 
     fn wake(
         &mut self,
-        dispatch: u64,
+        dispatch: DispatchId,
         operation: u64,
         result: &ResultRecord,
         budget: RemainingBudget,

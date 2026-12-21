@@ -4,12 +4,9 @@ use isoplane_contracts::guest::status::TrapCode;
 
 use super::runtime::ResidentOperations;
 use super::OperationRuntime;
+use crate::execution_engine::accounting::{reactor::Attribution, ApplicationUsage};
 use crate::execution_engine::state::DispatchAddress;
-use crate::execution_engine::{
-    accounting::{reactor::Attribution, ApplicationUsage},
-    operations::INSTANCE_WORK,
-};
-use isoplane_contracts::identity::InstanceId;
+use isoplane_contracts::identity::{DispatchId, InstanceId};
 use isoplane_sandbox::wasm_sandbox::DispatchScope;
 
 #[cfg(feature = "test-util")]
@@ -219,7 +216,7 @@ impl InstanceExecution {
             self.platform.between_dispatches(now_ms);
         } else if let Some(scope) = self.parked(DispatchAddress {
             instance: self.instance(),
-            dispatch_id: dispatch,
+            dispatch_id: DispatchId::from_number(dispatch),
         }) {
             self.platform.resume(now_ms, scope.state);
         } else {
@@ -260,8 +257,9 @@ impl InstanceExecution {
     /// with the same id that is still in progress is ended first.
     #[cfg(any(test, feature = "test-util"))]
     pub(super) fn start_dispatch(&self, now_ms: u64, dispatch: u64) -> Arc<DispatchScope> {
+        let dispatch = DispatchId::from_number(dispatch);
         self.end_dispatch(dispatch);
-        if dispatch == INSTANCE_WORK {
+        if dispatch == DispatchId::BACKGROUND {
             return self.platform.start_background(now_ms);
         }
         let scope = DispatchScope::new(dispatch);
@@ -298,13 +296,13 @@ impl InstanceExecution {
             .start_background(crate::execution_engine::accounting::wall_millis());
     }
 
-    pub(in crate::execution_engine) fn end_dispatch(&self, dispatch: u64) {
+    pub(in crate::execution_engine) fn end_dispatch(&self, dispatch: DispatchId) {
         self.platform.end_dispatch(dispatch);
     }
 
     pub(in crate::execution_engine) fn dispatch(
         &self,
-        dispatch: u64,
+        dispatch: DispatchId,
     ) -> Option<Arc<DispatchScope>> {
         self.platform.dispatch(dispatch)
     }
@@ -319,15 +317,15 @@ impl InstanceExecution {
         self.platform.slice_clock_ms()
     }
     /// The dispatch the current slice runs; 0 outside any dispatch.
-    pub fn dispatch_id(&self) -> u64 {
+    pub fn dispatch_id(&self) -> DispatchId {
         self.platform.current().id()
     }
     /// The most host operations `dispatch` may have pending at once: the
     /// application's per-dispatch limit for a request, and for the instance's
     /// own work the native handles it may retain, since that work waits on
     /// those handles rather than fanning out on a request's behalf.
-    pub fn pending_futures_limit(&self, dispatch: u64) -> u32 {
-        if dispatch == INSTANCE_WORK {
+    pub fn pending_futures_limit(&self, dispatch: DispatchId) -> u32 {
+        if dispatch == DispatchId::BACKGROUND {
             self.platform
                 .resource_limits()
                 .native_handles

@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use super::super::tests::{call, ctx};
+    use isoplane_contracts::identity::DispatchId;
     use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     use std::sync::Arc;
 
@@ -17,7 +18,7 @@ mod tests {
             .test_platform()
             .inspect_responses()
             .create(
-                1,
+                DispatchId::from_number(1),
                 isoplane_contracts::guest::invocation::ResponseHead {
                     status: 200,
                     headers: vec![],
@@ -62,7 +63,7 @@ mod tests {
                 None,
                 "diagnostic truncation cannot kill the application"
             );
-            context.end_dispatch(dispatch);
+            context.end_dispatch(DispatchId::from_number(dispatch));
             assert_eq!(context.test_platform().trace_usage(), (0, 0));
         }
     }

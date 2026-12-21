@@ -6,7 +6,8 @@ use super::{
 };
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{CapturedState, StoreBackend};
-use isoplane_contracts::guest::{invocation::DispatchRecord, result::ResultRecord};
+use isoplane_contracts::guest::{invocation::GuestDispatch, result::ResultRecord};
+use isoplane_contracts::identity::DispatchId;
 
 pub(in crate::wasm_sandbox) struct DebugDispatch {
     instance: PrivateStore,
@@ -17,8 +18,8 @@ pub(in crate::wasm_sandbox) struct DebugDispatch {
 /// failing that dispatch permanently closes the store to guest entry.
 enum Phase {
     Fresh,
-    Initializing(DispatchRecord),
-    Parked(u64),
+    Initializing(GuestDispatch),
+    Parked(DispatchId),
     Finished,
 }
 
@@ -32,7 +33,7 @@ impl DebugDispatch {
 
     fn dispatch_initialized(
         &mut self,
-        record: &DispatchRecord,
+        record: &GuestDispatch,
         budget: RemainingBudget,
         initialize: SliceReport,
     ) -> SliceReport {
@@ -64,7 +65,7 @@ impl DebugDispatch {
 
     fn start(
         &mut self,
-        record: &DispatchRecord,
+        record: &GuestDispatch,
         budget: RemainingBudget,
         started_ns: u64,
     ) -> SliceReport {
@@ -87,7 +88,7 @@ impl DebugDispatch {
 
     fn resume(
         &mut self,
-        dispatch: u64,
+        dispatch: DispatchId,
         future: u64,
         result: &ResultRecord,
         budget: RemainingBudget,

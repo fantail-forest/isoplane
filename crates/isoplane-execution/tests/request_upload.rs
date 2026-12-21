@@ -33,7 +33,7 @@ fn request_body_reads_reject_zero_and_negative_sizes_through_the_real_import() {
         // The wake for the refused read must carry the canonical Denied
         // result; its message, encoded last, is not compared.
         let mut denied = postcard::to_allocvec(&WakeRecord {
-            dispatch: request.dispatch_id,
+            dispatch: request.dispatch_id.number(),
             result: ResultRecord::Err(FutureError::Denied(String::new())),
         })
         .expect("canonical denied wake");

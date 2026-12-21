@@ -36,7 +36,7 @@ impl OperationAccount {
         let key = issued.into();
         let trace = PendingWait {
             span: tracing::info_span!("host_future_wait",
-                instance = %self.instance(), dispatch_id = super::guest_dispatch(owner), future_id = id.0, import = key.label(),
+                instance = %self.instance(), dispatch_id = owner.dispatch().number(), future_id = id.0, import = key.label(),
                 outcome = tracing::field::Empty),
             outcome: "discarded",
         };

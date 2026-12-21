@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 mod compiled_guest;
 pub mod execution;
 pub mod fakes;
@@ -10,7 +11,7 @@ use compiled_guest::engine_serving;
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::invocation::{DispatchKind, GuestDispatch, HttpRequest};
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::PreparedTemplate;
 use isoplane_sandbox::wasm_sandbox::{
@@ -430,13 +431,14 @@ impl ReturnedGuest {
 
     /// Dispatches `request` on a fresh Store restored from the last return.
     pub fn start_request(&mut self, request: HttpRequest) -> SliceReport {
-        let dispatch_id = self.context.dispatch_id().max(1);
+        let dispatch_id = self.context.dispatch_id().max(DispatchId::from_number(1));
         let now_ms = self.context.slice_clock_ms();
-        self.context.begin_bodyless_http_slice(now_ms, dispatch_id);
+        self.context
+            .begin_bodyless_http_slice(now_ms, dispatch_id.number());
         self.dispatch_budget = budget(&self.context);
         let mut instance = self.activate();
         let outcome = instance.dispatch(
-            &DispatchRecord {
+            &GuestDispatch {
                 dispatch_id,
                 kind: DispatchKind::Http(request),
                 cancel_future: 0,

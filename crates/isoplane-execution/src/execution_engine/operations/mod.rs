@@ -6,7 +6,7 @@ use std::sync::{
     Arc,
 };
 
-use isoplane_contracts::identity::InstanceId;
+use isoplane_contracts::identity::{DispatchId, InstanceId};
 use isoplane_sandbox::wasm_sandbox::{OperationId, OperationOwner};
 
 use super::state::index::ShardedMap;
@@ -21,6 +21,7 @@ pub(super) use account::{
     OperationAuthority, OperationRead, OperationReadiness, RetainedOperations, RetainedWork,
     Selection,
 };
+#[cfg(any(test, feature = "test-util"))]
 pub use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 #[cfg(any(test, feature = "test-util"))]
 pub use isoplane_contracts::guest::invocation::INVALID_FUTURE;
@@ -157,7 +158,7 @@ pub(super) struct InstanceOperations {
 }
 
 impl InstanceOperations {
-    pub(super) fn request(&self, dispatch: u64) -> Option<OperationAuthority> {
+    pub(super) fn request(&self, dispatch: DispatchId) -> Option<OperationAuthority> {
         let instance = self.account.instance();
         self.account.authorize(
             OperationOwner::Dispatch { instance, dispatch },

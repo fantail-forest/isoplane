@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 use std::sync::Arc;
 
 use isoplane_contracts::identity::RuntimeVersion;
@@ -69,8 +70,8 @@ pub fn activate(engine: &WasmSandbox, template: &TemplateImage) -> PrivateStore 
 
 /// Runs one background dispatch in `instance` and returns how it completed.
 pub fn dispatch(instance: &mut PrivateStore) -> Completion {
-    let record = isoplane_contracts::guest::invocation::DispatchRecord {
-        dispatch_id: 1,
+    let record = isoplane_contracts::guest::invocation::GuestDispatch {
+        dispatch_id: DispatchId::from_number(1),
         kind: isoplane_contracts::guest::invocation::DispatchKind::Background,
         cancel_future: 0,
         occupancy_budget_ms: 1000,

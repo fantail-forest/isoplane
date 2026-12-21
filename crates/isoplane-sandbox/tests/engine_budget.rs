@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 mod common;
 #[path = "common/dispatch.rs"]
 mod dispatch;
@@ -127,7 +128,7 @@ fn a_discarded_instance_refuses_the_next_call() {
         "a refused call adds no occupied time, since nothing ran"
     );
 
-    let woke = i.wake(1, 1, &ResultRecord::Ok(vec![]), b);
+    let woke = i.wake(DispatchId::from_number(1), 1, &ResultRecord::Ok(vec![]), b);
     assert_eq!(
         woke.trap.map(|t| t.kind),
         Some(GuestTrap::Discarded),

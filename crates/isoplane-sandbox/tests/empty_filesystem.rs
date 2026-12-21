@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+use isoplane_contracts::identity::DispatchId;
 mod common;
 #[path = "common/filesystem.rs"]
 mod filesystem;
@@ -213,7 +214,7 @@ fn filesystem_handles_survive_capture_in_guest_memory_alone() {
         .expect("filesystem state restore");
     restored.memory().copy_from_slice(&bytes);
     let result = restored.wake(
-        1,
+        DispatchId::from_number(1),
         1,
         &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         RemainingBudget::default(),

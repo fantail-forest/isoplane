@@ -23,9 +23,10 @@ pub use clock::{wall_millis, OccupancyInterval};
 
 use isoplane_contracts::{
     dispatch::Refusal,
-    guest::{invocation::DispatchRecord, status::TrapCode},
+    guest::{invocation::GuestDispatch, status::TrapCode},
     identity::{
-        DispatchToken, InstanceId, InvocationId, RegistrationAuthority, RegistrationIdentity,
+        DispatchId, DispatchToken, InstanceId, InvocationId, RegistrationAuthority,
+        RegistrationIdentity,
     },
     observation::ExecutionWork,
     outcome::TerminalReason,
@@ -214,7 +215,7 @@ pub(super) struct ExecutionAccounting {
     source: Arc<GenerationAccounting>,
     work: ExecutionWork,
     token: DispatchToken,
-    dispatch_id: u64,
+    dispatch_id: DispatchId,
     kind: &'static str,
     span: tracing::Span,
     subscriber: tracing::Dispatch,
@@ -225,7 +226,7 @@ pub(super) struct ExecutionAccounting {
 impl ExecutionAccounting {
     pub(super) fn start(
         source: Arc<GenerationAccounting>,
-        record: &DispatchRecord,
+        record: &GuestDispatch,
         invocation: Option<InvocationId>,
         budget: RemainingBudget,
     ) -> Result<Self, CorrelationExhausted> {
@@ -233,7 +234,7 @@ impl ExecutionAccounting {
         let work = invocation.map_or(ExecutionWork::Background(token), ExecutionWork::Invocation);
         let revision = source.target.revision();
         let span = tracing::info_span!("dispatch",tenant=%source.tenant,app=%revision.app,
-            version=%revision.version,dispatch_id=record.dispatch_id,dispatch_token=token.sequence(),
+            version=%revision.version,dispatch_id=record.dispatch_id.number(),dispatch_token=token.sequence(),
             dispatch_kind=record.kind.label(),instance=tracing::field::Empty);
         Ok(Self {
             started_ns: source.timestamp(),
@@ -248,7 +249,7 @@ impl ExecutionAccounting {
         })
     }
 
-    pub(super) fn dispatch_id(&self) -> u64 {
+    pub(super) fn dispatch_id(&self) -> DispatchId {
         self.dispatch_id
     }
 
@@ -278,7 +279,7 @@ impl ExecutionAccounting {
                 tenant = %self.source.tenant,
                 app = %self.source.target.revision().app,
                 version = %self.source.target.revision().version,
-                dispatch_id = self.dispatch_id,
+                dispatch_id = self.dispatch_id.number(),
                 dispatch_token = self.token.sequence(),
                 reason = refusal_label(reason),
                 "dispatch admission refused"

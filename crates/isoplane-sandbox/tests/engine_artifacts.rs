@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 use isoplane_runtime_build::baseline::NativeStorage;
 mod common;
 
@@ -42,11 +43,11 @@ fn active_instances_keep_their_compilation_storage_leased() {
     );
 }
 
-/// A `DispatchRecord` with nothing interesting in it.
-fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::DispatchRecord {
+/// A `GuestDispatch` with nothing interesting in it.
+fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::GuestDispatch {
     use isoplane_contracts::guest::invocation::*;
-    DispatchRecord {
-        dispatch_id: id,
+    GuestDispatch {
+        dispatch_id: DispatchId::from_number(id),
         kind: DispatchKind::Http(HttpRequest {
             method: "GET".into(),
             url: "https://example.test/x".into(),

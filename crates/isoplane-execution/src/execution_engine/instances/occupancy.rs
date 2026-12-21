@@ -1,5 +1,6 @@
 //! A place belongs to a reservation, a queued start or an entered owner.
 //! Transfer it under one lock. Guest entry and settlement never hold the lock.
+use isoplane_contracts::identity::DispatchId;
 mod grace;
 mod waiting;
 pub(in crate::execution_engine) use grace::GraceTarget;
@@ -98,13 +99,13 @@ struct Occupants {
 }
 
 impl Occupants {
-    fn get(&self, dispatch: u64) -> Option<&InFlight> {
+    fn get(&self, dispatch: DispatchId) -> Option<&InFlight> {
         self.dispatches
             .iter()
             .find(|active| active.owner.dispatch_id() == dispatch)
     }
 
-    fn get_mut(&mut self, dispatch: u64) -> Option<&mut InFlight> {
+    fn get_mut(&mut self, dispatch: DispatchId) -> Option<&mut InFlight> {
         self.dispatches
             .iter_mut()
             .find(|active| active.owner.dispatch_id() == dispatch)
@@ -266,7 +267,7 @@ impl Occupancy {
 
     /// A control signal can only address a live owner. Never run
     /// accounting or delivery code while the directory is locked.
-    fn owner(&self, instance: InstanceId, dispatch: u64) -> Option<Arc<InvocationOwner>> {
+    fn owner(&self, instance: InstanceId, dispatch: DispatchId) -> Option<Arc<InvocationOwner>> {
         self.active
             .with(&instance, |active| {
                 active.get(dispatch).map(|v| v.owner.clone())
@@ -328,7 +329,7 @@ impl InstanceManager {
     pub(in crate::execution_engine) fn active_dispatch_ids(
         &self,
         instance: InstanceId,
-    ) -> Vec<u64> {
+    ) -> Vec<DispatchId> {
         self.occupancy
             .active
             .with(&instance, |active| {
@@ -420,11 +421,14 @@ impl InstanceManager {
 }
 
 impl SettlementLease<'_> {
-    pub(in crate::execution_engine) fn owner(&self, dispatch: u64) -> Option<Arc<InvocationOwner>> {
+    pub(in crate::execution_engine) fn owner(
+        &self,
+        dispatch: DispatchId,
+    ) -> Option<Arc<InvocationOwner>> {
         self.0.manager.occupancy.owner(self.id(), dispatch)
     }
 
-    pub(in crate::execution_engine) fn has_responder(&self, dispatch: u64) -> bool {
+    pub(in crate::execution_engine) fn has_responder(&self, dispatch: DispatchId) -> bool {
         self.0
             .manager
             .occupancy
@@ -453,13 +457,13 @@ impl SettlementLease<'_> {
             .flatten()
     }
 
-    pub(in crate::execution_engine) fn active_dispatch_ids(&self) -> Vec<u64> {
+    pub(in crate::execution_engine) fn active_dispatch_ids(&self) -> Vec<DispatchId> {
         self.0.manager.active_dispatch_ids(self.id())
     }
 
     /// Preserve pending reservations. Only the last started request starts
     /// the idle clock, even when other work remains.
-    pub(in crate::execution_engine) fn detach(&self, dispatch: u64) -> Removal {
+    pub(in crate::execution_engine) fn detach(&self, dispatch: DispatchId) -> Removal {
         let removal = self
             .0
             .manager

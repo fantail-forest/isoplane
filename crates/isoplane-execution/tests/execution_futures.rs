@@ -1,3 +1,4 @@
+use isoplane_contracts::identity::DispatchId;
 use isoplane_harness::execution;
 use isoplane_harness::logging::GuestLogs;
 use std::sync::Arc;
@@ -48,7 +49,7 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
     executor.register_module("acme", act, bounded).unwrap();
 
     let mut rec = http(&executor, &module, "/greedy");
-    rec.dispatch_id = 1;
+    rec.dispatch_id = DispatchId::from_number(1);
     assert_eq!(
         rec.pending_futures_limit, limit,
         "the record tells the guest the cap the host applies"
@@ -81,7 +82,7 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
     );
 
     let mut rec = http(&executor, &module, "/again");
-    rec.dispatch_id = 2;
+    rec.dispatch_id = DispatchId::from_number(2);
     let again = executor
         .dispatch_blocking(
             &module,
@@ -117,7 +118,7 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
         .register_module("acme", ok, manifest("higher-limit-app"))
         .unwrap();
     let mut rec = http(&executor, &ok_mod, "/ok");
-    rec.dispatch_id = 2;
+    rec.dispatch_id = DispatchId::from_number(2);
     let rx = executor
         .submit(
             &ok_mod,

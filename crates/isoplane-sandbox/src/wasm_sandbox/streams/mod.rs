@@ -12,12 +12,12 @@ pub use upload::UploadReader;
 use super::api::{Operation, OperationContext, OperationValue};
 use handles::{ReplyHandles, ResponseError};
 use isoplane_contracts::guest::result::{FutureError, ResultRecord};
-use isoplane_contracts::identity::InvocationId;
+use isoplane_contracts::identity::{DispatchId, InvocationId};
 use parking_lot::Mutex;
 use std::sync::{Arc, OnceLock};
 
 pub(super) struct RequestStreams {
-    dispatch: u64,
+    dispatch: DispatchId,
     invocation: Option<InvocationId>,
     upload: OnceLock<Arc<UploadReader>>,
     reply: Mutex<Option<Arc<ReplyStream>>>,
@@ -30,7 +30,7 @@ impl Drop for RequestStreams {
 }
 
 impl RequestStreams {
-    pub fn new(dispatch: u64) -> Self {
+    pub fn new(dispatch: DispatchId) -> Self {
         Self {
             dispatch,
             invocation: None,
@@ -42,7 +42,7 @@ impl RequestStreams {
     /// Bind both directions before a request becomes runnable. The transport
     /// and upload are transferred with the accepted invocation.
     pub(super) fn request(
-        dispatch: u64,
+        dispatch: DispatchId,
         invocation: InvocationId,
         upload: Option<Arc<UploadReader>>,
         reply: Option<Arc<ReplyStream>>,
@@ -55,7 +55,7 @@ impl RequestStreams {
         }
     }
 
-    pub(super) fn dispatch(&self) -> u64 {
+    pub(super) fn dispatch(&self) -> DispatchId {
         self.dispatch
     }
 
@@ -67,14 +67,14 @@ impl RequestStreams {
     #[cfg(feature = "test-util")]
     pub fn attach_upload(&self, body: Arc<UploadReader>) {
         if self.upload.set(body).is_err() {
-            tracing::error!(dispatch = self.dispatch, "duplicate upload");
+            tracing::error!(dispatch = self.dispatch.number(), "duplicate upload");
         }
     }
     #[cfg(feature = "test-util")]
     pub fn attach_reply(&self, stream: Arc<ReplyStream>) {
         let mut current = self.reply.lock();
         if current.is_some() {
-            tracing::error!(dispatch = self.dispatch, "duplicate reply");
+            tracing::error!(dispatch = self.dispatch.number(), "duplicate reply");
             return;
         }
         *current = Some(stream);
@@ -222,7 +222,11 @@ impl RequestStreams {
                     Err(FutureError::Cancelled) => {}
                     Err(error) => {
                         responses.take(handle);
-                        tracing::warn!(dispatch = self.dispatch, ?error, "response start refused");
+                        tracing::warn!(
+                            dispatch = self.dispatch.number(),
+                            ?error,
+                            "response start refused"
+                        );
                         return Err(ResponseError::AlreadyFinished);
                     }
                 }

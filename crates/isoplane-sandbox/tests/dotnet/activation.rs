@@ -1,5 +1,6 @@
 use crate::bindings::Recorder;
 use crate::dotnet::{budget, fixture, Fixture, GuestRuntime, Request};
+use isoplane_contracts::identity::DispatchId;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{PrivateStore, StoreBackend},
     Completion,
@@ -87,7 +88,7 @@ fn response_header(
         let (future, result) = recorder
             .take_ready(1)
             .expect("a parked ASP.NET response must request a slice or await a write");
-        outcome = instance.wake(1, future, &result, budget());
+        outcome = instance.wake(DispatchId::from_number(1), future, &result, budget());
     }
     assert_eq!(
         outcome.completion,
@@ -232,7 +233,7 @@ in_mono_runtime! {
     fn prepared_background_work_waits_for_startup_and_runs_afterwards(runtime: GuestRuntime) {
         let (mut instance, recorder) = cloned_instance(runtime);
         let ready = isoplane_contracts::guest::result::ResultRecord::Ok(Vec::new());
-        let background = u64::MAX;
+        let background = DispatchId::BACKGROUND;
         let wake = instance.wake(background, 0, &ready, budget());
         assert_eq!(wake.completion, Completion::Done);
 
@@ -243,12 +244,12 @@ in_mono_runtime! {
         let (future, result) = recorder
             .take_ready(1)
             .expect("the starting callback requested a slice");
-        let response = instance.wake(1, future, &result, budget());
+        let response = instance.wake(DispatchId::from_number(1), future, &result, budget());
         assert_eq!(response.completion, Completion::Done, "{response:?}");
         assert_eq!(recorder.responses.lock().pop().expect("first response").body, b"waiting");
 
         let (future, result) = recorder
-            .take_ready(background)
+            .take_ready(background.number())
             .expect("activation must release prepared work");
         let wake = instance.wake(background, future, &result, budget());
         assert_eq!(wake.completion, Completion::Done);

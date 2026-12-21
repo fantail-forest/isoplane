@@ -8,8 +8,8 @@ use std::{
 
 use isoplane_contracts::{
     capacity::{CapacityError, CapacityRequest, ReservationPolicy, WorkClass},
-    guest::invocation::DispatchRecord,
-    identity::{InstanceId, RegistrationId, Revision},
+    guest::invocation::GuestDispatch,
+    identity::{DispatchId, InstanceId, RegistrationId, Revision},
     lifecycle::{DrainReport, LifecycleError, ReuseHold, SelectionDecision},
 };
 use isoplane_providers::artifact_manager::ExecutableRead;
@@ -373,9 +373,7 @@ impl InstanceManager {
         if !slot.state().is_resident() {
             return None;
         }
-        let limit = slot
-            .scopes()
-            .pending_futures_limit(crate::execution_engine::operations::INSTANCE_WORK);
+        let limit = slot.scopes().pending_futures_limit(DispatchId::BACKGROUND);
         let (record, budget) = slot.background().plan(wall_cap, limit)?;
         let entry = self.residents.registration(slot.id())?;
         Some(BackgroundPlan {
@@ -394,7 +392,7 @@ pub(in crate::execution_engine) struct BackgroundPlan<'a> {
     manager: &'a InstanceManager,
     slot: &'a Arc<ResidentInstance>,
     entry: Arc<Registration>,
-    record: DispatchRecord,
+    record: GuestDispatch,
     budget: RemainingBudget,
 }
 
@@ -406,7 +404,7 @@ impl BackgroundPlan<'_> {
         permit: SlicePermit<'store>,
         open: impl FnOnce(
             Arc<Registration>,
-            &DispatchRecord,
+            &GuestDispatch,
             RemainingBudget,
         ) -> Result<Arc<InvocationOwner>, CorrelationExhausted>,
     ) -> Option<(SlicePermit<'store>, Arc<InvocationOwner>)> {
@@ -482,7 +480,7 @@ impl SettlementLease<'_> {
     pub(in crate::execution_engine) fn release<T>(
         &self,
         entry: &Arc<Registration>,
-        dispatch: u64,
+        dispatch: DispatchId,
         close: impl FnOnce(Removal) -> Closed<T>,
     ) -> (T, Release) {
         let slot = self.0.slot;

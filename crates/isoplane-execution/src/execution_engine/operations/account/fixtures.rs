@@ -3,8 +3,10 @@
 //! and ticket they received before launching work.
 use super::*;
 use crate::execution_engine::state::scope::ReadySignal;
+use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 #[cfg(test)]
 use isoplane_contracts::guest::result::FutureError;
+use isoplane_contracts::identity::DispatchId;
 use isoplane_sandbox::wasm_sandbox::{CompletionStatus, OperationKind};
 
 impl PendingOperations {
@@ -62,7 +64,10 @@ impl PendingOperations {
         let mut state = account.inner.lock();
         let owner = match dispatch {
             INSTANCE_WORK => OperationOwner::Retained(instance),
-            _ => OperationOwner::Dispatch { instance, dispatch },
+            _ => OperationOwner::Dispatch {
+                instance,
+                dispatch: DispatchId::from_number(dispatch),
+            },
         };
         account
             .register(&mut state, owner, limit, |id| OperationKey::Fixture {
@@ -84,7 +89,10 @@ impl PendingOperations {
     fn test_control(&self, instance: InstanceId, dispatch: u64, signal: ControlSignal) -> u64 {
         let account = self.account(instance);
         let mut state = account.inner.lock();
-        let target = OperationOwner::Dispatch { instance, dispatch };
+        let target = OperationOwner::Dispatch {
+            instance,
+            dispatch: DispatchId::from_number(dispatch),
+        };
         let Some(generation) = state.bind(target) else {
             return INVALID_FUTURE;
         };
@@ -213,7 +221,7 @@ impl PendingOperations {
             .iter()
             .filter_map(|(id, op)| {
                 (op.pending()
-                    && guest_dispatch(op.receiver) == dispatch
+                    && op.receiver.dispatch().number() == dispatch
                     && op.key.label() == import)
                     .then_some(id.0)
             })

@@ -283,7 +283,7 @@ impl ReadyQueue {
             app = %handle.revision().app,
             version = %handle.revision().version,
             instance = %handle.id(),
-            dispatch_id = handle.dispatch_id(),
+            dispatch_id = handle.dispatch_id().number(),
         );
         state.lanes.wake(reservation, waiting);
         self.update_handoff(&mut state);

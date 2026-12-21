@@ -9,8 +9,8 @@ use std::sync::{
 
 use isoplane_contracts::{
     dispatch::{Accepted, Cancellation, Invocation, MatchDeadline, Refusal},
-    guest::invocation::{DispatchKind, DispatchRecord},
-    identity::LocalTarget,
+    guest::invocation::{DispatchKind, GuestDispatch},
+    identity::{DispatchId, LocalTarget},
 };
 use isoplane_sandbox::wasm_sandbox::{DispatchScope, RemainingBudget, ReplyStream, UploadReader};
 use tokio::sync::oneshot;
@@ -82,7 +82,7 @@ impl InvocationAdmission {
     /// and revision. Only a new correlation token is needed at admission.
     pub(super) fn completion_for(
         &self,
-        record: &DispatchRecord,
+        record: &GuestDispatch,
         receipt: Receipt,
     ) -> Result<Arc<InvocationOwner>, accounting::CorrelationExhausted> {
         InvocationOwner::request(
@@ -210,7 +210,7 @@ impl InvocationAdmission {
         &self,
         entry: &Registration,
         req: isoplane_contracts::guest::HttpRequest,
-    ) -> Option<DispatchRecord> {
+    ) -> Option<GuestDispatch> {
         self.http_with_limits(entry.limits(), entry.debug_backstop(), req)
     }
 
@@ -219,7 +219,7 @@ impl InvocationAdmission {
         limits: isoplane_contracts::config::Limits,
         debug_occupancy_ms: Option<u32>,
         req: isoplane_contracts::guest::HttpRequest,
-    ) -> Option<DispatchRecord> {
+    ) -> Option<GuestDispatch> {
         // The terminal value is reserved for instance work by the guest ABI.
         let dispatch_id = self
             .next_dispatch
@@ -227,8 +227,8 @@ impl InvocationAdmission {
                 value.checked_add(1)
             })
             .ok()?;
-        Some(DispatchRecord {
-            dispatch_id,
+        Some(GuestDispatch {
+            dispatch_id: DispatchId::from_number(dispatch_id),
             kind: DispatchKind::Http(req),
             cancel_future: 0,
             occupancy_budget_ms: debug_occupancy_ms.unwrap_or(limits.occupancy_ms_per_dispatch),

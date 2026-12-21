@@ -1,5 +1,6 @@
 use super::*;
 use crate::execution_engine::completion::InvocationReply;
+use isoplane_contracts::identity::DispatchId;
 use isoplane_contracts::identity::Revision;
 
 use crate::execution_engine::instances::fixtures::{FixturePool, ResidentInstance};
@@ -17,8 +18,8 @@ fn job_on(
     dispatch_id: u64,
     app: &str,
 ) -> Box<UnstartedInvocation> {
-    let rec = isoplane_contracts::guest::invocation::DispatchRecord {
-        dispatch_id,
+    let rec = isoplane_contracts::guest::invocation::GuestDispatch {
+        dispatch_id: DispatchId::from_number(dispatch_id),
         kind: isoplane_contracts::guest::invocation::DispatchKind::Http(
             isoplane_contracts::guest::HttpRequest {
                 method: "GET".into(),

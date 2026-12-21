@@ -5,7 +5,7 @@ use isoplane_contracts::{
         imports::HostImport,
         result::{FutureError, ResultRecord},
     },
-    identity::InstanceId,
+    identity::{DispatchId, InstanceId},
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::task::AbortHandle;
@@ -37,12 +37,25 @@ impl OperationGeneration {
 /// Authority granted by the caller at guest entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OperationOwner {
-    Dispatch { instance: InstanceId, dispatch: u64 },
+    Dispatch {
+        instance: InstanceId,
+        dispatch: DispatchId,
+    },
     Retained(InstanceId),
     Initialization(InstanceId),
 }
 
 impl OperationOwner {
+    /// Delivery follows the current receiver, including work handed over to
+    /// the instance or completed while preparing an image.
+    pub fn dispatch(self) -> DispatchId {
+        match self {
+            Self::Dispatch { dispatch, .. } => dispatch,
+            Self::Retained(_) => DispatchId::BACKGROUND,
+            Self::Initialization(_) => DispatchId::NONE,
+        }
+    }
+
     pub fn instance(self) -> InstanceId {
         match self {
             Self::Dispatch { instance, .. }
