@@ -227,6 +227,38 @@ fn resources_cannot_be_moved_between_identical_publications_or_instance_ids() {
 }
 
 #[test]
+fn a_transient_grant_read_can_recover_before_entering_the_guest() {
+    let engine = engine();
+    let product = product(&engine);
+    let unavailable = std::sync::atomic::AtomicBool::new(true);
+    let source = crate::wasm_sandbox::ImageSource {
+        revalidate: Box::new(move || {
+            if unavailable.swap(false, Ordering::Relaxed) {
+                Err(ArtifactError::Unavailable)
+            } else {
+                Ok(())
+            }
+        }),
+        reload: Box::new(|| panic!("healthy image must stay mapped")),
+    };
+    let lease = Arc::new(
+        ServingTemplate::prepared(
+            input(&product, load(&engine, &product)),
+            engine,
+            Some(source),
+        )
+        .unwrap(),
+    );
+    let (mut reservation, resources, _) = request(&lease);
+    let live = WasmSandbox::activate(&lease, &mut reservation, None).unwrap();
+    assert_eq!(
+        live.memory_len(),
+        2 * isoplane_contracts::guest::WASM_PAGE_SIZE
+    );
+    assert_eq!(resources.bindings.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn restore_rechecks_the_original_policy_and_rejects_the_wrong_engine_or_an_oversize_image() {
     let sandbox = engine();
     let product = product(&sandbox);

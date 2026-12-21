@@ -7,7 +7,7 @@ use isoplane_contracts::{
     identity::{CodeTier, HostGrant, Revision, RuntimeVersion},
     lifecycle::{PublicationCondition, SelectionVerifier, TemplateReference},
 };
-use std::sync::Arc;
+use std::{future::Future, sync::Arc, time::Duration};
 
 mod release;
 pub use release::{BaselineProfile, BaselinePublisher, Manifest, ReleaseAuthority, ReleasePin};
@@ -39,6 +39,26 @@ pub enum ArtifactError {
     /// The reference may be visible. Reconcile it before attempting another write.
     #[error("publication may be visible, durability unconfirmed")]
     Unconfirmed,
+}
+
+/// Retry only a transient read of one pinned identity. The bound operation
+/// must reauthorize that identity on every attempt. Never pass a capture,
+/// initialization or write here. The caller supplies its runtime's timer.
+pub async fn read_pinned<T, R, D>(
+    mut read: impl FnMut() -> R,
+    delay: impl Fn(Duration) -> D,
+) -> Result<T, ArtifactError>
+where
+    R: Future<Output = Result<T, ArtifactError>>,
+    D: Future<Output = ()>,
+{
+    for pause in [10, 30] {
+        match read().await {
+            Err(ArtifactError::Unavailable) => delay(Duration::from_millis(pause)).await,
+            result => return result,
+        }
+    }
+    read().await
 }
 
 impl From<crate::application_metadata_source::RecordError> for ArtifactError {

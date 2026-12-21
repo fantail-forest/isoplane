@@ -12,8 +12,8 @@ use crate::{
 };
 use isoplane_contracts::identity::{Revision, RuntimeVersion};
 use isoplane_contracts::lifecycle::{TemplateReference, TemplateScope};
-use isoplane_providers::application_secret_source::SettingsSnapshot;
-use isoplane_providers::artifact_manager::PreparationInputs;
+use isoplane_providers::application_secret_source::{SettingsError, SettingsSnapshot};
+use isoplane_providers::artifact_manager::{read_pinned, PreparationInputs};
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBase, ApplicationBundle, ApplicationPlan, WasmSandbox,
 };
@@ -216,13 +216,23 @@ impl Destination for Installation {
         let pin = tokio::task::spawn_blocking(move || {
             let mut staged = writer.stage(product, &inputs.bundle, &descriptor)?;
             let digest =
-                crate::settings::SettingsCapture::seal(&inputs.settings, staged.seal_target())?;
+                crate::settings::SettingsCapture::seal(&inputs.settings, staged.seal_target())
+                    .map_err(|error| match error {
+                        SettingsError::Unavailable => ArtifactError::Storage,
+                        other => other.into(),
+                    })?;
             writer.finish(staged, digest)
         })
         .await
         .map_err(|_| ArtifactError::Unavailable)??;
-        let lease =
-            LocalArtifactStore::readback(&active.loader, pin.readback().registration()).await?;
+        // Retry the candidate read only. It keeps its original pin and
+        // cannot repeat the write or follow a changed selection.
+        let candidate = pin.readback().registration();
+        let lease = read_pinned(
+            || LocalArtifactStore::readback(&active.loader, candidate.clone()),
+            tokio::time::sleep,
+        )
+        .await?;
         if lease.reference.manifest_sha256 != digest || pin.receipt().condition() != expected {
             return Err(ArtifactError::Corrupt);
         }

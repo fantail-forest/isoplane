@@ -23,6 +23,18 @@ pub struct ImageSource<I = RestoredImage> {
     pub reload: Box<dyn Fn() -> Result<I, ArtifactError> + Send + Sync>,
 }
 
+/// Restore is synchronous. Yield once on an unavailable provider read
+/// without sleeping on an execution worker or retrying the activation.
+fn restore_read<T>(read: impl Fn() -> Result<T, ArtifactError>) -> Result<T, ArtifactError> {
+    match read() {
+        Err(ArtifactError::Unavailable) => {
+            std::thread::yield_now();
+            read()
+        }
+        result => result,
+    }
+}
+
 pub(in crate::wasm_sandbox) struct PublishedImage {
     revision: Revision,
     backing: RwLock<Arc<TemplateImage>>,
@@ -84,7 +96,8 @@ impl PublishedImage {
         // Check outside the mapping lock. This includes a prefetched
         // reservation, which can be activated long after it was acquired.
         if let Some(source) = &self.source {
-            (source.revalidate)().map_err(|error| ActivationError::classify(error.into()))?;
+            restore_read(&source.revalidate)
+                .map_err(|error| ActivationError::classify(error.into()))?;
         }
         let template = self.backing.read();
         template.check_engine(runtime)?;
@@ -112,7 +125,7 @@ impl PublishedImage {
         if !current.storage_failed() {
             return Ok(current.clone());
         }
-        let reloaded = Arc::new((source.reload)()?);
+        let reloaded = Arc::new(restore_read(&source.reload)?);
         if reloaded.hash != current.hash || reloaded.inner.origin != current.inner.origin {
             return Err(ReloadedTemplateDiffers {
                 module: self.revision.clone(),

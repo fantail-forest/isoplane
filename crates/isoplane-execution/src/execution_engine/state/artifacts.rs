@@ -2,7 +2,9 @@
 use std::sync::Arc;
 
 use isoplane_contracts::lifecycle::LifecycleError;
-use isoplane_providers::artifact_manager::{ArtifactError, ArtifactManager, Executable};
+use isoplane_providers::artifact_manager::{
+    read_pinned, ArtifactError, ArtifactManager, Executable,
+};
 use isoplane_sandbox::wasm_sandbox::ServingTemplate;
 
 /// Verified executable backing, authorization and immutable policy.
@@ -27,23 +29,14 @@ pub(in crate::execution_engine) fn read_error(error: ArtifactError) -> Lifecycle
 /// releasing the failed request. Capture, initialization and publication
 /// are outside the retry loop, even when reconciling a competing write.
 pub(in crate::execution_engine) async fn read_executable<B, F>(
-    mut lookup: impl FnMut() -> F,
+    lookup: impl FnMut() -> F,
 ) -> Result<Executable<Arc<ServingTemplate>, B>, LifecycleError>
 where
     F: std::future::Future<Output = Result<Executable<Arc<ServingTemplate>, B>, ArtifactError>>,
 {
-    let mut backoff = [10, 30].into_iter();
-    loop {
-        match lookup().await {
-            Err(ArtifactError::Unavailable) => {
-                let Some(delay) = backoff.next() else {
-                    return Err(LifecycleError::Unavailable);
-                };
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-            }
-            result => return result.map_err(read_error),
-        }
-    }
+    read_pinned(lookup, tokio::time::sleep)
+        .await
+        .map_err(read_error)
 }
 
 /// The serving capability cannot prepare on a cache miss.
