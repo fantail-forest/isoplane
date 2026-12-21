@@ -16,8 +16,7 @@ use crate::execution_engine::{
         statistics::{Count, ExecutionMetrics},
         ApplicationUsage,
     },
-    background::BackgroundSignals,
-    state::{ReadySignal, RequestBackgroundTurn, WakeClass},
+    state::{BackgroundTurn, ReadySignal, RequestBackgroundTurn, ScheduleResult, WakeClass},
 };
 
 /// The host lends the sandbox an operation context for just one generation.
@@ -41,17 +40,46 @@ pub(in crate::execution_engine) struct ResidentOperations {
     retained_limit: u32,
 }
 
-/// Background work can query its own ready state without pinning a resident.
-pub(in crate::execution_engine) struct RetainedReadiness {
+/// A resident can see its own retained activity and request one visit.
+/// Neither the operation account nor its service owner is kept alive by
+/// a timer or a delayed scheduling callback.
+pub(in crate::execution_engine) struct RetainedSignals {
+    instance: InstanceId,
     account: Weak<OperationAccount>,
-    pub(in crate::execution_engine) limit: u32,
+    services: Weak<OperationServices>,
+    wake: Arc<dyn ReadySignal>,
+    reactor: tokio::runtime::Handle,
+    limit: u32,
 }
 
-impl RetainedReadiness {
+impl RetainedSignals {
     pub(in crate::execution_engine) fn ready(&self) -> bool {
         self.account
             .upgrade()
             .is_some_and(|a| a.has_result(WakeClass::Background))
+    }
+
+    pub(in crate::execution_engine) fn has_retained(&self) -> bool {
+        self.account.upgrade().is_some_and(|a| a.has_retained())
+    }
+
+    pub(in crate::execution_engine) fn limit(&self) -> u32 {
+        self.limit
+    }
+
+    pub(in crate::execution_engine) fn connections(&self) -> u64 {
+        self.services
+            .upgrade()
+            .map_or(0, |services| services.instance_connections(self.instance))
+    }
+
+    pub(in crate::execution_engine) fn now(&self) -> tokio::time::Instant {
+        let _clock = self.reactor.enter();
+        tokio::time::Instant::now()
+    }
+
+    pub(in crate::execution_engine) fn schedule(&self) -> ScheduleResult {
+        self.wake.schedule_background(BackgroundTurn(self.instance))
     }
 }
 
@@ -65,25 +93,15 @@ impl ResidentOperations {
         self.account.has_result(WakeClass::Foreground)
     }
 
-    pub(in crate::execution_engine) fn has_retained(&self) -> bool {
-        self.account.has_retained()
-    }
-
-    pub(in crate::execution_engine) fn background_signals(&self) -> BackgroundSignals {
-        BackgroundSignals::new(
-            self.host.wake.clone(),
-            self.host.reactor.clone(),
-            RetainedReadiness {
-                account: Arc::downgrade(&self.account),
-                limit: self.retained_limit,
-            },
-        )
-    }
-
-    pub(in crate::execution_engine) fn connections(&self) -> u64 {
-        self.host
-            .services
-            .instance_connections(self.account.instance())
+    pub(in crate::execution_engine) fn background_signals(&self) -> RetainedSignals {
+        RetainedSignals {
+            instance: self.account.instance(),
+            account: Arc::downgrade(&self.account),
+            services: Arc::downgrade(&self.host.services),
+            wake: self.host.wake.clone(),
+            reactor: self.host.reactor.clone(),
+            limit: self.retained_limit,
+        }
     }
 
     pub(in crate::execution_engine) fn retained(

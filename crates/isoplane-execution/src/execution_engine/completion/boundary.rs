@@ -40,7 +40,10 @@ impl InvocationCompletion {
         if !owner.is_request() {
             slot.background()
                 .charge(Duration::from_nanos(report.occupancy_ns));
-            return self.settle_background(owner, slot, report);
+            let disposition = self.settle_background(owner, slot, report);
+            slot.background()
+                .report(owner.entry.tenant(), owner.entry.revision());
+            return disposition;
         }
         slot.observe_memory(report.memory_high_water_bytes);
         self.settle_request(owner, slot, report)

@@ -8,14 +8,16 @@ use tokio::time::Instant;
 use crate::execution_engine::accounting::reactor::{PollAccount, PollBlocked};
 use crate::execution_engine::instances::{IdleDeadline, IdleWindow};
 use crate::execution_engine::lifecycle::{WorkLease, WorkSource};
-use crate::execution_engine::operations::{RetainedOperations, RetainedWork};
+use crate::execution_engine::operations::{
+    ResidentOperations, RetainedOperations, RetainedSignals, RetainedWork,
+};
 use crate::execution_engine::state::tasks::TaskScope;
-use crate::execution_engine::state::{ReadySignal, RequestBackgroundTurn};
+use crate::execution_engine::state::RequestBackgroundTurn;
 use isoplane_contracts::{
     guest::invocation::{DispatchKind, GuestDispatch},
     identity::{DispatchId, InstanceId},
 };
-use isoplane_sandbox::wasm_sandbox::{IdleTimers, RemainingBudget};
+use isoplane_sandbox::wasm_sandbox::{IdleTimers, OperationContext, RemainingBudget};
 
 const INITIAL_NS: i64 = 5_000_000_000;
 const CAPACITY_NS: i64 = 30_000_000_000;
@@ -100,28 +102,6 @@ impl Credit {
     }
 }
 
-/// The only scheduling rights granted to retained work. Readiness does
-/// not pin the operation table or a resident in the scheduler.
-pub(in crate::execution_engine) struct BackgroundSignals {
-    wake: Arc<dyn ReadySignal>,
-    reactor: tokio::runtime::Handle,
-    pending: crate::execution_engine::operations::RetainedReadiness,
-}
-
-impl BackgroundSignals {
-    pub(in crate::execution_engine) fn new(
-        wake: Arc<dyn ReadySignal>,
-        reactor: tokio::runtime::Handle,
-        pending: crate::execution_engine::operations::RetainedReadiness,
-    ) -> Self {
-        Self {
-            wake,
-            reactor,
-            pending,
-        }
-    }
-}
-
 /// The instance owner supplies both bounds at activation. Only isolated
 /// fixtures can run without a registration.
 #[cfg_attr(any(test, feature = "test-util"), derive(Default))]
@@ -142,7 +122,7 @@ impl BackgroundLifetime {
 pub(in crate::execution_engine) struct BackgroundWork {
     credit: Mutex<Credit>,
     instance: InstanceId,
-    signals: Option<BackgroundSignals>,
+    signals: Option<RetainedSignals>,
     lifetime: BackgroundLifetime,
     requested: AtomicBool,
     refill_watch: AtomicBool,
@@ -150,15 +130,31 @@ pub(in crate::execution_engine) struct BackgroundWork {
 }
 
 impl BackgroundWork {
-    pub(in crate::execution_engine) fn new(
+    /// Bind retained callbacks and their poll accounting to this allowance.
+    /// Neither can be rebound by an individual request.
+    pub(in crate::execution_engine) fn bind(
         instance: InstanceId,
-        signals: Option<BackgroundSignals>,
+        operations: Option<&ResidentOperations>,
+        lifetime: BackgroundLifetime,
+    ) -> (Arc<Self>, Option<OperationContext>) {
+        let signals = operations.map(ResidentOperations::background_signals);
+        let work = Arc::new(Self::new(instance, signals, lifetime));
+        let context = operations.and_then(|account| {
+            let attribution = super::accounting::reactor::Attribution::new(&work);
+            let turn = Arc::downgrade(&work);
+            account.retained(turn, attribution)
+        });
+        (work, context)
+    }
+
+    fn new(
+        instance: InstanceId,
+        signals: Option<RetainedSignals>,
         lifetime: BackgroundLifetime,
     ) -> Self {
-        let start = {
-            let _clock = signals.as_ref().map(|host| host.reactor.enter());
-            Instant::now()
-        };
+        let start = signals
+            .as_ref()
+            .map_or_else(Instant::now, RetainedSignals::now);
         Self {
             credit: Mutex::new(Credit::new(start)),
             instance,
@@ -176,12 +172,34 @@ impl BackgroundWork {
     }
 
     pub(in crate::execution_engine) fn now(&self) -> Instant {
-        let _clock = self.signals.as_ref().map(|host| host.reactor.enter());
-        Instant::now()
+        self.signals
+            .as_ref()
+            .map_or_else(Instant::now, RetainedSignals::now)
     }
 
     pub(in crate::execution_engine) fn has_work(&self) -> bool {
         self.requested.load(Ordering::Acquire) || self.credit.lock().active_polls > 0
+    }
+
+    /// Consider all retained work on idle return, including host operations
+    /// without a timer. The instance manager arms expiry independently.
+    pub(in crate::execution_engine) fn on_idle(
+        self: &Arc<Self>,
+        tenant: &str,
+        revision: &isoplane_contracts::identity::Revision,
+        has_guest_work: bool,
+        tasks: &TaskScope,
+    ) {
+        if has_guest_work
+            || self.has_work()
+            || self
+                .signals
+                .as_ref()
+                .is_some_and(RetainedSignals::has_retained)
+        {
+            self.report(tenant, revision);
+        }
+        self.schedule(tasks);
     }
 
     fn next_timer(timers: Option<IdleTimers>, stop_at: Instant) -> Option<Instant> {
@@ -222,10 +240,7 @@ impl BackgroundWork {
 
     pub(in crate::execution_engine) fn ready(&self) -> bool {
         self.requested.load(Ordering::Acquire)
-            || self
-                .signals
-                .as_ref()
-                .is_some_and(|host| host.pending.ready())
+            || self.signals.as_ref().is_some_and(RetainedSignals::ready)
     }
 
     /// Report the currently spendable grant without consuming demand.
@@ -234,7 +249,7 @@ impl BackgroundWork {
         &self,
         slice_wall_ms_cap: u32,
     ) -> Option<(GuestDispatch, RemainingBudget)> {
-        let pending_futures_limit = self.signals.as_ref()?.pending.limit;
+        let pending_futures_limit = self.signals.as_ref()?.limit();
         if !self.ready() || self.credit.lock().retired {
             return None;
         }
@@ -276,9 +291,9 @@ impl BackgroundWork {
             return false;
         }
         if let Some(host) = &self.signals {
-            use crate::execution_engine::state::{BackgroundTurn, ScheduleResult};
+            use crate::execution_engine::state::ScheduleResult;
             if matches!(
-                host.wake.schedule_background(BackgroundTurn(self.instance)),
+                host.schedule(),
                 ScheduleResult::Stale | ScheduleResult::Stopped
             ) {
                 self.requested.store(false, Ordering::Release);
@@ -410,8 +425,11 @@ impl BackgroundWork {
         &self,
         tenant: &str,
         revision: &isoplane_contracts::identity::Revision,
-        retained_connections: u64,
     ) {
+        let retained_connections = self
+            .signals
+            .as_ref()
+            .map_or(0, RetainedSignals::connections);
         let credit = self.credit.lock();
         tracing::info!(event = "background_accounting", tenant, app = %revision.app,
             version = %revision.version, instance = self.instance.0, retained_connections,

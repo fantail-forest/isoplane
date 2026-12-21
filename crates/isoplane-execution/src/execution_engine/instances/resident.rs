@@ -68,10 +68,6 @@ impl InstanceLease<Exclusive<'_>> {
         self.0.slot.scopes.start_background();
     }
 
-    pub(in crate::execution_engine) fn report_background(&self) {
-        self.0.slot.scopes.report_background();
-    }
-
     /// Scheduling more work is meaningful only if settlement kept the store.
     pub(in crate::execution_engine) fn can_continue(&self) -> bool {
         self.0.slot.state() != LifecycleTier::Discarded

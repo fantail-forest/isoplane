@@ -5,7 +5,7 @@ use std::sync::Arc;
 use isoplane_contracts::guest::status::TrapCode;
 
 use crate::execution_engine::accounting::{reactor::Attribution, ApplicationUsage};
-use crate::execution_engine::background::BackgroundLifetime;
+use crate::execution_engine::background::{BackgroundLifetime, BackgroundWork};
 use crate::execution_engine::operations::{ResidentOperations, ServingOperations};
 use crate::execution_engine::state::DispatchAddress;
 use isoplane_contracts::identity::{DispatchId, InstanceId, OperationId, Revision};
@@ -37,7 +37,7 @@ impl ParkedScope<'_> {
 
 /// The instance manager is the only producer of serving scopes.
 pub struct ResidentBindings {
-    background: Arc<crate::execution_engine::background::BackgroundWork>,
+    background: Arc<BackgroundWork>,
     platform: Arc<InstancePlatform>,
     /// Fixtures can exercise placement without starting a reactor.
     operations: Option<ResidentOperations>,
@@ -75,9 +75,7 @@ impl ResidentBindings {
         self.platform.instance()
     }
 
-    pub(in crate::execution_engine) fn background(
-        &self,
-    ) -> &Arc<crate::execution_engine::background::BackgroundWork> {
+    pub(in crate::execution_engine) fn background(&self) -> &Arc<BackgroundWork> {
         &self.background
     }
 
@@ -105,30 +103,6 @@ impl ResidentBindings {
             .is_some_and(ResidentOperations::has_runnable)
     }
 
-    fn has_background_work(&self) -> bool {
-        #[cfg(feature = "rust-guests")]
-        if self.platform.has_outbound_http() {
-            return true;
-        }
-        self.background.has_work()
-            || self
-                .operations
-                .as_ref()
-                .is_some_and(ResidentOperations::has_retained)
-    }
-
-    pub(super) fn report_background(&self) {
-        let connections = self
-            .operations
-            .as_ref()
-            .map_or(0, ResidentOperations::connections);
-        self.background.report(
-            self.platform.tenant(),
-            self.platform.revision(),
-            connections,
-        );
-    }
-
     #[cfg(test)]
     pub(in crate::execution_engine) fn configure_resources(&mut self, limits: GuestResourceLimits) {
         Arc::get_mut(&mut self.platform)
@@ -136,12 +110,16 @@ impl ResidentBindings {
             .configure_resources(limits);
     }
 
-    /// Observe retained host operations even if no timer can run.
-    pub(super) fn retained_timers(&self) -> Option<IdleTimers> {
+    pub(super) fn on_idle(
+        &self,
+        tasks: &crate::execution_engine::state::tasks::TaskScope,
+    ) -> Option<IdleTimers> {
         let timers = self.platform.idle_timers();
-        if timers.is_some() || self.has_background_work() {
-            self.report_background();
-        }
+        let active = timers.is_some();
+        #[cfg(feature = "rust-guests")]
+        let active = active || self.platform.has_outbound_http();
+        self.background
+            .on_idle(self.tenant(), self.revision(), active, tasks);
         timers
     }
 
@@ -196,18 +174,7 @@ impl ResidentBindings {
                 meters,
             )
         });
-        let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
-            instance,
-            operations
-                .as_ref()
-                .map(ResidentOperations::background_signals),
-            lifetime,
-        ));
-        let retained = operations.as_ref().and_then(|account| {
-            let attribution = Attribution::new(&background);
-            let turn = Arc::downgrade(&background);
-            account.retained(turn, attribution)
-        });
+        let (background, retained) = BackgroundWork::bind(instance, operations.as_ref(), lifetime);
         let cleanup = runtime.clone();
         let retiring = background.clone();
         let platform = platform.serving(

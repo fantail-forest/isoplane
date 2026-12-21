@@ -139,8 +139,7 @@ impl InstanceManager {
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
     ) {
-        let timers = slot.scopes().retained_timers();
-        slot.background().schedule(&self.tasks);
+        let timers = slot.scopes().on_idle(&self.tasks);
         slot.idle.watch(
             |window| {
                 let manager = Arc::downgrade(self);

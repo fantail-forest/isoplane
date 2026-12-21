@@ -58,7 +58,6 @@ impl SliceScheduler {
                 guard,
                 SliceEntry::Background { operation, result },
             );
-            execution.report_background();
         });
         true
     }

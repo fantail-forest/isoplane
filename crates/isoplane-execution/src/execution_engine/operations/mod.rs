@@ -15,7 +15,7 @@ mod account;
 pub(super) mod preparation;
 mod serving;
 pub use serving::ServingOperations;
-pub(super) use serving::{ResidentOperations, RetainedReadiness};
+pub(super) use serving::{ResidentOperations, RetainedSignals};
 
 pub(super) use account::OperationNotice;
 pub use account::Ready;

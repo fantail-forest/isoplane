@@ -210,7 +210,7 @@ mod tests {
     fn only_named_work_survives_and_the_upload_leaves_no_payload() {
         let table = PendingOperations::new(16);
         let instance = InstanceId::issue().unwrap();
-        let background = BackgroundWork::new(instance, None, Default::default());
+        let (background, _) = BackgroundWork::bind(instance, None, Default::default());
         let read = table.alloc(instance, 3, "req_body_read", 8).unwrap();
         let timer = table.alloc(instance, 3, "clock_deadline_in", 8).unwrap();
         let control = table.alloc_cancellation(instance, 3);
@@ -254,8 +254,9 @@ mod tests {
     fn the_wrong_instance_and_a_retired_owner_both_return_the_batch() {
         let table = PendingOperations::new(16);
         let instance = InstanceId::issue().unwrap();
-        let peer = BackgroundWork::new(InstanceId::issue().unwrap(), None, Default::default());
-        let retired = BackgroundWork::new(instance, None, Default::default());
+        let (peer, _) =
+            BackgroundWork::bind(InstanceId::issue().unwrap(), None, Default::default());
+        let (retired, _) = BackgroundWork::bind(instance, None, Default::default());
         retired.retire();
         let id = table.alloc(instance, 8, "clock_deadline_in", 8).unwrap();
         let source = OperationOwner::Dispatch {

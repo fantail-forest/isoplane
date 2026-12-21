@@ -1177,11 +1177,11 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
         meters.clone(),
         owner.attribution(),
     );
-    let pool = Arc::new(crate::execution_engine::background::BackgroundWork::new(
+    let (pool, _) = crate::execution_engine::background::BackgroundWork::bind(
         InstanceId::issue().unwrap(),
         None,
         Default::default(),
-    ));
+    );
     let mut child = None;
     let mut future = Box::pin(task.measure(async {
         child = Some(Box::pin(isoplane_sandbox::wasm_sandbox::task::inherit(

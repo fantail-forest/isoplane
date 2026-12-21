@@ -150,11 +150,8 @@ mod tests {
     fn a_late_child_cannot_poll_through_a_closed_or_expired_owner() {
         use crate::execution_engine::background::BackgroundWork;
         use isoplane_contracts::identity::InstanceId;
-        let background = Arc::new(BackgroundWork::new(
-            InstanceId::issue().unwrap(),
-            None,
-            Default::default(),
-        ));
+        let (background, _) =
+            BackgroundWork::bind(InstanceId::issue().unwrap(), None, Default::default());
         let attribution = Attribution::new(&background);
         let task = TaskUsage::new(Arc::new(ApplicationUsage::new()), attribution);
         let ran = std::cell::Cell::new(0);
