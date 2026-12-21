@@ -4,7 +4,7 @@ use crate::wasm_sandbox::resources::ResourceLimits;
 use isoplane_contracts::guest::result::BodyChunk;
 use std::sync::atomic::AtomicBool;
 
-const OWNER: InstanceId = InstanceId(1);
+const OWNER: InstanceId = InstanceId::fixture(1);
 
 fn table() -> GuestResourceTable {
     GuestResourceTable::new(
@@ -108,7 +108,7 @@ fn body_claims_share_the_instance_quota_and_never_enter_a_template() {
     let now = tokio::time::Instant::now();
     let before = resources.prepared(now).expect("fresh resources");
     assert!(matches!(
-        resources.reserve_body(InstanceId(2)),
+        resources.reserve_body(InstanceId::fixture(2)),
         Err(ResourceError::InvalidHandle)
     ));
     let fetch = resources.reserve_body(OWNER).expect("fetch");
@@ -157,7 +157,7 @@ async fn last_chunk_can_contain_bytes_and_releases_the_body_at_delivery() {
         "undelivered handles stay invisible"
     );
     headers.delivered();
-    assert!(resources.read_body(InstanceId(2), handle).is_err());
+    assert!(resources.read_body(InstanceId::fixture(2), handle).is_err());
     let (read, mut body) = resources.read_body(OWNER, handle).expect("begin read");
     drop(headers);
     let chunk = body.read(4).await.expect("read body");

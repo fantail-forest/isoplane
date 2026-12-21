@@ -6,7 +6,7 @@ use isoplane_sandbox::wasm_sandbox::{OperationError, OperationValue};
 #[tokio::test]
 async fn reads_wait_for_space_and_release_it_on_delivery_or_cancellation() {
     let table = PendingOperations::new(8);
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let first = table
         .alloc(owner, 1, "req_body_read", 2)
         .expect("first read");
@@ -107,7 +107,7 @@ async fn assert_cancelled(task: tokio::task::JoinHandle<()>) {
 #[tokio::test]
 async fn delivering_an_externally_completed_future_releases_its_reactor_work() {
     let table = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let id = table
         .alloc(owner, 1, "clock_deadline_in", 8)
         .expect("future allocation");
@@ -129,7 +129,7 @@ async fn delivering_an_externally_completed_future_releases_its_reactor_work() {
 #[tokio::test]
 async fn a_rearmable_wake_ends_with_its_dispatch_without_abandoning_guest_work() {
     let table = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let id = table
         .alloc_rearmable(owner, 1, "poll_call", 8)
         .expect("future allocation");
@@ -150,7 +150,7 @@ async fn a_rearmable_wake_ends_with_its_dispatch_without_abandoning_guest_work()
 #[tokio::test]
 async fn ending_a_dispatch_cancels_its_pending_reactor_work() {
     let table = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let id = table
         .alloc(owner, 1, "http_fetch", 8)
         .expect("future allocation");
@@ -168,7 +168,7 @@ async fn ending_a_dispatch_cancels_its_pending_reactor_work() {
 #[tokio::test]
 async fn work_attached_after_dispatch_teardown_is_cancelled() {
     let table = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let id = table
         .alloc(owner, 1, "http_fetch", 8)
         .expect("future allocation");
@@ -181,7 +181,7 @@ async fn work_attached_after_dispatch_teardown_is_cancelled() {
 #[tokio::test]
 async fn instance_death_cancels_its_reactor_work() {
     let table = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let id = table
         .alloc(owner, 1, "http_fetch", 8)
         .expect("future allocation");
@@ -194,7 +194,7 @@ async fn instance_death_cancels_its_reactor_work() {
 #[test]
 fn ids_are_never_zero_and_never_reused() {
     let t = table();
-    let i = InstanceId(1);
+    let i = InstanceId::fixture(1);
     let a = t.alloc(i, 1, "clock_deadline_in", 64).expect("alloc");
     let b = t.alloc(i, 1, "clock_deadline_in", 64).expect("alloc");
     assert_ne!(a, INVALID_FUTURE, "0 is reserved for a refused allocation");
@@ -204,8 +204,8 @@ fn ids_are_never_zero_and_never_reused() {
 #[test]
 fn an_instance_cannot_cancel_another_instances_reactor_future() {
     let table = table();
-    let owner = InstanceId(1);
-    let intruder = InstanceId(2);
+    let owner = InstanceId::fixture(1);
+    let intruder = InstanceId::fixture(2);
     let id = table
         .alloc(owner, 1, "poll_call", 1)
         .expect("the owner must obtain its future");
@@ -226,7 +226,7 @@ fn an_instance_cannot_cancel_another_instances_reactor_future() {
 #[test]
 fn dropping_a_pending_resource_releases_its_future_budget() {
     let table = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let id = table
         .alloc(owner, 1, "poll_call", 1)
         .expect("the timer must allocate its future");
@@ -253,7 +253,7 @@ fn dropping_a_pending_resource_releases_its_future_budget() {
 #[test]
 fn dropping_a_ready_resource_removes_its_queued_notification() {
     let table = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let id = table
         .alloc(owner, 1, "poll_call", 1)
         .expect("the timer must allocate its future");
@@ -271,7 +271,7 @@ fn dropping_a_ready_resource_removes_its_queued_notification() {
 #[test]
 fn pending_cap_is_enforced_per_dispatch() {
     let t = table();
-    let i = InstanceId(1);
+    let i = InstanceId::fixture(1);
     let limit = 6;
     for n in 0..limit {
         assert!(
@@ -321,7 +321,7 @@ fn pending_cap_is_enforced_per_dispatch() {
 #[test]
 fn completing_a_future_frees_cap_headroom() {
     let t = table();
-    let i = InstanceId(1);
+    let i = InstanceId::fixture(1);
     let mut ids = Vec::new();
     for _ in 0..6 {
         ids.push(t.alloc(i, 1, "clock_deadline_in", 6).expect("alloc"));
@@ -340,8 +340,8 @@ fn completing_a_future_frees_cap_headroom() {
 #[test]
 fn completion_routes_to_the_owner_and_is_idempotent() {
     let t = table();
-    let a = InstanceId(1);
-    let b = InstanceId(2);
+    let a = InstanceId::fixture(1);
+    let b = InstanceId::fixture(2);
     let fa = t.alloc(a, 1, "clock_deadline_in", 64).expect("alloc");
     let fb = t.alloc(b, 1, "clock_deadline_in", 64).expect("alloc");
     assert_eq!(
@@ -380,7 +380,7 @@ fn completion_routes_to_the_owner_and_is_idempotent() {
 #[test]
 fn instance_results_are_delivered_only_to_background_slices() {
     let t = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let left = t.alloc(owner, 1, "clock_deadline_in", 8).expect("alloc");
     let own = t.alloc(owner, 2, "clock_deadline_in", 8).expect("alloc");
     assert_eq!(t.finish_retaining(owner, 1), 1);
@@ -433,7 +433,7 @@ fn instance_results_are_delivered_only_to_background_slices() {
 #[test]
 fn a_handover_moves_only_what_it_names() {
     let t = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let work = t.alloc(owner, 1, "clock_deadline_in", 8).expect("alloc");
     t.alloc_rearmable(owner, 1, "poll_call", 8).expect("alloc");
     t.alloc_cancellation(owner, 1);
@@ -453,7 +453,7 @@ fn a_handover_moves_only_what_it_names() {
 #[tokio::test]
 async fn an_idle_turn_does_not_reset_live_byte_charges() {
     let table = PendingOperations::new(2);
-    let owner = InstanceId(99);
+    let owner = InstanceId::fixture(99);
     let id = table.alloc(owner, 1, "response", 1).unwrap();
     table.complete(id, ResultRecord::Ok(vec![1, 2]));
     let delivery = table.take_ready(owner).unwrap();
@@ -474,7 +474,7 @@ async fn an_idle_turn_does_not_reset_live_byte_charges() {
 #[test]
 fn retained_work_does_not_keep_an_abandoned_dispatch_alive_when_idle() {
     let t = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let retained = t.alloc(owner, 1, "connect", 2).unwrap();
     t.finish_retaining(owner, 1);
     let abandoned = t.alloc(owner, 2, "late", 2).unwrap();
@@ -501,7 +501,7 @@ fn retained_work_does_not_keep_an_abandoned_dispatch_alive_when_idle() {
 #[test]
 fn an_idle_instance_keeps_only_its_own_work() {
     let t = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     t.alloc(owner, 1, "clock_deadline_in", 8).expect("alloc");
     t.release_idle(owner);
     assert_eq!(
@@ -525,7 +525,7 @@ fn an_idle_instance_keeps_only_its_own_work() {
 #[test]
 fn retained_results_and_handover_share_one_instance_limit() {
     let t = PendingOperations::new(8);
-    let i = InstanceId(1);
+    let i = InstanceId::fixture(1);
     t.open(i, 2);
     let small = t.alloc(i, 1, "clock_deadline_in", 64).expect("alloc");
     let big = t.alloc(i, 1, "clock_deadline_in", 64).expect("alloc");
@@ -562,7 +562,7 @@ fn retained_results_and_handover_share_one_instance_limit() {
 #[test]
 fn implicit_cancellation_and_delivered_work_do_not_prevent_warm_reuse() {
     let t = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     t.alloc_cancellation(owner, 1);
     let id = t
         .alloc(owner, 1, "clock_deadline_in", 64)
@@ -590,7 +590,7 @@ fn implicit_cancellation_and_delivered_work_do_not_prevent_warm_reuse() {
 #[test]
 fn ending_a_dispatch_reclaims_only_its_own_handles() {
     let t = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let doomed = t.alloc(owner, 1, "clock_deadline_in", 64).expect("alloc");
     let other = t.alloc(owner, 2, "queue_send", 64).expect("alloc");
     assert!(
@@ -617,7 +617,7 @@ fn ending_a_dispatch_reclaims_only_its_own_handles() {
 #[test]
 fn a_completed_but_undelivered_result_does_not_outlive_its_dispatch() {
     let t = table();
-    let owner = InstanceId(1);
+    let owner = InstanceId::fixture(1);
     let id = t.alloc(owner, 1, "clock_deadline_in", 64).expect("alloc");
     assert_eq!(
         t.complete(id, ResultRecord::Ok(vec![1])),
@@ -640,7 +640,7 @@ fn a_completed_but_undelivered_result_does_not_outlive_its_dispatch() {
 #[test]
 fn releasing_an_instance_reclaims_every_handle() {
     let t = table();
-    let i = InstanceId(1);
+    let i = InstanceId::fixture(1);
     let f = t.alloc(i, 1, "clock_deadline_in", 64).expect("alloc");
     t.release_instance(i);
     assert_eq!(t.live_futures(), 0, "the dead instance's futures are gone");

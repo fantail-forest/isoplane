@@ -29,7 +29,7 @@ fn activation_binds_guest_bytes_and_host_exceptions_to_the_same_reference() {
     let grant = settings.authorize_installed(owner, &template).unwrap();
     let activate = |tenant: &str, module, reference| {
         InstancePlatform::activate(
-            InstanceId(1),
+            InstanceId::fixture(1),
             ApplicationPolicy {
                 tenant: tenant.to_owned(),
                 module,

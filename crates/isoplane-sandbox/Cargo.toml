@@ -10,7 +10,7 @@ description = "Wasm module admission, exclusive guest entry, template images and
 [features]
 local-debug = []
 # Inspection the test suites use. No shipped build enables it.
-test-util = ["dep:crc32fast", "dep:fs4", "dep:nix"]
+test-util = ["isoplane-contracts/test-util", "dep:crc32fast", "dep:fs4", "dep:nix"]
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
     "isoplane-contracts/rust-guests",

@@ -1,37 +1,24 @@
-use std::collections::HashMap;
-use std::hash::Hash;
-
+use isoplane_contracts::identity::InstanceId;
 use parking_lot::Mutex;
-
-/// `InstanceId`s come from a counter, so their low bits already spread
-/// evenly; a key type whose low bits do not folds its own hash in here.
-pub(in crate::execution_engine) trait ShardKey {
-    fn shard_key(&self) -> u64;
-}
-
-impl ShardKey for isoplane_contracts::identity::InstanceId {
-    fn shard_key(&self) -> u64 {
-        self.0
-    }
-}
+use std::collections::HashMap;
 
 #[repr(align(128))]
-struct Shard<K, V> {
-    map: Mutex<HashMap<K, V>>,
+struct Shard<V> {
+    map: Mutex<HashMap<InstanceId, V>>,
 }
 
 /// One mutex per shard, because every use is a single-key operation and
 /// nothing holds an invariant across two keys.
-pub(in crate::execution_engine) struct ShardedMap<K, V> {
-    shards: Box<[Shard<K, V>]>,
+pub(in crate::execution_engine) struct InstanceIndex<V> {
+    shards: Box<[Shard<V>]>,
     mask: u64,
 }
 
-impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
+impl<V> InstanceIndex<V> {
     /// `shards` is rounded up to a power of two.
-    pub(in crate::execution_engine) fn new(shards: usize) -> ShardedMap<K, V> {
+    pub(in crate::execution_engine) fn new(shards: usize) -> Self {
         let n = shards.max(1).next_power_of_two();
-        ShardedMap {
+        Self {
             shards: (0..n)
                 .map(|_| Shard {
                     map: Mutex::new(HashMap::new()),
@@ -42,22 +29,24 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
     }
 
     #[inline]
-    fn shard(&self, k: &K) -> &Mutex<HashMap<K, V>> {
-        &self.shards[(k.shard_key() & self.mask) as usize].map
+    fn shard(&self, k: &InstanceId) -> &Mutex<HashMap<InstanceId, V>> {
+        // Allocation is sequential, so the low bits spread consecutive
+        // residents evenly without a second hash.
+        &self.shards[(k.sequence() & self.mask) as usize].map
     }
 
-    pub(in crate::execution_engine) fn contains_key(&self, k: &K) -> bool {
+    pub(in crate::execution_engine) fn contains_key(&self, k: &InstanceId) -> bool {
         self.shard(k).lock().contains_key(k)
     }
 
     #[cfg(test)]
-    pub(in crate::execution_engine) fn insert(&self, k: K, v: V) -> Option<V> {
+    fn insert(&self, k: InstanceId, v: V) -> Option<V> {
         self.shard(&k).lock().insert(k, v)
     }
 
     pub(in crate::execution_engine) fn get_or_insert_with(
         &self,
-        key: K,
+        key: InstanceId,
         init: impl FnOnce() -> V,
     ) -> V
     where
@@ -81,11 +70,11 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
             .collect()
     }
 
-    pub(in crate::execution_engine) fn remove(&self, k: &K) -> Option<V> {
+    pub(in crate::execution_engine) fn remove(&self, k: &InstanceId) -> Option<V> {
         self.shard(k).lock().remove(k)
     }
 
-    pub(in crate::execution_engine) fn drain(&self) -> Vec<(K, V)> {
+    pub(in crate::execution_engine) fn drain(&self) -> Vec<(InstanceId, V)> {
         self.shards
             .iter()
             .flat_map(|shard| shard.map.lock().drain().collect::<Vec<_>>())
@@ -93,13 +82,17 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
     }
 
     /// `f` runs with the shard locked, so a reference never leaves the lock.
-    pub(in crate::execution_engine) fn with<R>(&self, k: &K, f: impl FnOnce(&V) -> R) -> Option<R> {
+    pub(in crate::execution_engine) fn with<R>(
+        &self,
+        k: &InstanceId,
+        f: impl FnOnce(&V) -> R,
+    ) -> Option<R> {
         self.shard(k).lock().get(k).map(f)
     }
 
     pub(in crate::execution_engine) fn with_mut<R>(
         &self,
-        k: &K,
+        k: &InstanceId,
         f: impl FnOnce(&mut V) -> R,
     ) -> Option<R> {
         self.shard(k).lock().get_mut(k).map(f)
@@ -107,7 +100,11 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
 
     /// Runs `f` on the value for `k`, inserting `V::default()` first if there
     /// is none, under one lock.
-    pub(in crate::execution_engine) fn upsert<R>(&self, k: K, f: impl FnOnce(&mut V) -> R) -> R
+    pub(in crate::execution_engine) fn upsert<R>(
+        &self,
+        k: InstanceId,
+        f: impl FnOnce(&mut V) -> R,
+    ) -> R
     where
         V: Default,
     {
@@ -118,7 +115,7 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
     /// satisfying `empty`, under one lock.
     pub(in crate::execution_engine) fn with_mut_or_remove<R>(
         &self,
-        k: &K,
+        k: &InstanceId,
         f: impl FnOnce(&mut V) -> R,
         empty: impl FnOnce(&V) -> bool,
     ) -> Option<R> {
@@ -136,17 +133,12 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
 mod tests {
     use super::*;
 
-    impl ShardKey for u64 {
-        fn shard_key(&self) -> u64 {
-            *self
-        }
-    }
     #[test]
     fn sequential_keys_spread_across_the_shards_and_route_back_to_their_own() {
-        let m: ShardedMap<u64, u32> = ShardedMap::new(64);
+        let m: InstanceIndex<u32> = InstanceIndex::new(64);
         for k in 0..64u64 {
             assert_eq!(
-                m.insert(k, k as u32),
+                m.insert(InstanceId::fixture(k), k as u32),
                 None,
                 "a fresh key must not displace another"
             );
@@ -159,13 +151,14 @@ mod tests {
             );
         }
         for k in 0..64u64 {
+            let instance = InstanceId::fixture(k);
             assert_eq!(
-                m.with(&k, |v| *v),
+                m.with(&instance, |v| *v),
                 Some(k as u32),
                 "a key must read from its own shard"
             );
             assert_eq!(
-                m.with_mut(&k, |v| {
+                m.with_mut(&instance, |v| {
                     *v += 1;
                     *v
                 }),
@@ -173,24 +166,24 @@ mod tests {
                 "a key must update in its own shard"
             );
             assert_eq!(
-                m.remove(&k),
+                m.remove(&instance),
                 Some(k as u32 + 1),
                 "a key must remove from its own shard"
             );
-            assert!(!m.contains_key(&k), "a removed key must be gone");
+            assert!(!m.contains_key(&instance), "a removed key must be gone");
         }
     }
 
     #[test]
     fn a_shard_count_rounds_up_to_a_power_of_two() {
-        let m: ShardedMap<u64, u32> = ShardedMap::new(100);
+        let m: InstanceIndex<u32> = InstanceIndex::new(100);
         assert_eq!(
             m.shards.len(),
             128,
             "the mask only works over a power of two"
         );
         assert_eq!(m.mask, 127, "the mask covers every shard");
-        let m: ShardedMap<u64, u32> = ShardedMap::new(0);
+        let m: InstanceIndex<u32> = InstanceIndex::new(0);
         assert_eq!(
             m.shards.len(),
             1,
@@ -200,7 +193,7 @@ mod tests {
 
     #[test]
     fn no_two_shards_share_a_cacheline() {
-        let m: ShardedMap<u64, u32> = ShardedMap::new(8);
+        let m: InstanceIndex<u32> = InstanceIndex::new(8);
         let addr = |i: usize| std::ptr::addr_of!(m.shards[i]) as usize;
         assert_eq!(
             addr(0) % 128,

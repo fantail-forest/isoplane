@@ -182,8 +182,11 @@ mod tests {
     const INLINE_BODY_LIMIT: usize = 256 * 1024;
 
     fn owner() -> ConnectionOwner {
-        ConnectionOwner::new("tenant".into(), isoplane_contracts::identity::InstanceId(1))
-            .expect("identified owner")
+        ConnectionOwner::new(
+            "tenant".into(),
+            isoplane_contracts::identity::InstanceId::fixture(1),
+        )
+        .expect("identified owner")
     }
 
     async fn attempt(egress: &Arc<OutboundConnections>) -> ConnectAttempt {
@@ -422,7 +425,7 @@ mod tests {
             "the small response must be returned intact"
         );
         assert_eq!(
-            egress.instance_connections(isoplane_contracts::identity::InstanceId(1)),
+            egress.instance_connections(isoplane_contracts::identity::InstanceId::fixture(1)),
             0,
             "an inline response releases its connection before the fetch returns"
         );
@@ -519,13 +522,13 @@ mod tests {
             panic!("the attempt ends at the headers, so the next one starts");
         };
         assert_eq!(
-            egress.instance_connections(isoplane_contracts::identity::InstanceId(1)),
+            egress.instance_connections(isoplane_contracts::identity::InstanceId::fixture(1)),
             2,
             "the open response body keeps its connection's permit beside the new attempt's"
         );
         drop(response);
         assert_eq!(
-            egress.instance_connections(isoplane_contracts::identity::InstanceId(1)),
+            egress.instance_connections(isoplane_contracts::identity::InstanceId::fixture(1)),
             1,
             "dropping the body releases its connection's permit"
         );

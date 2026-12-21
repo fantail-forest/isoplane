@@ -73,7 +73,7 @@ mod tests {
             )),
             woken.clone(),
         );
-        let context = crate::fakes::instance_on(InstanceId(7), limits, Some(runtime));
+        let context = crate::fakes::instance_on(InstanceId::fixture(7), limits, Some(runtime));
         context.begin_dispatch(0, 1);
         (Arc::new(context), woken)
     }
@@ -174,7 +174,7 @@ mod tests {
 
     pub(super) fn ctx() -> Arc<InstanceExecution> {
         Arc::new(crate::fakes::instance_ctx(
-            InstanceId(1),
+            InstanceId::fixture(1),
             isoplane_contracts::config::Limits::default(),
         ))
     }
@@ -293,11 +293,11 @@ mod tests {
     #[test]
     fn independent_contexts_receive_distinct_live_entropy_draws() {
         let a = Arc::new(crate::fakes::instance_ctx(
-            InstanceId(1),
+            InstanceId::fixture(1),
             isoplane_contracts::config::Limits::default(),
         ));
         let z = Arc::new(crate::fakes::instance_ctx(
-            InstanceId(2),
+            InstanceId::fixture(2),
             isoplane_contracts::config::Limits::default(),
         ));
         let mut ba = a.bindings();

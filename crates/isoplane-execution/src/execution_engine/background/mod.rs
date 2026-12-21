@@ -432,7 +432,7 @@ impl BackgroundWork {
             .map_or(0, RetainedSignals::connections);
         let credit = self.credit.lock();
         tracing::info!(event = "background_accounting", tenant, app = %revision.app,
-            version = %revision.version, instance = self.instance.0, retained_connections,
+            version = %revision.version, instance = self.instance.sequence(), retained_connections,
             occupancy_ns = credit.consumed_ns, refilled_ns = credit.refilled_ns,
             unmeasured_intervals = credit.unmeasured_intervals,
             donated_ns = credit.donated_ns, balance_ns = credit.balance_ns,
@@ -527,7 +527,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_late_donation_cannot_revive_retired_instance_work() {
-        let pool = BackgroundWork::new(InstanceId(4), None, Default::default());
+        let pool = BackgroundWork::new(InstanceId::fixture(4), None, Default::default());
         pool.charge(Duration::from_secs(1));
         pool.retire();
         pool.credit_unused(Duration::from_secs(3));
@@ -537,7 +537,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn refill_and_donations_repay_debt_without_exceeding_the_credit_cap() {
-        let pool = BackgroundWork::new(InstanceId(1), None, Default::default());
+        let pool = BackgroundWork::new(InstanceId::fixture(1), None, Default::default());
         assert_eq!(pool.allowance(), Ok(Duration::from_secs(5)));
         pool.queued();
         pool.charge(Duration::from_millis(10));
@@ -585,7 +585,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(pool.allowance(), Ok(Duration::from_secs(5)));
         assert_eq!(
-            BackgroundWork::new(InstanceId(2), None, Default::default()).allowance(),
+            BackgroundWork::new(InstanceId::fixture(2), None, Default::default()).allowance(),
             Ok(Duration::from_secs(5))
         );
     }
@@ -594,7 +594,11 @@ mod tests {
         use crate::execution_engine::accounting::reactor::{Attribution, TaskUsage};
         use std::future::{poll_fn, Future};
         use std::task::{Context, Poll, Waker};
-        let pool = Arc::new(BackgroundWork::new(InstanceId(1), None, Default::default()));
+        let pool = Arc::new(BackgroundWork::new(
+            InstanceId::fixture(1),
+            None,
+            Default::default(),
+        ));
         pool.charge(Duration::from_secs(6));
         let attribution = Attribution::new(&pool);
         let meters = Arc::new(crate::execution_engine::accounting::ApplicationUsage::new());

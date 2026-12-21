@@ -71,7 +71,7 @@ fn vtable_with_resolver(
     let meters = Arc::new(ApplicationUsage::new());
     let rt = ServingOperations::for_test(services, futures.clone(), wake.clone());
     let ctx = Arc::new(InstanceExecution::new(
-        InstanceId(1),
+        InstanceId::fixture(1),
         ApplicationPolicy {
             module: Revision::new("app", "v1"),
             tenant: "acme".into(),
@@ -352,7 +352,7 @@ async fn cancelling_a_future_through_the_import_cannot_affect_another_instance()
         })
         .map_or(0, isoplane_contracts::identity::OperationId::number);
     let other_context = isoplane_harness::fakes::instance_on(
-        InstanceId(2),
+        InstanceId::fixture(2),
         isoplane_contracts::config::Limits::default(),
         Some(owner.ctx.test_runtime().clone()),
     );

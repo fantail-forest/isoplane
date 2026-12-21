@@ -189,7 +189,7 @@ impl InstanceManager {
         tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
             event = "instance_transition", tenant = %entry.tenant(),
             app = %revision.app, version = %revision.version,
-            instance = slot.id().0, previous = slot.state().as_str(), current = "discarded",
+            instance = slot.id().sequence(), previous = slot.state().as_str(), current = "discarded",
             cause = "no_request_for_background");
         self.discard(&slot);
     }

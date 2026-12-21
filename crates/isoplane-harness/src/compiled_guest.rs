@@ -98,7 +98,7 @@ pub(super) fn engine_serving(module: &[u8], files: GuestFiles) -> (WasmSandbox, 
 mod tests {
     #[tokio::test]
     async fn fixture_tenancy_and_prepared_engine_share_the_memory_budget() {
-        let reactor = crate::Reactor::new(isoplane_contracts::identity::InstanceId(1));
+        let reactor = crate::Reactor::new(isoplane_contracts::identity::InstanceId::fixture(1));
         let engine = super::engine_configuration(Default::default());
         assert_eq!(
             isoplane_contracts::config::memory_ceiling_bytes(

@@ -1351,7 +1351,7 @@ async fn sqlites_generator_is_reseeded_in_each_activation() {
     // template holds its seeded state.
     let prepared = prepared_package("sqlite");
     let mut draws = Vec::new();
-    for instance in [7301, 7302].map(isoplane_contracts::identity::InstanceId) {
+    for instance in [7301, 7302].map(isoplane_contracts::identity::InstanceId::fixture) {
         let answer = answer_on_an_instance(&prepared, instance, "/random").await;
         let draw: i64 = answer.parse().unwrap_or_else(|error| {
             panic!("SELECT random() must answer an integer, not {answer:?}: {error}")

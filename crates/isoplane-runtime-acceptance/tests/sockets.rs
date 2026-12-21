@@ -955,7 +955,7 @@ async fn configured_tcp_client(runtime: GuestRuntime, mode: &str, ipv6: bool) {
             ])),
         )
     } else {
-        (InstanceId(880), Box::new(no_dns::NoDns))
+        (InstanceId::fixture(880), Box::new(no_dns::NoDns))
     };
     let reactor = isoplane_harness::Reactor::with_application(
         owner,

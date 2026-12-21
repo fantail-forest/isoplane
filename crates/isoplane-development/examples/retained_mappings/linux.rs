@@ -37,7 +37,7 @@ fn request_budget() -> RemainingBudget {
 fn bindings(id: usize) -> Box<dyn PlatformServices> {
     Box::new(
         InstanceExecution::new(
-            InstanceId(id as u64),
+            InstanceId::fixture(id as u64),
             ApplicationPolicy {
                 module: Revision::new(format!("unique-{id}"), "v1"),
                 tenant: "mapping-experiment".into(),

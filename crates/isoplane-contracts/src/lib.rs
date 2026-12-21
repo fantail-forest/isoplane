@@ -3,6 +3,12 @@
 //! Shared guest encodings and the contracts between host components.
 //! Only guest encodings and resource policy are linked into WebAssembly.
 
+#[cfg(feature = "test-util")]
+const _: () = assert!(
+    option_env!("ISOPLANE_RELEASE_ARTIFACT").is_none(),
+    "isoplane-contracts/test-util cannot be shipped in a release artifact"
+);
+
 /// Deployment declarations and resource limits shared by the toolchain and host.
 pub mod config;
 /// Canonical guest protocol used by the linker, validator and SDK generators.

@@ -109,8 +109,8 @@ mod tests {
         let mut first = Vec::new();
         let mut second = Vec::new();
         for i in 1..=1024 {
-            first.push(queues.begin(InstanceId(i)).await.expect("slot"));
-            second.push(queues.begin(InstanceId(i)).await.expect("slot"));
+            first.push(queues.begin(InstanceId::fixture(i)).await.expect("slot"));
+            second.push(queues.begin(InstanceId::fixture(i)).await.expect("slot"));
         }
         // Meet just before the two releases for each independent instance.
         let together = AtomicUsize::new(0);
@@ -133,10 +133,16 @@ mod tests {
     #[tokio::test]
     async fn attempts_beyond_the_limit_wait_in_order_and_leave_no_entry() {
         let queues = Arc::new(PendingConnections::new(2));
-        let first = queues.begin(InstanceId(1)).await.expect("first slot");
-        let second = queues.begin(InstanceId(1)).await.expect("second slot");
-        let mut third = pin!(queues.begin(InstanceId(1)));
-        let mut fourth = pin!(queues.begin(InstanceId(1)));
+        let first = queues
+            .begin(InstanceId::fixture(1))
+            .await
+            .expect("first slot");
+        let second = queues
+            .begin(InstanceId::fixture(1))
+            .await
+            .expect("second slot");
+        let mut third = pin!(queues.begin(InstanceId::fixture(1)));
+        let mut fourth = pin!(queues.begin(InstanceId::fixture(1)));
         assert!(
             poll_once(third.as_mut()).is_pending(),
             "the third attempt waits"
@@ -146,7 +152,7 @@ mod tests {
             "the fourth attempt waits"
         );
         let other = queues
-            .begin(InstanceId(2))
+            .begin(InstanceId::fixture(2))
             .await
             .expect("another instance has its own queue");
         drop(first);
@@ -170,15 +176,18 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_waiter_leaves_the_queue_and_takes_no_slot() {
         let queues = Arc::new(PendingConnections::new(1));
-        let running = queues.begin(InstanceId(7)).await.expect("first slot");
+        let running = queues
+            .begin(InstanceId::fixture(7))
+            .await
+            .expect("first slot");
         {
-            let mut cancelled = pin!(queues.begin(InstanceId(7)));
+            let mut cancelled = pin!(queues.begin(InstanceId::fixture(7)));
             assert!(
                 poll_once(cancelled.as_mut()).is_pending(),
                 "the waiter queues"
             );
         }
-        let mut next = pin!(queues.begin(InstanceId(7)));
+        let mut next = pin!(queues.begin(InstanceId::fixture(7)));
         assert!(
             poll_once(next.as_mut()).is_pending(),
             "the slot is still in progress"
@@ -195,8 +204,8 @@ mod tests {
             "a cancelled waiter leaves no queue behind"
         );
         {
-            let blocker = queues.begin(InstanceId(8)).await.expect("slot");
-            let mut cancelled = pin!(queues.begin(InstanceId(8)));
+            let blocker = queues.begin(InstanceId::fixture(8)).await.expect("slot");
+            let mut cancelled = pin!(queues.begin(InstanceId::fixture(8)));
             assert!(poll_once(cancelled.as_mut()).is_pending());
             drop(blocker);
         }

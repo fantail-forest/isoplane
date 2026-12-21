@@ -485,9 +485,11 @@ mod tests {
                 panic!("denied destination reached the dialer: {destination}")
             }
         }
-        let owner =
-            ConnectionOwner::new("tenant".into(), isoplane_contracts::identity::InstanceId(1))
-                .unwrap();
+        let owner = ConnectionOwner::new(
+            "tenant".into(),
+            isoplane_contracts::identity::InstanceId::fixture(1),
+        )
+        .unwrap();
         for ip in [
             "64:ff9b::1",
             "64:ff9b:1::1",
@@ -560,7 +562,7 @@ mod tests {
     fn owner(tenant: &str, instance: u64) -> ConnectionOwner {
         ConnectionOwner::new(
             tenant.into(),
-            isoplane_contracts::identity::InstanceId(instance),
+            isoplane_contracts::identity::InstanceId::fixture(instance),
         )
         .expect("fixture owner")
     }
@@ -579,7 +581,7 @@ mod tests {
     fn refused(tenant: &str, instance: u64, limit: u64) -> DenyReason {
         DenyReason::OpenConnectionLimit {
             tenant: tenant.into(),
-            instance: isoplane_contracts::identity::InstanceId(instance),
+            instance: isoplane_contracts::identity::InstanceId::fixture(instance),
             limit,
         }
     }
@@ -609,7 +611,7 @@ mod tests {
             "the instance's third open connection is over its limit"
         );
         assert_eq!(
-            policy.instance_connections(isoplane_contracts::identity::InstanceId(1)),
+            policy.instance_connections(isoplane_contracts::identity::InstanceId::fixture(1)),
             2,
             "a refusal takes no open permit"
         );
@@ -630,7 +632,7 @@ mod tests {
             .established();
         drop(established);
         assert_eq!(
-            policy.instance_connections(isoplane_contracts::identity::InstanceId(1)),
+            policy.instance_connections(isoplane_contracts::identity::InstanceId::fixture(1)),
             1
         );
         let replacement = policy
@@ -640,7 +642,9 @@ mod tests {
         drop((in_progress, replacement, sibling, stranger));
         for instance in [1, 2, 3] {
             assert_eq!(
-                policy.instance_connections(isoplane_contracts::identity::InstanceId(instance)),
+                policy.instance_connections(isoplane_contracts::identity::InstanceId::fixture(
+                    instance
+                )),
                 0,
                 "every permit of instance {instance} is returned"
             );
@@ -725,7 +729,7 @@ mod tests {
         });
         running.await.expect("the connection task must start");
         assert_eq!(
-            policy.instance_connections(isoplane_contracts::identity::InstanceId(1)),
+            policy.instance_connections(isoplane_contracts::identity::InstanceId::fixture(1)),
             1,
             "the live attempt must hold its permit"
         );
@@ -736,7 +740,7 @@ mod tests {
             "connection cancellation must not panic"
         );
         assert_eq!(
-            policy.instance_connections(isoplane_contracts::identity::InstanceId(1)),
+            policy.instance_connections(isoplane_contracts::identity::InstanceId::fixture(1)),
             0,
             "cancellation must release the open permit"
         );
@@ -818,7 +822,7 @@ mod tests {
             "the seventh attempt waits instead of connecting"
         );
         assert_eq!(
-            policy.instance_connections(isoplane_contracts::identity::InstanceId(1)),
+            policy.instance_connections(isoplane_contracts::identity::InstanceId::fixture(1)),
             6,
             "a waiting attempt holds no open permit"
         );

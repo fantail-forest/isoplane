@@ -9,6 +9,8 @@ description = "Guest protocol, identities, invocation and lifecycle contracts sh
 
 [features]
 default = []
+# Deterministic identities for the host fixtures.
+test-util = ["host"]
 host = [
     "dep:serde_json",
     "dep:blake3",

@@ -15,7 +15,10 @@ use crate::no_dns::NoDns;
 /// A reactor whose outbound connections may only reach `peers`, resolving
 /// nothing: the guest connects by address.
 pub fn reactor_for_peers(owner: u64, peers: Vec<SocketAddr>) -> Reactor {
-    Reactor::with_network(InstanceId(owner), admitting(peers, Box::new(NoDns)))
+    Reactor::with_network(
+        InstanceId::fixture(owner),
+        admitting(peers, Box::new(NoDns)),
+    )
 }
 
 /// As [`reactor_for_peers`], requesting a small send buffer on outbound
@@ -26,7 +29,7 @@ pub fn reactor_for_peers_with_send_buffer(
     send_buffer_bytes: u32,
 ) -> Reactor {
     Reactor::with_network(
-        InstanceId(owner),
+        InstanceId::fixture(owner),
         admitting(peers, Box::new(NoDns))
             .with_connector(Arc::new(SmallSendBuffer(send_buffer_bytes))),
     )
@@ -56,7 +59,7 @@ pub fn reactor_observing_host_sockets(
 ) -> (Reactor, Arc<HostSockets>) {
     let host_sockets = Arc::new(HostSockets::default());
     let reactor = Reactor::with_network(
-        InstanceId(owner),
+        InstanceId::fixture(owner),
         admitting(peers, Box::new(NoDns)).with_connector(host_sockets.clone()),
     );
     (reactor, host_sockets)

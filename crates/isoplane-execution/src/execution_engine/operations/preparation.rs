@@ -449,7 +449,7 @@ mod tests {
             Arc::new(crate::fakes::RecordingWake::default()),
         );
         let mut context = crate::fakes::instance_on(
-            InstanceId(2),
+            InstanceId::fixture(2),
             isoplane_contracts::config::Limits::default(),
             Some(runtime),
         );
@@ -553,7 +553,7 @@ mod tests {
             "the captured sentinel must remain immediately ready after activation"
         );
         assert_eq!(
-            futures.pending_total(InstanceId(2)),
+            futures.pending_total(InstanceId::fixture(2)),
             0,
             "restoring an inert pollable must not create a timer or wake source"
         );

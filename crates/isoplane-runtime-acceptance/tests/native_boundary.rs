@@ -5,7 +5,8 @@ use common::GuestRuntime;
 use isoplane_sandbox::wasm_sandbox::Completion;
 
 async fn after_delta(runtime: GuestRuntime, path: &str) -> String {
-    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId(5600));
+    let reactor =
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::fixture(5600));
     reactor.context.begin_slice(1, 1);
     let mut guest = common::guest(&reactor, runtime);
     let first = guest.start(path);

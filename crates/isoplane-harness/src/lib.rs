@@ -739,7 +739,7 @@ mod completion_tests {
 
     #[tokio::test]
     async fn the_harness_enforces_the_live_buffer_limit() {
-        let owner = InstanceId(1);
+        let owner = InstanceId::fixture(1);
         let reactor = Reactor::new(owner);
         let limit =
             isoplane_execution::execution_engine::ExecutionConfig::default().buffered_future_bytes;
@@ -794,7 +794,7 @@ mod completion_tests {
         let table = PendingOperations::new(
             isoplane_execution::execution_engine::ExecutionConfig::default().buffered_future_bytes,
         );
-        let owner = InstanceId(1);
+        let owner = InstanceId::fixture(1);
         let wake = tokio::sync::Notify::new();
         let first = alloc(&table, owner);
         let second = alloc(&table, owner);
@@ -820,7 +820,7 @@ mod completion_tests {
         let table = PendingOperations::new(
             isoplane_execution::execution_engine::ExecutionConfig::default().buffered_future_bytes,
         );
-        let owner = InstanceId(1);
+        let owner = InstanceId::fixture(1);
         let wake = tokio::sync::Notify::new();
         let cancelled = alloc(&table, owner);
         complete(&table, owner, cancelled);

@@ -141,10 +141,8 @@ impl fmt::Display for DispatchId {
 }
 
 /// Process-local identity allocated for an application instance.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-pub struct InstanceId(pub u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+pub struct InstanceId(u64);
 
 impl fmt::Display for InstanceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -161,6 +159,17 @@ fn issue(counter: &AtomicU64) -> Option<u64> {
 }
 
 impl InstanceId {
+    /// Numeric correlation for telemetry and the instance index.
+    pub const fn sequence(self) -> u64 {
+        self.0
+    }
+
+    /// Supply a repeatable identity to an isolated test installation.
+    #[cfg(feature = "test-util")]
+    pub const fn fixture(sequence: u64) -> Self {
+        Self(sequence)
+    }
+
     /// Reserve zero and the terminal counter value. Never reuse an identity.
     pub fn issue() -> Option<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);

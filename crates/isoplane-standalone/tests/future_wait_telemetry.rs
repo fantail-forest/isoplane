@@ -29,7 +29,7 @@ async fn host_future_waits_export_one_terminal_outcome() {
     for outcome in ["ready", "cancelled", "discarded"] {
         tracing::info_span!(target: "isoplane_test", "operation", outcome).in_scope(|| {
             let table = PendingOperations::new(1024);
-            let owner = InstanceId(1);
+            let owner = InstanceId::fixture(1);
             let id = table
                 .alloc(owner, 1, "test_operation", 4)
                 .expect("pending host operation");

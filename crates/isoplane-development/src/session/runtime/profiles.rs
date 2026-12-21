@@ -130,7 +130,7 @@ fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
         .unwrap();
         let template = engine.load_template(&wasm).unwrap();
         let context = InstanceExecution::new(
-            isoplane_contracts::identity::InstanceId(1),
+            isoplane_contracts::identity::InstanceId::fixture(1),
             ApplicationPolicy {
                 module: Revision::new("app", "test"),
                 tenant: "test".into(),

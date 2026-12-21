@@ -37,7 +37,7 @@ fn request() -> isoplane_sandbox::wasm_sandbox::OutboundRequest {
         .unwrap()
 }
 fn owner() -> ConnectionOwner {
-    ConnectionOwner::new("factory-tenant".into(), InstanceId(91))
+    ConnectionOwner::new("factory-tenant".into(), InstanceId::fixture(91))
         .expect("the test has an explicit tenant")
 }
 async fn attempt(policy: &OperationServices) -> ConnectAttempt {

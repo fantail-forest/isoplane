@@ -30,7 +30,7 @@ impl Resolver for Fixed {
 pub(in crate::wasm_sandbox) fn unrestricted() -> ConnectionOwner {
     ConnectionOwner::new(
         "fixture".into(),
-        isoplane_contracts::identity::InstanceId(1),
+        isoplane_contracts::identity::InstanceId::fixture(1),
     )
     .expect("fixture owner")
 }

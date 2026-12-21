@@ -131,7 +131,7 @@ mod tests {
             .begin_connect(
                 isoplane_sandbox::wasm_sandbox::ConnectionOwner::new(
                     "tenant".into(),
-                    InstanceId(1),
+                    InstanceId::fixture(1),
                 )
                 .unwrap(),
             )
@@ -1340,7 +1340,7 @@ mod readiness {
             .begin_connect(
                 isoplane_sandbox::wasm_sandbox::ConnectionOwner::new(
                     "tenant".into(),
-                    InstanceId(83),
+                    InstanceId::fixture(83),
                 )
                 .expect("fixture owner"),
             )
@@ -1353,7 +1353,7 @@ mod readiness {
             wake.clone(),
         );
         let context = crate::fakes::instance_on(
-            InstanceId(83),
+            InstanceId::fixture(83),
             isoplane_contracts::config::Limits::default(),
             Some(runtime),
         );
@@ -1793,7 +1793,9 @@ mod readiness {
             "late peer data must not recreate a dropped input wake"
         );
         assert_eq!(
-            runtime.services().instance_connections(InstanceId(83)),
+            runtime
+                .services()
+                .instance_connections(InstanceId::fixture(83)),
             0,
             "host cleanup must release the connection without managed disposal"
         );
@@ -1832,7 +1834,9 @@ mod readiness {
         );
         drop(input);
         assert_eq!(
-            runtime.services().instance_connections(InstanceId(83)),
+            runtime
+                .services()
+                .instance_connections(InstanceId::fixture(83)),
             0,
             "the reset connection must release quota when its last owner drops"
         );
@@ -1843,9 +1847,11 @@ mod readiness {
 fn colliding_numbers_do_not_authorize_foreign_or_retired_handles() {
     use isoplane_contracts::guest::native_io::{DurationNanos, PreparedResources};
     let a = super::tests::ctx().bindings();
-    let b =
-        crate::fakes::instance_ctx(InstanceId(2), isoplane_contracts::config::Limits::default())
-            .bindings();
+    let b = crate::fakes::instance_ctx(
+        InstanceId::fixture(2),
+        isoplane_contracts::config::Limits::default(),
+    )
+    .bindings();
     let table = GuestResourceTable::new(a.instance(), ResourceLimits::default());
     let second = GuestResourceTable::new(b.instance(), ResourceLimits::default());
     let make = || Handle(HandleRequest::Timer(DurationNanos(0)));

@@ -101,7 +101,7 @@ impl ExecutionAccounting {
         let usage = record.usage;
         let reason = record.reason;
         let status = record.status;
-        let instance = state.instance.map(|id| id.0);
+        let instance = state.instance.map(|id| id.sequence());
         let acquired = state.acquired;
         let activated_for_hold = state.activated_for_hold;
         let acquisition_operation = state.acquisition_operation;

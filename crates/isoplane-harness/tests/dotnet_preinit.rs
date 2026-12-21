@@ -30,7 +30,8 @@ async fn the_dotnet_template_activates_without_running_the_runtime_start_up() {
         !template.has_initialize(),
         "prepared activation must have no initializer to rerun"
     );
-    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId(1));
+    let reactor =
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::fixture(1));
     let mut guest = isoplane_harness::ReturnedGuest::application(&out, &reactor);
     assert_eq!(guest.answer(&reactor, "/trust/at-boot", 4).await, "roots=0 ",
         "the first dispatch must observe application state already captured with an empty trust bundle");

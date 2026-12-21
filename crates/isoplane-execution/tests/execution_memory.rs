@@ -153,7 +153,7 @@ fn a_template_larger_than_the_application_budget_is_refused_at_activation() {
             .load_template(&wasm)
             .expect("template fits the engine capacity");
         let context = Arc::new(isoplane_harness::fakes::instance_ctx(
-            isoplane_contracts::identity::InstanceId(1),
+            isoplane_contracts::identity::InstanceId::fixture(1),
             isoplane_contracts::config::Limits::default(),
         ));
         assert!(

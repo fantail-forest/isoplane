@@ -17,7 +17,7 @@ use isoplane_contracts::{capacity::CapacityLease, identity::InstanceId};
 use super::InstanceManager;
 use crate::execution_engine::{
     completion::{InvocationOwner, Responder, TurnRecovery},
-    state::{index::ShardedMap, DispatchAddress, SettlementLease, UnstartedInvocation},
+    state::{index::InstanceIndex, DispatchAddress, SettlementLease, UnstartedInvocation},
 };
 
 /// The request charge stays attached while the guest is parked, including
@@ -185,7 +185,7 @@ pub(in crate::execution_engine) struct Removal {
 /// All owners and unentered places for one instance share one shard.
 /// Grace callbacks have no access to admission, stores or reclamation.
 pub(super) struct Occupancy {
-    active: ShardedMap<InstanceId, Occupants>,
+    active: InstanceIndex<Occupants>,
     requests_per_instance: NonZeroU16,
 }
 
@@ -193,7 +193,7 @@ impl Occupancy {
     pub(super) fn new(requests_per_instance: NonZeroU16) -> Self {
         const SHARDS: usize = 256;
         Self {
-            active: ShardedMap::new(SHARDS),
+            active: InstanceIndex::new(SHARDS),
             requests_per_instance,
         }
     }

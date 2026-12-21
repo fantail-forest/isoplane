@@ -36,7 +36,8 @@ async fn answer(runtime: GuestRuntime, owner: u64, path: &str) -> String {
 
 /// The guest's wall clock is the dispatch's; a chain is verified at it.
 async fn answer_at(runtime: GuestRuntime, owner: u64, path: &str, now_ms: u64) -> String {
-    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId(owner));
+    let reactor =
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::fixture(owner));
     reactor.context.begin_slice(now_ms, 1);
     let mut guest = guest(&reactor, runtime);
     guest.answer(&reactor, path, 1).await

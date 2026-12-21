@@ -7,7 +7,7 @@ use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::R
 /// A reactor whose name lookups go to `resolver`.
 pub fn reactor_for_dns(owner: u64, resolver: Box<dyn Resolver>) -> Reactor {
     Reactor::with_network(
-        InstanceId(owner),
+        InstanceId::fixture(owner),
         isoplane_harness::Network::with_resolver(resolver),
     )
 }

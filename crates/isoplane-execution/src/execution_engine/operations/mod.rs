@@ -9,7 +9,7 @@ use std::sync::{
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::OperationId;
 
-use super::state::{index::ShardedMap, WakeClass};
+use super::state::{index::InstanceIndex, WakeClass};
 
 mod account;
 pub(super) mod preparation;
@@ -83,7 +83,7 @@ impl OperationIds {
 /// is shared across accounts. A preparation has a private sequence.
 pub struct PendingOperations {
     ids: Arc<OperationIds>,
-    accounts: ShardedMap<InstanceId, Arc<OperationAccount>>,
+    accounts: InstanceIndex<Arc<OperationAccount>>,
     buffered_budget_bytes: usize,
 }
 
@@ -91,7 +91,7 @@ impl PendingOperations {
     pub fn new(buffered_budget_bytes: usize) -> Self {
         Self {
             ids: Arc::new(OperationIds(AtomicU64::new(1))),
-            accounts: ShardedMap::new(64),
+            accounts: InstanceIndex::new(64),
             buffered_budget_bytes,
         }
     }

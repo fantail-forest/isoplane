@@ -55,7 +55,7 @@ impl ReleaseResident for InstanceManager {
         let revision = entry.revision();
         tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
             event = "instance_transition", tenant = %entry.tenant(), app = %revision.app,
-            version = %revision.version, instance = id.0, previous = "parked", current = "discarded", cause);
+            version = %revision.version, instance = id.sequence(), previous = "parked", current = "discarded", cause);
         drop(execution);
         if let Some((places, jobs)) = returning {
             places.publish(jobs.collect());

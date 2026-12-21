@@ -347,7 +347,7 @@ impl InvocationOwner {
             #[cfg(any(test, feature = "test-util"))]
             slices: state.record.usage().slices,
             #[cfg(any(test, feature = "test-util"))]
-            instance: state.record.instance().unwrap_or(InstanceId(0)),
+            instance: state.record.instance().unwrap_or(InstanceId::fixture(0)),
             #[cfg(any(test, feature = "test-util"))]
             acquired: state.record.acquisition().unwrap_or("none"),
             trap,

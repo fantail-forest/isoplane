@@ -19,7 +19,7 @@ fn server() -> LocalExecutionCapacity {
 fn instance(app: &str, version: &str, id: u64) -> CapacityRequest {
     CapacityRequest::Instance {
         revision: Revision::new(app, version),
-        instance: InstanceId(id),
+        instance: InstanceId::fixture(id),
     }
 }
 
@@ -129,7 +129,7 @@ async fn requests_and_initialization_share_memory_but_not_a_request_slot() {
         bytes,
     };
     let store = server
-        .reserve(memory(Some(InstanceId(1)), 1024), NOW)
+        .reserve(memory(Some(InstanceId::fixture(1)), 1024), NOW)
         .await
         .unwrap();
     let init = server.reserve(memory(None, 800), WAIT).await.unwrap();
@@ -143,7 +143,7 @@ async fn requests_and_initialization_share_memory_but_not_a_request_slot() {
     ));
     let slot = || CapacityRequest::RequestSlot {
         revision: revision.clone(),
-        instance: InstanceId(1),
+        instance: InstanceId::fixture(1),
         invocation: InvocationId::issue().unwrap(),
     };
     let a = server.reserve(slot(), NOW).await.unwrap();

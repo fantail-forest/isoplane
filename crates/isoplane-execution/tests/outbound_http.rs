@@ -17,7 +17,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
         let mut rig = Rig::with_limits(
             svc.clone(),
             "tenant",
-            InstanceId(1),
+            InstanceId::fixture(1),
             256 * 1024,
             isoplane_contracts::config::Limits {
                 instance_memory_max: 32,
@@ -45,7 +45,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
             .expect("the fetch must await its headers");
         let response = rig.response(fetch).await;
         assert_eq!(
-            svc.instance_connections(InstanceId(1)),
+            svc.instance_connections(InstanceId::fixture(1)),
             1,
             "headers must not release a streaming response's permit"
         );
@@ -80,7 +80,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
             "small reads must preserve the entire response"
         );
         assert_eq!(
-            svc.instance_connections(InstanceId(1)),
+            svc.instance_connections(InstanceId::fixture(1)),
             0,
             "EOF must release the connection permit"
         );
@@ -101,7 +101,7 @@ async fn a_retained_http_body_cannot_be_read_by_another_tenant_or_instance() {
     deadline(async {
         let mut server = Server::start().await;
         let svc = services(server.address);
-        let mut owner = Rig::new(svc.clone(), "tenant", InstanceId(1));
+        let mut owner = Rig::new(svc.clone(), "tenant", InstanceId::fixture(1));
         let fetch = owner.fetch(&server);
         let exchange = server.requests.recv().await.expect("the owner must fetch");
         exchange
@@ -109,7 +109,10 @@ async fn a_retained_http_body_cannot_be_read_by_another_tenant_or_instance() {
             .send(())
             .expect("the owner must await headers");
         let response = owner.response(fetch).await;
-        for (tenant, instance) in [("intruder", InstanceId(1)), ("tenant", InstanceId(2))] {
+        for (tenant, instance) in [
+            ("intruder", InstanceId::fixture(1)),
+            ("tenant", InstanceId::fixture(2)),
+        ] {
             let mut intruder = Rig::new(svc.clone(), tenant, instance);
             let read = intruder.read(response.body_handle, 8);
             assert!(
@@ -150,7 +153,7 @@ async fn reusing_an_instance_preserves_bodies_until_eof_without_reassigning_hand
     deadline(async {
         let mut server = Server::start().await;
         let svc = services(server.address);
-        let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
+        let mut rig = Rig::new(svc.clone(), "tenant", InstanceId::fixture(1));
         let fetch = rig.fetch(&server);
         let first = server
             .requests
@@ -164,7 +167,7 @@ async fn reusing_an_instance_preserves_bodies_until_eof_without_reassigning_hand
         let old = rig.response(fetch).await.body_handle;
         rig.ctx.begin_dispatch(0, 1);
         assert_eq!(
-            svc.instance_connections(InstanceId(1)),
+            svc.instance_connections(InstanceId::fixture(1)),
             1,
             "request completion preserves the instance's unread body"
         );
@@ -180,7 +183,7 @@ async fn reusing_an_instance_preserves_bodies_until_eof_without_reassigning_hand
                 break;
             }
         }
-        assert_eq!(svc.instance_connections(InstanceId(1)), 0);
+        assert_eq!(svc.instance_connections(InstanceId::fixture(1)), 0);
         let fetch = rig.fetch(&server);
         let second = server
             .requests
@@ -213,7 +216,7 @@ async fn a_body_transport_error_releases_its_connection_permit() {
     deadline(async {
         let mut server = Server::start().await;
         let svc = services(server.address);
-        let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
+        let mut rig = Rig::new(svc.clone(), "tenant", InstanceId::fixture(1));
         let fetch = rig.fetch(&server);
         let exchange = server
             .requests
@@ -235,7 +238,7 @@ async fn a_body_transport_error_releases_its_connection_permit() {
             "a response transport failure must reach the reader"
         );
         assert_eq!(
-            svc.instance_connections(InstanceId(1)),
+            svc.instance_connections(InstanceId::fixture(1)),
             0,
             "a failed body must release its admission permit"
         );
@@ -339,7 +342,7 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
     deadline(async {
         let mut server = Server::start().await;
         let svc = services(server.address);
-        let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
+        let mut rig = Rig::new(svc.clone(), "tenant", InstanceId::fixture(1));
         let fetch = rig.fetch(&server);
         let exchange = server
             .requests
@@ -402,7 +405,7 @@ async fn discarding_undelivered_headers_disposes_the_unreachable_response() {
     deadline(async {
         let mut server = Server::start().await;
         let svc = services(server.address);
-        let instance = InstanceId(1);
+        let instance = InstanceId::fixture(1);
         let mut rig = Rig::new(svc.clone(), "tenant", instance);
         let fetch = rig.fetch(&server);
         let exchange = server
@@ -429,7 +432,7 @@ async fn oversized_undelivered_headers_do_not_leave_a_body_or_permit() {
     deadline(async {
         let mut server = Server::start().await;
         let svc = services(server.address);
-        let instance = InstanceId(1);
+        let instance = InstanceId::fixture(1);
         let mut rig = Rig::with_budget(svc.clone(), "tenant", instance, 1);
         let fetch = rig.fetch(&server);
         let exchange = server
@@ -457,7 +460,7 @@ async fn oversized_undelivered_headers_do_not_leave_a_body_or_permit() {
 async fn a_body_accepts_only_one_read_until_delivery() {
     deadline(async {
         let mut server = Server::start().await;
-        let mut rig = Rig::new(services(server.address), "tenant", InstanceId(1));
+        let mut rig = Rig::new(services(server.address), "tenant", InstanceId::fixture(1));
         let fetch = rig.fetch(&server);
         let exchange = server
             .requests

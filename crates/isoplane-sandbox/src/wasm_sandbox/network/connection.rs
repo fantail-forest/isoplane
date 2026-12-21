@@ -94,7 +94,7 @@ mod tests {
         .bind();
         let owner = ConnectionOwner::new(
             "ipv4-qualification".into(),
-            isoplane_contracts::identity::InstanceId(1),
+            isoplane_contracts::identity::InstanceId::fixture(1),
         )
         .unwrap();
         let mut stream = policy.dial(&owner, destination).await.unwrap();
@@ -140,7 +140,7 @@ mod tests {
         .bind();
         let stranger = ConnectionOwner::new(
             "stranger".into(),
-            isoplane_contracts::identity::InstanceId(1),
+            isoplane_contracts::identity::InstanceId::fixture(1),
         )
         .unwrap();
         assert!(
@@ -152,7 +152,7 @@ mod tests {
         );
         let excepted = ConnectionOwner::new(
             "excepted".into(),
-            isoplane_contracts::identity::InstanceId(2),
+            isoplane_contracts::identity::InstanceId::fixture(2),
         )
         .unwrap()
         .with_exceptions(std::sync::Arc::new([peer]));
@@ -206,9 +206,11 @@ mod tests {
 
     #[test]
     fn a_connection_cannot_default_an_absent_tenant_identity() {
-        let error =
-            ConnectionOwner::new(String::new(), isoplane_contracts::identity::InstanceId(1))
-                .expect_err("an unidentified connection must be refused");
+        let error = ConnectionOwner::new(
+            String::new(),
+            isoplane_contracts::identity::InstanceId::fixture(1),
+        )
+        .expect_err("an unidentified connection must be refused");
         assert_eq!(
             error.kind(),
             std::io::ErrorKind::InvalidInput,

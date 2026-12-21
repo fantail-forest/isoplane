@@ -26,7 +26,7 @@ mod tests {
         assert!(scope.can_have_body().unwrap());
         for byte_limit in [1, 8] {
             let table = PendingOperations::new(byte_limit);
-            let owner = isoplane_contracts::identity::InstanceId(1);
+            let owner = isoplane_contracts::identity::InstanceId::fixture(1);
             let future = table
                 .alloc(owner, 1, "req_body_read", 1)
                 .expect("allocation");

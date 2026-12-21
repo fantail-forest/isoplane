@@ -33,7 +33,7 @@ fn ready(reactor: &Reactor) {
 
 #[tokio::test]
 async fn every_resume_path_accumulates_the_engines_reported_slice_occupancy() {
-    let reactor = Reactor::new(InstanceId(1));
+    let reactor = Reactor::new(InstanceId::fixture(1));
     let mut guest = guest(&reactor, PollStatus::Pending);
     let first = guest.start("/occupancy");
     assert_eq!(first.completion, Completion::Parked);
@@ -92,7 +92,7 @@ async fn every_resume_path_passes_prior_occupancy_to_the_real_engine() {
         Resume::Wake,
         Resume::DeltaWake,
     ] {
-        let reactor = Reactor::new(InstanceId(1));
+        let reactor = Reactor::new(InstanceId::fixture(1));
         let mut guest = guest(&reactor, PollStatus::Done { response: 0 });
         let first = guest.start("/occupancy");
         assert_eq!(first.completion, Completion::Parked, "{path:?}: start");
@@ -137,13 +137,13 @@ async fn every_resume_path_passes_prior_occupancy_to_the_real_engine() {
 
 #[tokio::test]
 async fn a_new_dispatch_and_an_image_activation_start_with_fresh_occupancy() {
-    let reactor = Reactor::new(InstanceId(1));
+    let reactor = Reactor::new(InstanceId::fixture(1));
     let mut guest = guest(&reactor, PollStatus::Pending);
     let first = guest.start("/first");
     assert_eq!(first.completion, Completion::Parked);
     exhaust_dispatch(&mut guest, first);
 
-    let sibling = reactor.sibling(InstanceId(2));
+    let sibling = reactor.sibling(InstanceId::fixture(2));
     let mut activated = guest.activated_from_image(&sibling);
     assert_eq!(
         activated.dispatch_budget.spent_ns, 0,

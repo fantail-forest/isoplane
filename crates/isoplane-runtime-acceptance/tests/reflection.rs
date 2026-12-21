@@ -6,7 +6,8 @@ use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::Completion;
 
 async fn answer(runtime: GuestRuntime, owner: u64, path: &str) -> String {
-    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId(owner));
+    let reactor =
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::fixture(owner));
     reactor.context.begin_slice(1, 1);
     let mut guest = guest(&reactor, runtime);
     guest.answer(&reactor, path, 1).await
@@ -145,7 +146,7 @@ in_mono_runtime! {
 }
 
 async fn answer_after_delta(runtime: GuestRuntime, owner: InstanceId, path: &str) -> String {
-    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId(owner.0));
+    let reactor = isoplane_harness::Reactor::new(owner);
     reactor.context.begin_slice(1, 1);
     let mut guest = guest(&reactor, runtime);
     let outcome = guest.start(path);
@@ -169,7 +170,7 @@ async fn answer_after_delta(runtime: GuestRuntime, owner: InstanceId, path: &str
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]
     async fn interpreted_expression_closures_remain_callable_after_hibernation(runtime: GuestRuntime) {
-        assert_eq!(answer_after_delta(runtime, InstanceId(380), "/reflection/expression-after-park").await,
+        assert_eq!(answer_after_delta(runtime, InstanceId::fixture(380), "/reflection/expression-after-park").await,
             "42/43", "expression delegates must preserve their captured mutable state across hibernation");
     }
 }
@@ -185,7 +186,7 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]
     async fn a_finalized_safe_handle_is_not_released_again_after_hibernation(runtime: GuestRuntime) {
-        assert_eq!(answer_after_delta(runtime, InstanceId(382), "/reflection/safe-handle-finalizer-after-park").await,
+        assert_eq!(answer_after_delta(runtime, InstanceId::fixture(382), "/reflection/safe-handle-finalizer-after-park").await,
             "1/1", "finalization must release an unreachable SafeHandle once and preserve that state across hibernation");
     }
 }
@@ -195,7 +196,7 @@ async fn an_interpreted_emitted_delegate_remains_callable_after_hibernation() {
     assert_eq!(
         answer_after_delta(
             GuestRuntime::Mono,
-            InstanceId(383),
+            InstanceId::fixture(383),
             "/reflection/emitted-delegate-after-park"
         )
         .await,
@@ -207,7 +208,7 @@ async fn an_interpreted_emitted_delegate_remains_callable_after_hibernation() {
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]
     async fn default_expression_compilation_remains_callable_after_hibernation(runtime: GuestRuntime) {
-        assert_eq!(answer_after_delta(runtime, InstanceId(384), "/reflection/expression-default-after-park").await,
+        assert_eq!(answer_after_delta(runtime, InstanceId::fixture(384), "/reflection/expression-default-after-park").await,
             "42/43", "ordinary expression compilation must choose an available execution path and preserve captured state across hibernation");
     }
 }
@@ -217,7 +218,7 @@ async fn an_interpreted_loaded_assembly_remains_callable_after_hibernation() {
     assert_eq!(
         answer_after_delta(
             GuestRuntime::Mono,
-            InstanceId(390),
+            InstanceId::fixture(390),
             "/reflection/assembly-after-park"
         )
         .await,
@@ -231,7 +232,7 @@ async fn interpreted_dynamic_members_remain_callable_after_hibernation() {
     assert_eq!(
         answer_after_delta(
             GuestRuntime::Mono,
-            InstanceId(392),
+            InstanceId::fixture(392),
             "/reflection/dynamic-after-park/member"
         )
         .await,
@@ -245,7 +246,7 @@ async fn interpreted_dynamic_expando_bindings_survive_hibernation() {
     assert_eq!(
         answer_after_delta(
             GuestRuntime::Mono,
-            InstanceId(393),
+            InstanceId::fixture(393),
             "/reflection/dynamic-after-park/expando"
         )
         .await,
@@ -257,7 +258,7 @@ async fn interpreted_dynamic_expando_bindings_survive_hibernation() {
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]
     async fn enabled_event_listeners_survive_hibernation_and_stop_at_disposal(runtime: GuestRuntime) {
-        assert_eq!(answer_after_delta(runtime, InstanceId(396), "/reflection/events-after-park").await,
+        assert_eq!(answer_after_delta(runtime, InstanceId::fixture(396), "/reflection/events-after-park").await,
             "42,43", "an enabled listener must preserve payloads across hibernation and receive nothing after disposal");
     }
 }

@@ -203,7 +203,7 @@ mod tests {
     use super::*;
 
     fn owner(instance: u64) -> ConnectionOwner {
-        ConnectionOwner::new("tenant".into(), InstanceId(instance)).expect("fixture owner")
+        ConnectionOwner::new("tenant".into(), InstanceId::fixture(instance)).expect("fixture owner")
     }
 
     fn open(limit: u64) -> Arc<OpenConnections> {
@@ -217,10 +217,10 @@ mod tests {
         let open = open(2);
         let first = open.acquire(&owner(1)).expect("first connection");
         let second = open.acquire(&owner(1)).expect("second connection");
-        assert_eq!(open.instance(InstanceId(1)), 2);
+        assert_eq!(open.instance(InstanceId::fixture(1)), 2);
         drop(first);
         assert_eq!(
-            open.instance(InstanceId(1)),
+            open.instance(InstanceId::fixture(1)),
             1,
             "an instance with an open connection keeps its count"
         );
