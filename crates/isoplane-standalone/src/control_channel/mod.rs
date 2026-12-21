@@ -1,6 +1,7 @@
 //! Live commands and startup use disjoint authority. The deployment
 //! process only constructs the client, never a server or a route table.
-use crate::configuration::{ApplicationPolicy, RuntimeInventory};
+use crate::configuration::InstalledSdks;
+use isoplane_contracts::config::{AppManifest, GuestMemoryBytes};
 use isoplane_contracts::{
     identity::DeploymentId,
     lifecycle::{ApplicationLifecycle, LifecycleError},
@@ -186,7 +187,7 @@ pub struct Server {
 
 struct Installation {
     owner: String,
-    inventory: Option<RuntimeInventory>,
+    sdks: InstalledSdks,
 }
 
 impl Installation {
@@ -198,11 +199,7 @@ impl Installation {
             .runtime_profile
             .shared_runtime_sdk_version()
             .ok_or(ControlCause::Platform)?;
-        if !self
-            .inventory
-            .as_ref()
-            .is_some_and(|reader| reader.supports(sdk))
-        {
+        if !self.sdks.supports(sdk) {
             return Err(ControlCause::Runtime {
                 sdk: sdk.to_owned(),
                 version: receipt.version.clone(),
@@ -212,12 +209,17 @@ impl Installation {
     }
 }
 
+pub(crate) struct StartupApplication {
+    pub(crate) manifest: AppManifest,
+    pub(crate) hosts: ConfiguredHosts,
+}
+
 /// Assembly grants two independent reads, both bound to this installation.
 pub(crate) struct OperatorInputs {
     pub(crate) owner: String,
-    pub(crate) memory_ceiling: u64,
-    pub(crate) applications: Vec<ApplicationPolicy>,
-    pub(crate) inventory: Option<RuntimeInventory>,
+    pub(crate) memory_ceiling: GuestMemoryBytes,
+    pub(crate) applications: Vec<StartupApplication>,
+    pub(crate) sdks: InstalledSdks,
     pub(crate) selections: InstalledSelections,
     pub(crate) candidates: Arc<CandidateInventory>,
 }
@@ -230,7 +232,7 @@ impl ControlChannel<Restoring> {
     ) -> Self {
         let installed = Arc::new(Installation {
             owner: inputs.owner,
-            inventory: inputs.inventory,
+            sdks: inputs.sdks,
         });
         Self(Restoring {
             commands: CommandListener::new(

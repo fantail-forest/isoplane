@@ -5,7 +5,7 @@ pub use host::ExecutionPolicy;
 mod inputs;
 pub use inputs::*;
 mod inventory;
-pub(crate) use inventory::{InstalledRuntime, RuntimeInventory, RuntimeRead};
+pub(crate) use inventory::{InstalledRuntime, InstalledSdks, RuntimeInventory, RuntimeRead};
 #[cfg(test)]
 pub(crate) use inventory::{IDENTITY, INVENTORY};
 #[cfg(feature = "offline-publication")]
@@ -14,7 +14,7 @@ mod releases;
 #[cfg(any(test, feature = "test-util"))]
 pub use releases::RuntimeRelease;
 mod profile;
-use isoplane_contracts::config::AppManifest;
+use isoplane_contracts::config::{AppManifest, GuestMemoryBytes};
 use isoplane_providers::application_metadata_source::ConfiguredHosts;
 use isoplane_sandbox::wasm_sandbox::{ConnectionLimits, SandboxProfile};
 pub(crate) use profile::initialization_network;
@@ -77,6 +77,7 @@ pub enum FieldViolation {
 pub(crate) struct ValidatedConfiguration {
     inputs: Arc<CommandInputs>,
     profile: SandboxProfile,
+    guest_memory: GuestMemoryBytes,
     connections: ConnectionLimits,
 }
 impl ValidatedConfiguration {
@@ -89,8 +90,11 @@ impl ValidatedConfiguration {
     pub(crate) fn connections(&self) -> ConnectionLimits {
         self.connections
     }
-    pub(crate) fn profile(&self) -> SandboxProfile {
-        self.profile.clone()
+    pub(crate) fn profile(&self) -> &SandboxProfile {
+        &self.profile
+    }
+    pub(crate) fn guest_memory(&self) -> GuestMemoryBytes {
+        self.guest_memory
     }
 }
 
@@ -164,14 +168,10 @@ impl ServerConfiguration {
     pub(crate) fn validate(
         inputs: CommandInputs,
     ) -> Result<ValidatedConfiguration, ConfigurationError> {
-        let connections = Self::limits(&inputs)?;
+        let (memory, connections) = Self::limits(&inputs)?;
         let mut routes = ApplicationRoutes::default();
         for app in &inputs.apps {
-            routes.insert(
-                &app.manifest,
-                &app.hosts,
-                inputs.engine.memory_limit_mib << 20,
-            )?;
+            routes.insert(&app.manifest, &app.hosts, memory.guest)?;
             if let Some(pin) = &app.runtime_release {
                 pin.approval()?;
             } else if !cfg!(feature = "local-build") {
@@ -195,10 +195,11 @@ impl ServerConfiguration {
 
         let trust = isoplane_local::trust::GuestTrustStore::load(inputs.trust.inputs())
             .map_err(FieldViolation::Trust)?;
-        let profile = profile::sandbox(&inputs, &trust);
+        let profile = profile::sandbox(&inputs.engine, memory, &trust);
         Ok(ValidatedConfiguration {
             inputs: Arc::new(inputs),
             profile,
+            guest_memory: memory.guest,
             connections,
         })
     }
@@ -215,7 +216,7 @@ impl ServerConfiguration {
             .transpose()
     }
 
-    fn limits(config: &CommandInputs) -> Result<ConnectionLimits, FieldViolation> {
+    fn limits(config: &CommandInputs) -> Result<(MemoryLimits, ConnectionLimits), FieldViolation> {
         if config.owner.trim().is_empty() {
             return Err(FieldViolation::Owner);
         }
@@ -225,7 +226,7 @@ impl ServerConfiguration {
                 limit: config.max_applications,
             });
         }
-        config.engine.validate()?;
+        let memory = config.engine.validate()?;
         isoplane_local::settings::validate(&config.application_settings)
             .map_err(|e| FieldViolation::Settings(e.to_string()))?;
         for settings in &config.application_settings {
@@ -254,7 +255,7 @@ impl ServerConfiguration {
         if config.admin.limits.max_connections.get() > tokio::sync::Semaphore::MAX_PERMITS {
             return Err(FieldViolation::Diagnostics);
         }
-        Ok(connections)
+        Ok((memory, connections))
     }
 
     /// Live activation has a single receipt. The installation owns conflicts
@@ -262,7 +263,7 @@ impl ServerConfiguration {
     pub(crate) fn activation(
         manifest: &AppManifest,
         hosts: &ConfiguredHosts,
-        memory_ceiling: u64,
+        memory_ceiling: GuestMemoryBytes,
     ) -> Result<(), ConfigurationError> {
         ApplicationRoutes::default().insert(manifest, hosts, memory_ceiling)
     }
@@ -279,7 +280,7 @@ impl<'a> ApplicationRoutes<'a> {
         &mut self,
         manifest: &'a AppManifest,
         routes: &'a ConfiguredHosts,
-        memory_ceiling: u64,
+        memory_ceiling: GuestMemoryBytes,
     ) -> Result<(), ConfigurationError> {
         if !self.names.insert(&manifest.name) {
             return Err(ConfigurationError::Conflict(format!(
@@ -306,7 +307,7 @@ impl<'a> ApplicationRoutes<'a> {
                 )));
             }
         }
-        if manifest.memory_max_bytes() > memory_ceiling {
+        if manifest.memory_max_bytes() > memory_ceiling.get() {
             return Err(FieldViolation::InvalidEngine(format!(
                 "application `{}` exceeds engine memory_limit_mib",
                 manifest.name

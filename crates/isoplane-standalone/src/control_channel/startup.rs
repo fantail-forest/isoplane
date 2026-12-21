@@ -1,6 +1,6 @@
 //! Restoration only reads installed selections. A configured application
 //! cannot fall back to an unselected candidate or to a package build.
-use super::{ApplicationLifecycle, ApplicationPolicy, ControlCause, Installation, SelectionError};
+use super::{ApplicationLifecycle, ControlCause, Installation, SelectionError, StartupApplication};
 use isoplane_contracts::lifecycle::{RegistrationSource, RevisionRegistration};
 use isoplane_local::{
     artifacts::RegistrationPin,
@@ -13,7 +13,7 @@ pub(super) type InstalledSelections = SelectionLookup<Arc<RegistrationPin>, Sele
 
 pub(super) struct StartupReconciliation {
     installed: Arc<Installation>,
-    applications: Vec<ApplicationPolicy>,
+    applications: Vec<StartupApplication>,
     selections: InstalledSelections,
     lifecycle: Arc<dyn ApplicationLifecycle>,
     routes: Arc<RoutePublication>,
@@ -34,7 +34,7 @@ impl Drop for Restored {
 impl StartupReconciliation {
     pub(super) fn new(
         installed: Arc<Installation>,
-        applications: Vec<ApplicationPolicy>,
+        applications: Vec<StartupApplication>,
         selections: InstalledSelections,
         lifecycle: Arc<dyn ApplicationLifecycle>,
         routes: Arc<RoutePublication>,

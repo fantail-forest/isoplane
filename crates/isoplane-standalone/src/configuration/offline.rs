@@ -44,7 +44,7 @@ impl ApprovedRelease {
             .limits();
         let inventory =
             ServerConfiguration::inventory(&verified)?.context("missing runtime inventory")?;
-        let engine = Arc::new(WasmSandbox::new(verified.profile())?);
+        let engine = Arc::new(WasmSandbox::new(verified.profile().clone())?);
         let (authority, source) = release.approve(&inventory, &policy.manifest, &engine)?;
         Ok(Self {
             data_dir: settings.data_dir.clone(),

@@ -4,6 +4,7 @@ use super::{
     Installation,
 };
 use crate::configuration::ServerConfiguration;
+use isoplane_contracts::config::GuestMemoryBytes;
 use isoplane_contracts::dispatch::Cancellation;
 use isoplane_contracts::lifecycle::RegistrationSource;
 use isoplane_local::catalog::CandidateInventory;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 
 pub(super) struct CommandListener {
     installed: Arc<Installation>,
-    memory_ceiling: u64,
+    memory_ceiling: GuestMemoryBytes,
     candidates: Arc<CandidateInventory>,
     lifecycle: Arc<dyn ApplicationLifecycle>,
     routes: Arc<RoutePublication>,
@@ -21,7 +22,7 @@ pub(super) struct CommandListener {
 impl CommandListener {
     pub(super) fn new(
         installed: Arc<Installation>,
-        memory_ceiling: u64,
+        memory_ceiling: GuestMemoryBytes,
         candidates: Arc<CandidateInventory>,
         lifecycle: Arc<dyn ApplicationLifecycle>,
         routes: Arc<RoutePublication>,

@@ -48,9 +48,7 @@ fn local_capacity(verified: &ValidatedConfiguration) -> Arc<LocalExecutionCapaci
         instances: inputs.engine.max_instances,
         instances_per_application: execution.instances_per_application,
         requests_per_instance: execution.requests_per_instance.get(),
-        memory_per_instance: isoplane_contracts::config::memory_ceiling_bytes(
-            inputs.engine.memory_limit_mib << 20,
-        ),
+        memory_per_instance: verified.profile().max_memory_bytes,
         workers: execution.exec_threads,
     }))
 }
@@ -73,7 +71,7 @@ pub(crate) fn deployment(
     ),
     crate::configuration::ConfigurationError,
 > {
-    let engine = Arc::new(WasmSandbox::new(verified.profile())?);
+    let engine = Arc::new(WasmSandbox::new(verified.profile().clone())?);
     let release = app
         .runtime_release
         .as_ref()
@@ -312,7 +310,7 @@ impl RuntimeAssembly {
         let exclusion = routes.begin_startup()?;
         let daemon = exclusion.daemon()?;
         let (binding, control) = OperatorBinding::bind(daemon)?;
-        let sandbox = Arc::new(WasmSandbox::new(verified.profile())?);
+        let sandbox = Arc::new(WasmSandbox::new(verified.profile().clone())?);
         let inventory = ServerConfiguration::inventory(&verified)?;
         let pins = inventory
             .as_ref()
@@ -353,9 +351,18 @@ impl RuntimeAssembly {
         let candidates = Arc::new(providers.candidates);
         let inputs = crate::control_channel::OperatorInputs {
             owner: settings.owner.clone(),
-            memory_ceiling: settings.engine.memory_limit_mib << 20,
-            applications: settings.apps.clone(),
-            inventory,
+            memory_ceiling: verified.guest_memory(),
+            applications: settings
+                .apps
+                .iter()
+                .map(|app| crate::control_channel::StartupApplication {
+                    manifest: app.manifest.clone(),
+                    hosts: app.hosts.clone(),
+                })
+                .collect(),
+            sdks: inventory
+                .map(|inventory| inventory.into_sdks())
+                .unwrap_or_default(),
             selections: providers.startup,
             candidates: candidates.clone(),
         };

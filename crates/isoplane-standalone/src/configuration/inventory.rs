@@ -2,7 +2,7 @@
 use super::ConfigurationError;
 use isoplane_contracts::identity::{SdkRuntime, RUNTIME_MODULE};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -10,6 +10,17 @@ pub(crate) const INVENTORY: &str = "inventory.json";
 pub(crate) const IDENTITY: &str = "runtime.json";
 
 pub(crate) struct RuntimeInventory(BTreeMap<String, InstalledRuntime>);
+
+/// After the engine takes the selected policies, control only needs
+/// membership in the verified SDK set. No file access survives here.
+#[derive(Default)]
+pub(crate) struct InstalledSdks(BTreeSet<String>);
+
+impl InstalledSdks {
+    pub(crate) fn supports(&self, version: &str) -> bool {
+        self.0.contains(version)
+    }
+}
 
 pub(crate) struct InstalledRuntime {
     release: semver::Version,
@@ -104,9 +115,10 @@ impl RuntimeInventory {
             .read()
     }
 
-    pub(crate) fn supports(&self, version: &str) -> bool {
-        self.0.contains_key(version)
+    pub(crate) fn into_sdks(self) -> InstalledSdks {
+        InstalledSdks(self.0.into_keys().collect())
     }
+
     pub(crate) fn releases(&self) -> impl Iterator<Item = &InstalledRuntime> {
         self.0.values()
     }

@@ -58,16 +58,20 @@ nat64_prefix = "64:ff9b::/96""#,
 fn operator_profiling_configuration_reaches_the_engine() {
     let mut config = crate::configuration::CommandInputs::from_toml(r#"owner = "test-owner""#)
         .expect("a configuration naming only its owner");
-    let trust = isoplane_local::trust::GuestTrustStore::load(config.trust.inputs())
-        .expect("the bundled roots must load");
     assert!(
-        !super::sandbox(&config, &trust).perf_jitdump,
+        !crate::configuration::ServerConfiguration::validate(config.clone())
+            .expect("default engine profile")
+            .profile()
+            .perf_jitdump,
         "normal node operation must not write profiling artifacts"
     );
     config.engine = toml::from_str("perf_jitdump=true")
         .expect("operator profiling configuration must deserialize");
     assert!(
-        super::sandbox(&config, &trust).perf_jitdump,
+        crate::configuration::ServerConfiguration::validate(config)
+            .expect("profiling enabled")
+            .profile()
+            .perf_jitdump,
         "an operator must be able to enable native guest symbols"
     );
 }
@@ -79,9 +83,9 @@ fn configured_engine_resource_limits_reach_the_execution_engine() {
     config.engine = toml::from_str(
             "max_core_instance_size_bytes=8388608\ntable_elements=262144\nmax_tables_per_module=8\ncompiler_stack_bytes=16777216\nmax_wasm_stack_bytes=1048576\ntotal_tables=20",
         ).expect("operator engine limits must deserialize");
-    let trust = isoplane_local::trust::GuestTrustStore::load(config.trust.inputs())
-        .expect("the bundled roots must load");
-    let engine = super::sandbox(&config, &trust);
+    let verified = crate::configuration::ServerConfiguration::validate(config)
+        .expect("engine resource limits");
+    let engine = verified.profile();
     assert_eq!(
         engine.total_tables,
         Some(20),

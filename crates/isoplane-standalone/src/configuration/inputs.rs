@@ -2,7 +2,9 @@ use super::{ExecutionPolicy, FieldViolation};
 use isoplane_providers::application_metadata_source::ConfiguredHosts;
 use std::net::SocketAddr;
 
-use isoplane_contracts::config::{AppManifest, DEFAULT_ADMIN_PORT, DEFAULT_PROXY_PORT};
+use isoplane_contracts::config::{
+    AppManifest, GuestMemoryBytes, DEFAULT_ADMIN_PORT, DEFAULT_PROXY_PORT,
+};
 use serde::{Deserialize, Serialize};
 
 /// One owner's local applications, listeners, and execution policy.
@@ -136,8 +138,14 @@ fn default_guard_mib() -> u64 {
     isoplane_contracts::config::DEFAULT_MEMORY_GUARD_BYTES >> 20
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MemoryLimits {
+    pub(super) guest: GuestMemoryBytes,
+    pub(super) guard_bytes: u64,
+}
+
 impl SandboxLimits {
-    pub(super) fn validate(&self) -> Result<(), FieldViolation> {
+    pub(super) fn validate(&self) -> Result<MemoryLimits, FieldViolation> {
         if self.max_instances == 0
             || self.max_wasm_stack_bytes == 0
             || self.total_tables == Some(0)
@@ -153,12 +161,13 @@ impl SandboxLimits {
         let memory = self.memory_limit_mib.checked_mul(1 << 20).ok_or_else(|| {
             FieldViolation::InvalidEngine("memory_limit_mib overflows bytes".into())
         })?;
-        isoplane_contracts::config::GuestMemoryBytes::new(memory)
+        let guest = GuestMemoryBytes::new(memory)
             .map_err(|error| FieldViolation::InvalidEngine(error.to_string()))?;
-        self.guard_mib
+        let guard_bytes = self
+            .guard_mib
             .checked_mul(1 << 20)
             .ok_or_else(|| FieldViolation::InvalidEngine("guard_mib overflows bytes".into()))?;
-        Ok(())
+        Ok(MemoryLimits { guest, guard_bytes })
     }
 }
 

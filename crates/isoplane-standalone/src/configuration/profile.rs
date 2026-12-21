@@ -1,21 +1,20 @@
 /// The loader owns both certificate verification and guest-visible file metadata.
 pub(super) fn sandbox(
-    cfg: &crate::configuration::CommandInputs,
+    cfg: &super::SandboxLimits,
+    memory: super::MemoryLimits,
     trust: &isoplane_local::trust::GuestTrust,
 ) -> isoplane_sandbox::wasm_sandbox::SandboxProfile {
     isoplane_sandbox::wasm_sandbox::SandboxProfile {
-        perf_jitdump: cfg.engine.perf_jitdump,
-        max_instances: cfg.engine.max_instances,
-        total_tables: cfg.engine.total_tables,
-        max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
-            cfg.engine.memory_limit_mib << 20,
-        ),
-        guard_size_bytes: cfg.engine.guard_mib << 20,
-        max_core_instance_size_bytes: cfg.engine.max_core_instance_size_bytes,
-        table_elements: cfg.engine.table_elements,
-        max_tables_per_module: cfg.engine.max_tables_per_module,
-        compiler_stack_bytes: cfg.engine.compiler_stack_bytes,
-        max_wasm_stack_bytes: cfg.engine.max_wasm_stack_bytes,
+        perf_jitdump: cfg.perf_jitdump,
+        max_instances: cfg.max_instances,
+        total_tables: cfg.total_tables,
+        max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(memory.guest.get()),
+        guard_size_bytes: memory.guard_bytes,
+        max_core_instance_size_bytes: cfg.max_core_instance_size_bytes,
+        table_elements: cfg.table_elements,
+        max_tables_per_module: cfg.max_tables_per_module,
+        compiler_stack_bytes: cfg.compiler_stack_bytes,
+        max_wasm_stack_bytes: cfg.max_wasm_stack_bytes,
         platform_files: trust.files(),
         ..isoplane_sandbox::wasm_sandbox::SandboxProfile::default()
     }
