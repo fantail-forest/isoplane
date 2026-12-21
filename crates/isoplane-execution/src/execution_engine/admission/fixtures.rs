@@ -178,14 +178,14 @@ impl ExecutionEngine {
     ) -> GuestDispatch {
         // Some test guests embed the dispatch ID in their Wasm assertions
         // and therefore construct a record before compiling or registering.
-        let entry = self.lifecycle.current(module);
-        match entry {
-            Some(entry) => self.admission.http_for(&entry, req),
-            None => self
-                .admission
-                .http_with_limits(Default::default(), None, req),
-        }
-        .expect("test dispatch id is available")
+        let limits = self
+            .lifecycle
+            .current(module)
+            .map(|entry| entry.dispatch_limits())
+            .unwrap_or_default();
+        self.admission
+            .http_with_limits(limits, req)
+            .expect("test dispatch id is available")
     }
 }
 

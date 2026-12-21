@@ -243,13 +243,17 @@ impl ExecutionConfig {
 
     /// Validates settings for an executor driven by its own execution workers.
     pub fn validate(&self) -> Result<(), InvalidExecutionConfig> {
+        self.worker_plan().map(|_| ())
+    }
+
+    fn worker_plan(&self) -> Result<scheduling::SchedulerPlan<'_>, InvalidExecutionConfig> {
         if self.exec_threads == 0 {
             return Err(InvalidExecutionConfig::Workers);
         }
         if self.reactor_threads == 0 {
             return Err(InvalidExecutionConfig::Reactor);
         }
-        self.scheduling()?;
+        let plan = self.scheduling()?;
         if self.sweep_interval_ms == 0 {
             return Err(InvalidExecutionConfig::Maintenance);
         }
@@ -259,7 +263,7 @@ impl ExecutionConfig {
         if self.cancellation_grace_ms == 0 {
             return Err(InvalidExecutionConfig::Grace);
         }
-        Ok(())
+        Ok(plan)
     }
 }
 
@@ -298,7 +302,6 @@ impl ExecutionEngine {
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
         images: Arc<ServingArtifacts>,
     ) -> Result<Arc<Self>, EngineStartError> {
-        cfg.validate()?;
         Self::launch(
             cfg,
             services,
@@ -318,7 +321,6 @@ impl ExecutionEngine {
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
     ) -> Result<Arc<Self>, EngineStartError> {
         cfg.slice_wall_ms_cap = DEBUG_BUDGET_MS;
-        cfg.validate()?;
         Self::launch(
             cfg,
             services,
@@ -401,7 +403,12 @@ impl ExecutionEngine {
     ) -> Result<Arc<Self>, EngineStartError> {
         #[cfg(test)]
         crate::test_events::install();
-        let plan = cfg.scheduling()?;
+        let plan = match source {
+            // Only isolated fixtures can drive scheduler turns without workers.
+            #[cfg(any(test, feature = "test-util"))]
+            EngineSource::Isolated => cfg.scheduling()?,
+            _ => cfg.worker_plan()?,
+        };
         let reactor = state::tasks::Reactor::start(cfg.reactor_threads, &cfg.name)
             .map_err(EngineStartError::Reactor)?;
 

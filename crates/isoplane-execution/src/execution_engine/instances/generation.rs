@@ -98,6 +98,17 @@ impl GenerationPool {
         self.executable.policy == *policy
     }
 
+    pub(in crate::execution_engine) fn single_use(&self) -> bool {
+        #[cfg(feature = "local-debug")]
+        {
+            self.executable.image.requires_debug_session()
+        }
+        #[cfg(not(feature = "local-debug"))]
+        {
+            false
+        }
+    }
+
     pub(in crate::execution_engine) fn limits(&self) -> isoplane_contracts::config::Limits {
         self.executable.policy.effective_limits()
     }

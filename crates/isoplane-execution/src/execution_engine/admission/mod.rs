@@ -19,7 +19,6 @@ use tracing::{instrument::WithSubscriber, Instrument};
 use super::{
     accounting::{self, statistics::ExecutionMetrics},
     completion::{InvocationOwner, Receipt, Responder},
-    lifecycle::Registration,
     route_breaker::{RouteBreaker, RouteKeyId},
     scheduling::{InvocationQueue, ScheduledInvocation},
     state::{self, PlacementRequest, RegisteredTargets, TargetMatch, UnstartedInvocation},
@@ -144,7 +143,7 @@ impl InvocationAdmission {
         let isoplane_contracts::dispatch::Payload::Http { head, upload } = work.payload;
         let route = head.path.clone();
         let record = self
-            .http_for(&entry, head.into())
+            .http_with_limits(entry.dispatch_limits(), head.into())
             .ok_or(Refusal::Unavailable)?;
         let (terminal, result) = oneshot::channel();
         let id = work.id;
@@ -205,19 +204,9 @@ impl InvocationAdmission {
         self.queue.enqueue(ScheduledInvocation::waiting(job))
     }
 
-    /// Freeze budget and limits from the same generation that issued the pin.
-    fn http_for(
-        &self,
-        entry: &Registration,
-        req: isoplane_contracts::guest::HttpRequest,
-    ) -> Option<GuestDispatch> {
-        self.http_with_limits(entry.limits(), entry.debug_backstop(), req)
-    }
-
     fn http_with_limits(
         &self,
         limits: isoplane_contracts::config::Limits,
-        debug_occupancy_ms: Option<u32>,
         req: isoplane_contracts::guest::HttpRequest,
     ) -> Option<GuestDispatch> {
         // The terminal value is reserved for instance work by the guest ABI.
@@ -231,7 +220,7 @@ impl InvocationAdmission {
             dispatch_id: DispatchId::from_number(dispatch_id),
             kind: DispatchKind::Http(req),
             cancel_future: isoplane_contracts::identity::OperationId::NONE,
-            occupancy_budget_ms: debug_occupancy_ms.unwrap_or(limits.occupancy_ms_per_dispatch),
+            occupancy_budget_ms: limits.occupancy_ms_per_dispatch,
             pending_futures_limit: limits.pending_futures_per_dispatch,
             now_ms: crate::execution_engine::accounting::wall_millis(),
         })

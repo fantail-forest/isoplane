@@ -5,16 +5,6 @@ mod debug;
 #[cfg(feature = "local-debug")]
 pub use debug::DebugRegistration;
 
-impl RegistrationMode {
-    fn backstop(self) -> Option<u32> {
-        match self {
-            Self::Candidate | Self::Selected => None,
-            #[cfg(feature = "local-debug")]
-            Self::Debug => Some(DEBUG_BUDGET_MS),
-        }
-    }
-}
-
 #[cfg(any(test, feature = "test-util"))]
 mod fixtures;
 mod registration;
@@ -52,7 +42,6 @@ use isoplane_sandbox::wasm_sandbox::DEBUG_BUDGET_MS;
 /// published target retains this binding through replacement or drain.
 pub(super) struct Registration {
     generation: instances::GenerationPool,
-    debug_backstop: Option<u32>,
     first: Arc<FirstActivation>,
     work: tokio::sync::watch::Sender<()>,
     accounting: Arc<accounting::GenerationAccounting>,
@@ -76,17 +65,22 @@ impl Registration {
         Arc::ptr_eq(self.authority.identity(), target.identity())
     }
 
-    pub(super) fn limits(&self) -> isoplane_contracts::config::Limits {
-        self.generation.limits()
+    /// Freeze the dispatch policy of this pin even if publication has moved on.
+    pub(super) fn dispatch_limits(&self) -> isoplane_contracts::config::Limits {
+        let limits = self.generation.limits();
+        #[cfg(feature = "local-debug")]
+        if self.single_use() {
+            return isoplane_contracts::config::Limits {
+                occupancy_ms_per_dispatch: DEBUG_BUDGET_MS,
+                ..limits
+            };
+        }
+        limits
     }
 
     /// A debugger owns the whole guest for the lifetime of one request.
     pub(super) fn single_use(&self) -> bool {
-        self.debug_backstop.is_some()
-    }
-
-    pub(super) fn debug_backstop(&self) -> Option<u32> {
-        self.debug_backstop
+        self.generation.single_use()
     }
 
     pub(super) fn generation(&self) -> &instances::GenerationPool {
@@ -244,7 +238,6 @@ impl DeploymentLifecycle {
         .ok_or(LifecycleError::Unavailable)?;
         let (first, role) = FirstActivation::open(authority.id(), mode);
         let entry = Registration {
-            debug_backstop: mode.backstop(),
             first,
             work: tokio::sync::watch::Sender::new(()),
             accounting: accounting::GenerationAccounting::new(

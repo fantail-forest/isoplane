@@ -176,7 +176,6 @@ impl Registration {
             closed: AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
             authority,
-            debug_backstop: None,
             generation: instances::GenerationPool::fixture(lease),
         })
     }
