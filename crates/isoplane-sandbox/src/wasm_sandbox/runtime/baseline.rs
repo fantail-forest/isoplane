@@ -105,7 +105,8 @@ impl WasmSandbox {
             .map_err(|error| CaptureError::State(error.into()))?
     }
 
-    /// Synchronous entry for SDK builds already on a blocking worker.
+    /// Synchronous entry for a fixture building its baseline on this thread.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn initialize_runtime_blocking(
         self: &Arc<Self>,
         input: RuntimeInitialization,

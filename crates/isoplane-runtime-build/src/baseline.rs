@@ -153,8 +153,9 @@ impl BaselinePreparation {
             .map_err(BaselineBuildError::capture)
     }
 
-    /// Synchronous SDK build on the caller's own worker. Do not wait for a
-    /// compiler already in use on this thread.
+    /// Synchronous harness build. A fixture may already hold this
+    /// compiler's reservation on the calling thread.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn build_blocking(
         &self,
         request: BaselineRequest,
@@ -228,6 +229,9 @@ impl BaselineBuildError {
     }
 }
 
+// The fixture API joins runtime and application capture in one result.
+// Production callers keep the failing runtime stage.
+#[cfg(feature = "test-util")]
 impl From<BaselineBuildError> for CaptureError {
     fn from(error: BaselineBuildError) -> Self {
         use isoplane_sandbox::wasm_sandbox::AdmissionFault;
