@@ -3,20 +3,16 @@
 use super::{AdmittedModule, ModuleProfile, ModulePurpose};
 pub use crate::wasm_sandbox::platform::DebugStop;
 use crate::wasm_sandbox::{
-    store::{debug::DebugProgram, ServingTemplate},
-    TemplateImage, WasmSandbox,
+    store::{debug::DebugImage, ServingTemplate},
+    WasmSandbox,
 };
 use isoplane_contracts::{
     config::AppManifest,
-    guest::filesystem::DEBUG_AGENT_PATH,
     identity::{CodeTier, Revision},
     lifecycle::{TemplateReference, TemplateScope},
 };
 use sha2::Digest;
-use std::{
-    net::{Ipv4Addr, SocketAddr},
-    sync::Arc,
-};
+use std::net::{Ipv4Addr, SocketAddr};
 use {
     isoplane_contracts::identity::HostGrant,
     isoplane_providers::{
@@ -86,8 +82,7 @@ impl DebugCapability {
 /// Immutable compiler output sealed against the sandbox that validated
 /// the raw debug module. No restore, checkpoint or normal template API.
 pub struct DebugModule {
-    runtime: Arc<crate::wasm_sandbox::runtime::StoreRuntime>,
-    code: TemplateImage,
+    image: DebugImage,
     profile: ModuleProfile,
 }
 
@@ -103,12 +98,8 @@ impl WasmSandbox {
         if self.stores().pooled() {
             return Err(DebugFault::Incompatible);
         }
-        if !code.has_initialize() {
-            return Err(DebugFault::MissingInitialize);
-        }
         Ok(DebugModule {
-            runtime: self.stores().clone(),
-            code,
+            image: DebugImage::new(self.stores().clone(), code)?,
             profile,
         })
     }
@@ -131,26 +122,15 @@ impl DebugModule {
             grant,
         } = capability;
         let address = endpoint.to_string();
-        if !self
-            .runtime
-            .platform_files()
-            .contains_exact(DEBUG_AGENT_PATH, address.as_bytes())
-        {
-            return Err(DebugFault::Denied);
-        }
+        let identity = self.image.identity_for(&address)?;
         if self.profile.memory_limit != policy.memory_limit()
             || self.profile.guest_memory_bytes != policy.guest_memory_bytes
             || self.profile.limits != policy.validation_limits
         {
             return Err(DebugFault::Incompatible);
         }
-        let binding = postcard::to_allocvec(&(
-            self.code.identity(),
-            &self.profile.runtime,
-            &policy,
-            address,
-        ))
-        .map_err(|_| DebugFault::Incompatible)?;
+        let binding = postcard::to_allocvec(&(identity, &self.profile.runtime, &policy, address))
+            .map_err(|_| DebugFault::Incompatible)?;
         let reference = TemplateReference {
             revision: revision.clone(),
             runtime: self.profile.runtime,
@@ -158,7 +138,7 @@ impl DebugModule {
             manifest_sha256: sha2::Sha256::digest(binding).into(),
             settings: grant.epoch().session_digest(),
         };
-        let program = DebugProgram::raw(self.runtime, revision, self.code)?;
+        let program = self.image.register(revision);
         let interrupt = program.interrupt();
         let image = ServingTemplate::debug(TemplateLease {
             reference,
@@ -166,7 +146,7 @@ impl DebugModule {
             policy,
             grant,
             tier: CodeTier::Fast,
-            image: Arc::new(program),
+            image: program,
         });
         Ok(AuthorizedDebug { image, interrupt })
     }

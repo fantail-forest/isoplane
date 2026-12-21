@@ -52,7 +52,7 @@ impl ActivationImage {
 enum Program {
     Prepared(ActivationImage),
     #[cfg(feature = "local-debug")]
-    Debug(Arc<super::debug::DebugProgram>),
+    Debug(super::debug::DebugProgram),
     #[cfg(any(test, feature = "test-util"))]
     Fixture(Arc<dyn InstanceSource>),
 }
@@ -110,7 +110,7 @@ impl ServingTemplate {
 
     #[cfg(feature = "local-debug")]
     pub(in crate::wasm_sandbox) fn debug(
-        lease: TemplateLease<Arc<super::debug::DebugProgram>>,
+        lease: TemplateLease<super::debug::DebugProgram>,
     ) -> ExecutableLease {
         Self::seal(lease, Program::Debug)
     }

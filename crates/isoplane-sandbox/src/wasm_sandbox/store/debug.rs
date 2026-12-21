@@ -5,37 +5,61 @@ use crate::wasm_sandbox::{
     entry::DebugDispatch,
     platform::{DebugWait, PlatformAbstractionLayer, Services},
     runtime::StoreRuntime,
-    TemplateImage,
+    ModuleHash, TemplateImage,
 };
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{store::InstanceSource, PlatformServices, StoreBackend, WasmSandbox};
-use isoplane_contracts::identity::Revision;
+use isoplane_contracts::{guest::filesystem::DEBUG_AGENT_PATH, identity::Revision};
 use std::sync::Arc;
 
-pub struct DebugProgram {
+/// The raw module and the engine that admitted it cannot be separated
+/// while the session is waiting for registration.
+pub(in crate::wasm_sandbox) struct DebugImage {
     runtime: Arc<StoreRuntime>,
-    revision: Revision,
     code: TemplateImage,
-    wait: DebugWait,
 }
 
-impl DebugProgram {
-    pub(in crate::wasm_sandbox) fn raw(
+impl DebugImage {
+    pub(in crate::wasm_sandbox) fn new(
         runtime: Arc<StoreRuntime>,
-        revision: Revision,
         code: TemplateImage,
     ) -> Result<Self, DebugFault> {
         if !code.has_initialize() {
             return Err(DebugFault::MissingInitialize);
         }
-        Ok(Self {
-            runtime,
-            revision,
-            code,
-            wait: DebugWait::default(),
-        })
+        Ok(Self { runtime, code })
     }
 
+    pub(in crate::wasm_sandbox) fn identity_for(
+        &self,
+        address: &str,
+    ) -> Result<ModuleHash, DebugFault> {
+        if !self
+            .runtime
+            .platform_files()
+            .contains_exact(DEBUG_AGENT_PATH, address.as_bytes())
+        {
+            return Err(DebugFault::Denied);
+        }
+        Ok(self.code.identity())
+    }
+
+    pub(in crate::wasm_sandbox) fn register(self, revision: Revision) -> DebugProgram {
+        DebugProgram {
+            image: self,
+            revision,
+            wait: DebugWait::default(),
+        }
+    }
+}
+
+pub struct DebugProgram {
+    image: DebugImage,
+    revision: Revision,
+    wait: DebugWait,
+}
+
+impl DebugProgram {
     pub(in crate::wasm_sandbox) fn interrupt(&self) -> DebugStop {
         self.wait.interrupt()
     }
@@ -46,7 +70,7 @@ impl DebugProgram {
         revision: Revision,
         code: TemplateImage,
     ) -> Result<Self, DebugFault> {
-        Self::raw(engine.stores().clone(), revision, code)
+        Ok(DebugImage::new(engine.stores().clone(), code)?.register(revision))
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -81,19 +105,22 @@ impl DebugProgram {
         bindings: Services,
     ) -> anyhow::Result<Box<DebugDispatch>> {
         anyhow::ensure!(!self.wait.stopped(), "debug session closed");
-        let instance = self.code.map(&self.runtime, |runtime, resources| {
-            // A debugger starts from the raw module and owns its wait endpoint.
-            if resources.prepared != &Default::default() {
-                return Err(crate::wasm_sandbox::ActivationError::Incompatible);
-            }
-            Ok(runtime.bind(PlatformAbstractionLayer::debugging(
-                bindings,
-                resources.files.clone(),
-                self.wait.clone(),
-            )))
-        })?;
+        let instance = self
+            .image
+            .code
+            .map(&self.image.runtime, |runtime, resources| {
+                // A debugger starts from the raw module and owns its wait endpoint.
+                if resources.prepared != &Default::default() {
+                    return Err(crate::wasm_sandbox::ActivationError::Incompatible);
+                }
+                Ok(runtime.bind(PlatformAbstractionLayer::debugging(
+                    bindings,
+                    resources.files.clone(),
+                    self.wait.clone(),
+                )))
+            })?;
         Ok(Box::new(DebugDispatch::new(
-            super::PrivateStore::from_mapping(&self.runtime, instance),
+            super::PrivateStore::from_mapping(&self.image.runtime, instance),
         )))
     }
 }
