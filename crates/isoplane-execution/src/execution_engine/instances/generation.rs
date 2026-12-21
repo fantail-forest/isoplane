@@ -7,7 +7,7 @@ use std::{
 };
 
 use isoplane_contracts::{
-    capacity::{CapacityError, CapacityRequest, ReservationPolicy, WorkClass},
+    capacity::{CapacityError, CapacityRequest, WorkClass},
     guest::invocation::GuestDispatch,
     identity::{DispatchId, InstanceId, RegistrationId, Revision},
     lifecycle::{DrainReport, LifecycleError, ReuseHold, SelectionDecision},
@@ -290,7 +290,7 @@ impl InstanceManager {
 
     /// Check one private restore. The result is never used for a request or
     /// for selecting a deployment. A failed probe cannot poison first use.
-    pub(in crate::execution_engine) async fn check_ready(
+    pub(in crate::execution_engine) fn check_ready(
         &self,
         entry: &Arc<Registration>,
         deadline: Instant,
@@ -315,14 +315,12 @@ impl InstanceManager {
             revision: entry.revision().clone(),
             work: WorkClass::Readiness(entry.id()),
         };
-        let worker = self
-            .capacity
-            .reserve(request, ReservationPolicy::TryNow(expires))
-            .await
-            .map_err(|e| match e {
-                CapacityError::Stopped => LifecycleError::Stopped,
-                _ => LifecycleError::Unavailable,
-            })?;
+        let worker = self.reserve_now(request, expires).map_err(|e| match e {
+            CapacityError::Stopped => LifecycleError::Stopped,
+            CapacityError::Expired | CapacityError::Exhausted | CapacityError::Unavailable => {
+                LifecycleError::Unavailable
+            }
+        })?;
         validate()?;
         let result = self.restore_private(entry, expires).map(drop);
         drop(worker);

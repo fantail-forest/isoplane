@@ -93,7 +93,7 @@ impl DeploymentLifecycle {
         self.publish_generation(generation, mode)
     }
 
-    pub(in crate::execution_engine) async fn check_ready(
+    pub(in crate::execution_engine) fn check_ready(
         &self,
         generation: &RegistrationId,
         deadline: Instant,
@@ -103,7 +103,7 @@ impl DeploymentLifecycle {
         }
         self.ensure_running()?;
         let entry = self.generation(generation).ok_or(LifecycleError::Stale)?;
-        self.scope.instances.check_ready(&entry, deadline).await
+        self.scope.instances.check_ready(&entry, deadline)
     }
 
     pub(in crate::execution_engine) async fn drain(

@@ -562,7 +562,7 @@ impl isoplane_contracts::lifecycle::ApplicationLifecycle for ExecutionEngine {
         generation: &isoplane_contracts::identity::RegistrationId,
         deadline: Instant,
     ) -> Result<(), isoplane_contracts::lifecycle::LifecycleError> {
-        self.lifecycle.check_ready(generation, deadline).await
+        self.lifecycle.check_ready(generation, deadline)
     }
 }
 

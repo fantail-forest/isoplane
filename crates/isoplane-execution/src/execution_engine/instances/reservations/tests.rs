@@ -1,4 +1,5 @@
 use super::*;
+use isoplane_contracts::capacity::ExecutionCapacity;
 use parking_lot::Mutex;
 
 use crate::{

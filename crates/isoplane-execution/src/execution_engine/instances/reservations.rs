@@ -4,9 +4,7 @@ use std::sync::Arc;
 
 use futures::FutureExt;
 use isoplane_contracts::{
-    capacity::{
-        CapacityError, CapacityLease, CapacityRequest, ExecutionCapacity, ReservationPolicy,
-    },
+    capacity::{CapacityError, CapacityLease, CapacityRequest, ReservationPolicy},
     identity::InstanceId,
 };
 
@@ -22,18 +20,18 @@ pub(super) struct Residency {
     _instance: CapacityLease,
 }
 
-fn reserve_now(
-    provider: &dyn ExecutionCapacity,
-    request: CapacityRequest,
-    expires: Option<tokio::time::Instant>,
-) -> Result<CapacityLease, CapacityError> {
-    provider
-        .reserve(request, ReservationPolicy::TryNow(expires))
-        .now_or_never()
-        .unwrap_or(Err(CapacityError::Unavailable))
-}
-
 impl InstanceManager {
+    pub(super) fn reserve_now(
+        &self,
+        request: CapacityRequest,
+        expires: Option<tokio::time::Instant>,
+    ) -> Result<CapacityLease, CapacityError> {
+        self.capacity
+            .reserve(request, ReservationPolicy::TryNow(expires))
+            .now_or_never()
+            .unwrap_or(Err(CapacityError::Unavailable))
+    }
+
     pub(super) fn reserve_residency(
         &self,
         entry: &Arc<Registration>,
@@ -45,8 +43,7 @@ impl InstanceManager {
         }
         let revision = entry.revision();
         let reserve = || {
-            reserve_now(
-                self.capacity.as_ref(),
+            self.reserve_now(
                 CapacityRequest::Instance {
                     revision: revision.clone(),
                     instance,
@@ -63,8 +60,7 @@ impl InstanceManager {
         };
         let resident = grant?;
         let bytes = entry.generation().residency_bytes();
-        let memory = match reserve_now(
-            self.capacity.as_ref(),
+        let memory = match self.reserve_now(
             CapacityRequest::Memory {
                 revision: revision.clone(),
                 instance: Some(instance),
@@ -103,7 +99,7 @@ impl InstanceManager {
             instance: slot.id(),
             invocation: placement.invocation(),
         };
-        reserve_now(self.capacity.as_ref(), request, placement.expires())
+        self.reserve_now(request, placement.expires())
             .map_err(PlacementError::from)
     }
 }

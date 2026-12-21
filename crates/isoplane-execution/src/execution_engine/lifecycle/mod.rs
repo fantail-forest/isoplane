@@ -325,12 +325,7 @@ impl super::state::RegisteredTargets for DeploymentLifecycle {
         target: &isoplane_contracts::identity::LocalTarget,
     ) -> super::state::TargetMatch {
         use super::state::TargetMatch;
-        let generation = self
-            .scope
-            .issued
-            .read()
-            .get(&target.registration())
-            .and_then(Weak::upgrade);
+        let generation = self.generation(&target.registration());
         let revision = target.revision();
         match generation {
             Some(entry) if entry.tenant() != target.tenant() => TargetMatch::WrongOwner,
