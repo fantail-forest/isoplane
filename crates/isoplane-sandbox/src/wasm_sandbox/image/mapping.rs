@@ -173,7 +173,6 @@ fn instantiate(template: &TemplateImage, data: StoreState) -> Result<MappedState
     drop(exports_stage);
     let mutable = tracing::info_span!("activation_table_baseline")
         .in_scope(|| MutableExports::bind(&mut store, globals, tables))?;
-    store.data_mut().memory = Some(memory);
     activation.record("linear_memory_bytes", memory.data_size(&store));
 
     Ok(MappedState {

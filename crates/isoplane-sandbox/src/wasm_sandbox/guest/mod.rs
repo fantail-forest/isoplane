@@ -1,7 +1,7 @@
 //! Bind the supported guest lifecycle and translate one host invocation.
 mod imports;
 mod status;
-use crate::wasm_sandbox::abi::AbiFault;
+use crate::wasm_sandbox::abi::{AbiFault, MemoryExports};
 use status::GuestStatus;
 
 use crate::wasm_sandbox::entry::Entry;
@@ -11,9 +11,9 @@ use crate::wasm_sandbox::Result;
 use isoplane_contracts::guest::exports as guest_exports;
 use isoplane_contracts::guest::status::PollStatus;
 
-use wasmtime::{Extern, Memory, Store, TypedFunc};
+use wasmtime::{Memory, Store, TypedFunc, WasmParams, WasmResults};
 
-pub(crate) struct GuestInterface {
+pub(super) struct GuestInterface {
     f_alloc: TypedFunc<(i32, i32), i32>,
     f_handle: TypedFunc<(i32, i32), i64>,
     f_wake: TypedFunc<(i64, i32, i32), i64>,
@@ -23,102 +23,51 @@ pub(crate) struct GuestInterface {
 }
 
 impl GuestInterface {
-    pub(crate) fn bind(
+    pub(super) fn bind(
         inst: wasmtime::Instance,
         store: &mut Store<StoreState>,
         initialize: bool,
     ) -> Result<(Memory, Self)> {
         use anyhow::Context;
-        let mut memory = None;
-        let mut f_alloc = None;
-        let mut f_handle = None;
-        let mut f_wake = None;
-        let mut f_gc_hint = None;
-        let mut f_initialize = None;
-        let mut f_initialize_runtime = None;
-        {
-            let exports: Vec<(String, Extern)> = inst
-                .exports(&mut *store)
-                .map(|e| (e.name().to_string(), e.into_extern()))
-                .collect();
-            for (name, ext) in exports {
-                match (name.as_str(), ext) {
-                    (guest_exports::MEMORY, Extern::Memory(m)) => memory = Some(m),
-                    (guest_exports::ALLOC, Extern::Func(f)) => f_alloc = Some(f),
-                    (guest_exports::HANDLE, Extern::Func(f)) => f_handle = Some(f),
-                    (guest_exports::WAKE, Extern::Func(f)) => f_wake = Some(f),
-                    (guest_exports::GC_HINT, Extern::Func(f)) => f_gc_hint = Some(f),
-                    (guest_exports::INITIALIZE, Extern::Func(f)) => f_initialize = Some(f),
-                    (guest_exports::INITIALIZE_RUNTIME, Extern::Func(f)) => {
-                        f_initialize_runtime = Some(f)
-                    }
-                    _ => {}
-                }
-            }
+        fn optional<P: WasmParams, R: WasmResults>(
+            inst: wasmtime::Instance,
+            store: &mut Store<StoreState>,
+            name: &str,
+        ) -> wasmtime::Result<Option<TypedFunc<P, R>>> {
+            inst.get_func(&mut *store, name)
+                .map(|function| function.typed(&*store))
+                .transpose()
         }
 
-        let memory = memory.with_context(|| {
-            format!(
-                "module does not export `{}` (required)",
-                guest_exports::MEMORY
-            )
-        })?;
-        let want = |o: Option<wasmtime::Func>, n: &str| -> Result<wasmtime::Func> {
-            o.with_context(|| format!("module does not export `{n}` (required)"))
-        };
-        let f_alloc = want(f_alloc, guest_exports::ALLOC)?
-            .typed::<(i32, i32), i32>(&*store)
-            .map_err(anyhow::Error::from)
-            .with_context(|| format!("`{}` must be (i32,i32)->i32", guest_exports::ALLOC))?;
-        let f_handle = want(f_handle, guest_exports::HANDLE)?
-            .typed::<(i32, i32), i64>(&*store)
-            .map_err(anyhow::Error::from)
-            .with_context(|| format!("`{}` must be (i32,i32)->i64", guest_exports::HANDLE))?;
-        let f_wake = want(f_wake, guest_exports::WAKE)?
-            .typed::<(i64, i32, i32), i64>(&*store)
-            .map_err(anyhow::Error::from)
-            .with_context(|| format!("`{}` must be (i64,i32,i32)->i64", guest_exports::WAKE))?;
-        let f_gc_hint = match f_gc_hint {
-            Some(f) => Some(
-                f.typed::<i32, ()>(&*store)
-                    .map_err(anyhow::Error::from)
-                    .with_context(|| format!("`{}` must be (i32)->()", guest_exports::GC_HINT))?,
-            ),
-            None => None,
-        };
-        let f_initialize_runtime = match f_initialize_runtime {
-            Some(f) => Some(
-                f.typed::<(), i64>(&*store)
-                    .map_err(anyhow::Error::from)
-                    .with_context(|| {
-                        format!("`{}` must be ()->i64", guest_exports::INITIALIZE_RUNTIME)
-                    })?,
-            ),
-            None => None,
-        };
-        let f_initialize = match f_initialize {
-            Some(f) => Some(
-                f.typed::<(), i64>(&*store)
-                    .map_err(anyhow::Error::from)
-                    .with_context(|| format!("`{}` must be ()->i64", guest_exports::INITIALIZE))?,
-            ),
-            None => None,
-        };
-
-        Ok((
-            memory,
-            Self {
-                f_alloc,
-                f_handle,
-                f_wake,
-                f_gc_hint,
-                f_initialize_runtime,
-                f_initialize: if initialize { f_initialize } else { None },
+        let memory = inst
+            .get_memory(&mut *store, guest_exports::MEMORY)
+            .context("module does not export memory")?;
+        let interface = Self {
+            f_alloc: inst.get_typed_func(&mut *store, guest_exports::ALLOC)?,
+            f_handle: inst.get_typed_func(&mut *store, guest_exports::HANDLE)?,
+            f_wake: inst.get_typed_func(&mut *store, guest_exports::WAKE)?,
+            f_gc_hint: optional(inst, store, guest_exports::GC_HINT)?,
+            f_initialize_runtime: optional(inst, store, guest_exports::INITIALIZE_RUNTIME)?,
+            f_initialize: if initialize {
+                optional(inst, store, guest_exports::INITIALIZE)?
+            } else {
+                None
             },
-        ))
+        };
+        let allocate = optional(inst, store, guest_exports::FS_ALLOC)?;
+        let free = optional(inst, store, guest_exports::FS_FREE)?;
+        let fallback = if allocate.is_some() && free.is_some() {
+            Ok(None)
+        } else {
+            optional(inst, store, "cabi_realloc")
+        };
+        store
+            .data_mut()
+            .bind_memory(MemoryExports::new(memory, allocate, free, fallback));
+        Ok((memory, interface))
     }
 
-    pub(crate) fn has_runtime_initializer(&self) -> bool {
+    pub(super) fn has_runtime_initializer(&self) -> bool {
         self.f_initialize_runtime.is_some()
     }
 

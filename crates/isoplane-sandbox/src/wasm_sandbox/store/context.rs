@@ -1,6 +1,7 @@
 use std::time::Instant;
 
-use wasmtime::{Memory, ResourceLimiter};
+use crate::wasm_sandbox::abi::MemoryExports;
+use wasmtime::ResourceLimiter;
 
 use crate::wasm_sandbox::SandboxProfile;
 use {
@@ -144,7 +145,7 @@ impl ResourceLimiter for Limits {
 pub(crate) struct StoreState {
     /// Detached when an evicted store retains only its mappings.
     platform: Option<PlatformAbstractionLayer>,
-    pub memory: Option<Memory>,
+    memory: Option<MemoryExports>,
     /// The coarse clock, frozen for the slice. With no threads, no shared
     /// memory and no fine clock, the guest has no timing primitive to build a
     /// Spectre-class gadget on.
@@ -252,6 +253,36 @@ impl StoreState {
         &mut self,
     ) -> Option<&mut PlatformAbstractionLayer> {
         self.platform.as_mut()
+    }
+
+    pub(in crate::wasm_sandbox) fn bind_memory(&mut self, memory: MemoryExports) {
+        self.memory = Some(memory);
+    }
+
+    pub(in crate::wasm_sandbox) fn memory_exports(&self) -> Option<&MemoryExports> {
+        self.memory.as_ref()
+    }
+
+    /// Replacing the platform keeps the instance's exports and cannot
+    /// increase either memory ceiling of the retained mapping.
+    pub(in crate::wasm_sandbox) fn rebind(
+        &mut self,
+        mut data: Self,
+        footprint: usize,
+    ) -> anyhow::Result<()> {
+        let retained = &self.limits;
+        data.limits.ceiling_bytes = data.limits.ceiling_bytes.min(retained.ceiling_bytes);
+        data.limits.memory_limit_bytes = data
+            .limits
+            .memory_limit_bytes
+            .min(retained.memory_limit_bytes);
+        anyhow::ensure!(
+            footprint <= data.limits.memory_limit_bytes,
+            "retained memory exceeds the instance's memory limit"
+        );
+        data.memory = self.memory.take();
+        *self = data;
+        Ok(())
     }
 
     pub(in crate::wasm_sandbox) fn detach(&mut self) {

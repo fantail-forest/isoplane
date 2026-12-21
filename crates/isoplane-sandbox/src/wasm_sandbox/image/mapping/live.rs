@@ -66,20 +66,9 @@ impl MappedState {
         Ok(())
     }
 
-    /// Rebinding cannot increase either memory ceiling of a reservation.
-    pub(in crate::wasm_sandbox) fn rebind(&mut self, mut data: StoreState) -> Result<()> {
-        let retained = &self.context().limits;
-        data.limits.ceiling_bytes = data.limits.ceiling_bytes.min(retained.ceiling_bytes);
-        data.limits.memory_limit_bytes = data
-            .limits
-            .memory_limit_bytes
-            .min(retained.memory_limit_bytes);
-        anyhow::ensure!(
-            self.pages.memory_len() <= data.limits.memory_limit_bytes,
-            "retained memory exceeds the instance's memory limit"
-        );
-        data.memory = Some(self.pages.memory);
-        *self.context_mut() = data;
+    pub(in crate::wasm_sandbox) fn rebind(&mut self, data: StoreState) -> Result<()> {
+        let footprint = self.pages.memory_len();
+        self.context_mut().rebind(data, footprint)?;
         self.pages
             .mutable
             .reset_globals(&mut self.pages.store, &self.pages.template)

@@ -3,6 +3,44 @@
 use super::{region, AbiFault};
 use crate::wasm_sandbox::{platform::PlatformAbstractionLayer, store::context::StoreState};
 use anyhow::Result;
+use wasmtime::TypedFunc;
+
+type Reallocate = TypedFunc<(i32, i32, i32, i32), i32>;
+
+/// The same Wasmtime instance owns these entry points for the full lifetime
+/// of its mapping. Keep handles, never a borrow of the linear memory.
+pub(in crate::wasm_sandbox) struct MemoryExports {
+    linear: wasmtime::Memory,
+    allocate: Option<TypedFunc<i32, i32>>,
+    free: Option<TypedFunc<i32, ()>>,
+    fallback: wasmtime::Result<Option<Reallocate>>,
+}
+
+impl MemoryExports {
+    pub(in crate::wasm_sandbox) fn new(
+        linear: wasmtime::Memory,
+        allocate: Option<TypedFunc<i32, i32>>,
+        free: Option<TypedFunc<i32, ()>>,
+        fallback: wasmtime::Result<Option<Reallocate>>,
+    ) -> Self {
+        Self {
+            linear,
+            allocate,
+            free,
+            fallback,
+        }
+    }
+
+    // A module may export an unrelated function under the legacy name.
+    // Its signature matters only when a filesystem call needs the fallback.
+    fn fallback(&self) -> Result<Reallocate> {
+        self.fallback
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))?
+            .clone()
+            .ok_or_else(|| AbiFault::InvalidStatus("guest has no allocator export").into())
+    }
+}
 
 /// Guest memory access for both the execution engine and the initializer.
 /// Allocation and deallocation invoke the guest's allocator, never a host resource table.
@@ -52,16 +90,15 @@ impl<'a> ImportContext<'a> {
         self.caller.data_mut().unsafe_to_trap = deferred;
     }
 
-    fn memory(&mut self) -> Result<wasmtime::Memory, AbiFault> {
+    fn exports(&self) -> Result<&MemoryExports, AbiFault> {
         self.caller
             .data()
-            .memory
-            .or_else(|| {
-                self.caller
-                    .get_export("memory")
-                    .and_then(wasmtime::Extern::into_memory)
-            })
+            .memory_exports()
             .ok_or(AbiFault::InvalidMemory("guest has no exported memory"))
+    }
+
+    fn memory(&self) -> Result<wasmtime::Memory, AbiFault> {
+        Ok(self.exports()?.linear)
     }
 
     /// Split the store and its checked byte range. Neither borrow can survive
@@ -100,24 +137,13 @@ impl Memory for ImportContext<'_> {
     }
 
     fn allocate(&mut self, size_bytes: u32) -> Result<u32> {
-        let pointer = if let Some(function) = self
-            .caller
-            .get_export(isoplane_contracts::guest::exports::FS_ALLOC)
-            .and_then(wasmtime::Extern::into_func)
-        {
-            function
-                .typed::<i32, i32>(&self.caller)?
-                .call(&mut self.caller, size_bytes as i32)? as u32
-        } else {
-            let function = self
-                .caller
-                .get_export("cabi_realloc")
-                .and_then(wasmtime::Extern::into_func)
-                .ok_or(AbiFault::InvalidStatus("guest has no allocator export"))?;
-            function
-                .typed::<(i32, i32, i32, i32), i32>(&self.caller)?
-                .call(&mut self.caller, (0, 0, 4, size_bytes as i32))? as u32
-        };
+        let pointer = match self.exports()?.allocate.clone() {
+            Some(allocate) => allocate.call(&mut self.caller, size_bytes as i32)?,
+            None => self
+                .exports()?
+                .fallback()?
+                .call(&mut self.caller, (0, 0, 4, size_bytes as i32))?,
+        } as u32;
         if pointer == 0 && size_bytes > 0 {
             return Err(AbiFault::Allocation(size_bytes as usize).into());
         }
@@ -125,24 +151,14 @@ impl Memory for ImportContext<'_> {
         Ok(pointer)
     }
     fn free(&mut self, pointer: u32, size_bytes: u32) -> Result<()> {
-        if let Some(function) = self
-            .caller
-            .get_export(isoplane_contracts::guest::exports::FS_FREE)
-            .and_then(wasmtime::Extern::into_func)
-        {
-            function
-                .typed::<i32, ()>(&self.caller)?
-                .call(&mut self.caller, pointer as i32)?;
-            return Ok(());
+        match self.exports()?.free.clone() {
+            Some(free) => free.call(&mut self.caller, pointer as i32)?,
+            None => {
+                self.exports()?
+                    .fallback()?
+                    .call(&mut self.caller, (pointer as i32, size_bytes as i32, 4, 0))?;
+            }
         }
-        let function = self
-            .caller
-            .get_export("cabi_realloc")
-            .and_then(wasmtime::Extern::into_func)
-            .ok_or(AbiFault::InvalidStatus("guest has no allocator export"))?;
-        function
-            .typed::<(i32, i32, i32, i32), i32>(&self.caller)?
-            .call(&mut self.caller, (pointer as i32, size_bytes as i32, 4, 0))?;
         Ok(())
     }
 }

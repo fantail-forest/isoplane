@@ -109,4 +109,4 @@ pub(super) fn region(
 
 pub(super) mod layout;
 mod memory;
-pub(super) use memory::{ImportContext, Memory};
+pub(super) use memory::{ImportContext, Memory, MemoryExports};
