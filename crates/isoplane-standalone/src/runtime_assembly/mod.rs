@@ -1,5 +1,8 @@
 //! Process startup is linear. Only the supervisor owns the installation,
 //! and each accept task receives its own listener and its direct dependencies.
+#[cfg(feature = "offline-publication")]
+pub(crate) mod offline;
+mod releases;
 mod supervision;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) mod testing;
@@ -76,7 +79,7 @@ pub(crate) fn deployment(
         .runtime_release
         .as_ref()
         .map(|pin| {
-            pin.authority(&app.manifest, &engine, package.module.clone())
+            releases::bind(pin, &app.manifest, &engine, package.module.clone())
                 .map(|(authority, _)| authority)
         })
         .transpose()?;
@@ -319,7 +322,7 @@ impl RuntimeAssembly {
         let inventory = ServerConfiguration::inventory(verified)?;
         let pins = inventory
             .as_ref()
-            .map(|inventory| inventory.policies(&settings.apps, &sandbox))
+            .map(|inventory| releases::policies(inventory, &settings.apps, &sandbox))
             .transpose()?
             .unwrap_or_default();
         let outgoing =

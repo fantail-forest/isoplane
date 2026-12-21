@@ -247,7 +247,7 @@ pub struct ApplicationPolicy {
     /// Pin this application's shared runtime to an independently signed
     /// release. Omitting the pin permits local SDK compilation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime_release: Option<super::releases::ConfiguredRelease>,
+    pub runtime_release: Option<super::ConfiguredRelease>,
     /// Policy captured with the prepared application.
     pub manifest: AppManifest,
     /// Hostnames without schemes, paths or ports.

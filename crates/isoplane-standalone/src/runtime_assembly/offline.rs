@@ -1,6 +1,6 @@
 //! The offline tool shares the serving host's validated inventory and
 //! target profile. No private key or installation writer enters this module.
-use super::ServerConfiguration;
+use super::{releases, ServerConfiguration};
 use anyhow::Context;
 use isoplane_providers::artifact_manager::ReleaseAuthority;
 use isoplane_sandbox::wasm_sandbox::{BaselineRequest, WasmSandbox};
@@ -43,7 +43,8 @@ impl ApprovedRelease {
         let inventory =
             ServerConfiguration::inventory(&verified)?.context("missing runtime inventory")?;
         let engine = Arc::new(WasmSandbox::new(verified.profile().clone())?);
-        let (authority, source) = release.approve(&inventory, &policy.manifest, &engine)?;
+        let (authority, source) =
+            releases::installed(release, &policy.manifest, &engine, &inventory)?;
         Ok(Self {
             data_dir: settings.data_dir.clone(),
             authority,
