@@ -1,5 +1,3 @@
-#[cfg(any(test, feature = "test-util"))]
-use super::NetworkError;
 use super::Reach;
 use crate::wasm_sandbox::{
     api::{OperationKind, ReactorWork, ResourceOwner},
@@ -80,23 +78,15 @@ impl Readiness for Lookup {
         let context = runtime.connections().clone();
         self.registration = ReactorWork::launch(&runtime, OperationKind::Socket, async move {
             let result = context
-                .lifetime()
-                .guard(context.network().resolve_name(
+                .resolve_name(
                     &name,
                     Reach {
                         allowlist: allowlist.as_deref(),
                         exceptions: &exceptions,
                     },
-                ))
+                )
                 .await
-                .and_then(std::convert::identity)
-                .map_err(|error| {
-                    #[cfg(any(test, feature = "test-util"))]
-                    if matches!(error, NetworkError::Denied(_)) {
-                        context.record_denial();
-                    }
-                    Error::from(error)
-                })
+                .map_err(Error::from)
                 .and_then(|addresses| bounded_answer(addresses, maximum));
             if let Err(error) = &result {
                 tracing::warn!(%tenant,%instance,%error,"outbound DNS failed");

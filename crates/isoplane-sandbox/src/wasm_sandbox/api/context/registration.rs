@@ -48,7 +48,7 @@ pub(in crate::wasm_sandbox) struct Operation {
     registration: Registration,
     executor: OperationExecutor,
     #[cfg(feature = "rust-guests")]
-    connections: super::ConnectionContext,
+    connections: super::OutboundConnections,
     #[cfg(feature = "rust-guests")]
     http: Option<Arc<dyn crate::wasm_sandbox::api::HttpTransport>>,
 }
@@ -95,7 +95,7 @@ impl Operation {
     }
 
     #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox) fn connections(&self) -> &super::ConnectionContext {
+    pub(in crate::wasm_sandbox) fn connections(&self) -> &super::OutboundConnections {
         &self.connections
     }
 

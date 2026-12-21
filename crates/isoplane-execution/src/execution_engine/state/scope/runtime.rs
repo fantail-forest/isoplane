@@ -11,7 +11,6 @@ use isoplane_sandbox::wasm_sandbox::DispatchScope;
 use isoplane_sandbox::wasm_sandbox::{InstancePlatform, OperationContext};
 use std::sync::{Arc, Weak};
 
-#[cfg(any(test, feature = "test-util"))]
 use crate::execution_engine::accounting::statistics::{Count, ExecutionMetrics};
 use crate::execution_engine::operations::PendingOperations;
 use crate::execution_engine::state::{BackgroundTurn, ReadyWork, ScheduleResult};
@@ -40,6 +39,7 @@ pub struct OperationRuntime {
     futures: Arc<PendingOperations>,
     #[cfg(any(test, feature = "test-util"))]
     metrics: Arc<ExecutionMetrics>,
+    on_denial: Arc<dyn Fn() + Send + Sync>,
     wake: Arc<dyn ReadySignal>,
     reactor: tokio::runtime::Handle,
 }
@@ -114,7 +114,7 @@ impl OperationRuntime {
         futures: Arc<PendingOperations>,
         wake: Arc<dyn ReadySignal>,
         reactor: tokio::runtime::Handle,
-        #[cfg(any(test, feature = "test-util"))] metrics: Arc<ExecutionMetrics>,
+        metrics: Arc<ExecutionMetrics>,
     ) -> Self {
         Self {
             services,
@@ -122,7 +122,8 @@ impl OperationRuntime {
             wake,
             reactor,
             #[cfg(any(test, feature = "test-util"))]
-            metrics,
+            metrics: metrics.clone(),
+            on_denial: Arc::new(move || metrics.count(Count::DestinationRefusal)),
         }
     }
 
@@ -158,17 +159,13 @@ impl OperationRuntime {
         usage: crate::execution_engine::accounting::reactor::TaskUsage,
         lifetime: isoplane_sandbox::wasm_sandbox::NetworkLifetime,
     ) -> OperationContext {
-        let context =
-            self.services
-                .dispatch(operations, self.reactor.clone(), Arc::new(usage), lifetime);
-        #[cfg(any(test, feature = "test-util"))]
-        let context = {
-            let metrics = self.metrics.clone();
-            context.with_denial_observer(Arc::new(move || {
-                metrics.count(Count::DestinationRefusal);
-            }))
-        };
-        context
+        self.services.dispatch(
+            operations,
+            self.reactor.clone(),
+            Arc::new(usage),
+            lifetime,
+            self.on_denial.clone(),
+        )
     }
 }
 

@@ -416,7 +416,6 @@ impl ExecutionEngine {
             operations.clone(),
             scheduling.wake(),
             reactor.handle().clone(),
-            #[cfg(any(test, feature = "test-util"))]
             metrics.clone(),
         ));
         let instances = placement.bind(runtime, tasks.clone(), scheduling.returns());

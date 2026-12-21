@@ -122,7 +122,6 @@ pub(in crate::execution_engine) enum Count {
     Shed,
     #[cfg(any(test, feature = "test-util"))]
     LaunchRefusal,
-    #[cfg(any(test, feature = "test-util"))]
     DestinationRefusal,
 }
 
@@ -254,7 +253,6 @@ impl ExecutionMetrics {
             shed: read(Count::Shed),
             #[cfg(any(test, feature = "test-util"))]
             pending_cap_rejections: read(Count::LaunchRefusal),
-            #[cfg(any(test, feature = "test-util"))]
             egress_denials: read(Count::DestinationRefusal),
         }
     }
@@ -317,7 +315,7 @@ pub struct ExecutionSnapshot {
     pub shed: u64,
     #[cfg(any(test, feature = "test-util"))]
     pub pending_cap_rejections: u64,
-    #[cfg(any(test, feature = "test-util"))]
+    /// Connection policy refusals, including the per-instance open limit.
     pub egress_denials: u64,
 }
 /// Observation authority alone. Keeping this handle never retains a

@@ -151,7 +151,6 @@ impl TcpSocket {
         let reach = bindings.reach();
         runtime
             .connections()
-            .network()
             .check_socket(
                 destination,
                 Reach {
@@ -271,15 +270,8 @@ impl Readiness for TcpSocket {
         let context = runtime.connections().clone();
         let endpoint = self.endpoint.clone();
         let registration = ReactorWork::launch(&runtime, OperationKind::Socket, async move {
-            let opened = context
-                .network()
-                .open_tcp(context.lifetime(), owner, destination)
-                .await;
+            let opened = context.open_tcp(owner, destination).await;
             if let Err(error) = &opened {
-                #[cfg(any(test, feature = "test-util"))]
-                if matches!(error, Error::Denied(_)) {
-                    context.record_denial();
-                }
                 tracing::warn!(%destination,%error,"outbound TCP connect failed");
             }
             endpoint.complete(opened)

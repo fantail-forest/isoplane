@@ -1,4 +1,19 @@
 use super::*;
+
+impl ConnectionSettings {
+    pub(in crate::wasm_sandbox) fn bind(self) -> OutboundConnections {
+        self.share().scope(Default::default(), None)
+    }
+}
+
+impl OutboundConnections {
+    pub(in crate::wasm_sandbox) fn instance_connections(
+        &self,
+        instance: isoplane_contracts::identity::InstanceId,
+    ) -> u64 {
+        self.shared.instance_connections(instance)
+    }
+}
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(in crate::wasm_sandbox) struct Fixed(pub(in crate::wasm_sandbox) Vec<IpAddr>);

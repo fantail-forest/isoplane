@@ -61,13 +61,12 @@ pub(in crate::wasm_sandbox) enum SocketOperation {
 
 impl OutboundConnections {
     pub(super) async fn open_tcp(
-        self: &Arc<Self>,
-        lifetime: &super::NetworkLifetime,
+        &self,
         owner: ConnectionOwner,
         destination: SocketAddr,
     ) -> Result<(Arc<TcpStream>, ConnectionPermit), Error> {
-        let attempt = lifetime.guard(self.begin_connect(owner)).await??;
-        let stream = lifetime.guard(attempt.connect(destination)).await??;
+        let attempt = self.begin_connect(owner).await?;
+        let stream = attempt.connect(destination).await?;
         Ok((Arc::new(stream), attempt.established()))
     }
 

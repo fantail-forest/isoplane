@@ -75,23 +75,53 @@ impl ConnectionSettings {
         self
     }
 
-    pub(super) fn bind(self) -> OutboundConnections {
-        OutboundConnections {
+    pub(super) fn share(self) -> Arc<SharedConnections> {
+        Arc::new(SharedConnections {
             open: Arc::new(quota::OpenConnections::new(self.limits)),
             pending: Arc::new(attempts::PendingConnections::new(
                 self.limits.ceilings().in_progress,
             )),
             settings: self,
-        }
+        })
     }
 }
 
 /// Shared by this installation's dispatches. Preparation binds a fresh
 /// instance with its own limits and no serving connections.
-pub(super) struct OutboundConnections {
+pub(super) struct SharedConnections {
     settings: ConnectionSettings,
     open: Arc<quota::OpenConnections>,
     pending: Arc<attempts::PendingConnections>,
+}
+
+impl SharedConnections {
+    pub(super) fn instance_connections(
+        &self,
+        instance: isoplane_contracts::identity::InstanceId,
+    ) -> u64 {
+        self.open.instance(instance)
+    }
+
+    pub(super) fn scope(
+        self: &Arc<Self>,
+        lifetime: NetworkLifetime,
+        on_denial: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> OutboundConnections {
+        OutboundConnections {
+            shared: self.clone(),
+            lifetime,
+            on_denial,
+        }
+    }
+}
+
+/// One operation's authority, deadline and accounting. Pending work keeps
+/// these bindings even when a later dispatch uses the same instance.
+#[derive(Clone)]
+pub(super) struct OutboundConnections {
+    shared: Arc<SharedConnections>,
+    lifetime: NetworkLifetime,
+    on_denial: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// Counts one open connection against its instance until the host socket is released.
@@ -110,7 +140,7 @@ impl Drop for ConnectionPermit {
 /// Dropping it releases both and lets the instance's next queued attempt
 /// start; ending it once established releases only its place in the queue.
 pub struct ConnectAttempt {
-    policy: Arc<OutboundConnections>,
+    policy: OutboundConnections,
     owner: ConnectionOwner,
     // Before the slot, which drops after it: a failed attempt's permit is
     // returned before the next queued attempt is admitted to take one.
@@ -142,15 +172,29 @@ impl ConnectAttempt {
 }
 
 impl OutboundConnections {
+    /// Record at the rejecting operation, before its result can be observed
+    /// more than once. Resolver failures and malformed URLs never reach here.
+    fn refusal(&self, reason: DenyReason) -> DenyReason {
+        if let Some(on_denial) = &self.on_denial {
+            on_denial();
+        }
+        reason
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub(super) fn lifetime(&self) -> &NetworkLifetime {
+        &self.lifetime
+    }
+
     /// Check the name before DNS. Numeric inputs never consult the resolver.
     async fn lookup(&self, name: &str, reach: Reach<'_>) -> Result<Vec<IpAddr>, NetworkError> {
         let name = name.to_ascii_lowercase();
         if !Self::allowlisted(&name, reach.allowlist) {
-            return Err(DenyReason::NotAllowlisted(name).into());
+            return Err(self.refusal(DenyReason::NotAllowlisted(name)).into());
         }
         match name.parse::<IpAddr>() {
             Ok(ip) => Ok(vec![ip]),
-            Err(_) => Ok(self.settings.resolver.resolve(&name).await?),
+            Err(_) => Ok(self.shared.settings.resolver.resolve(&name).await?),
         }
     }
 
@@ -160,7 +204,7 @@ impl OutboundConnections {
         name: &str,
         reach: Reach<'_>,
     ) -> Result<Vec<IpAddr>, NetworkError> {
-        let addresses = self.lookup(name, reach).await?;
+        let addresses = self.lifetime.guard(self.lookup(name, reach)).await??;
         if addresses.is_empty() {
             return Err(DnsError::NoAddress.into());
         }
@@ -170,7 +214,11 @@ impl OutboundConnections {
                 .iter()
                 .any(|exception| exception.ip() == ip)
             {
-                self.settings.destinations.authorize_resolution(ip)?;
+                self.shared
+                    .settings
+                    .destinations
+                    .authorize_resolution(ip)
+                    .map_err(|reason| self.refusal(reason))?;
             }
         }
         Ok(addresses)
@@ -185,7 +233,7 @@ impl OutboundConnections {
         port: u16,
         reach: Reach<'_>,
     ) -> Result<SocketAddr, NetworkError> {
-        let addresses = self.lookup(name, reach).await?;
+        let addresses = self.lifetime.guard(self.lookup(name, reach)).await??;
         let mut peers = addresses.into_iter().map(|ip| SocketAddr::new(ip, port));
         let first = peers.next().ok_or(DnsError::NoAddress)?;
         for peer in std::iter::once(first).chain(peers) {
@@ -202,18 +250,26 @@ impl OutboundConnections {
     /// place in the queue, so neither can hold anything an instance must wait
     /// for. Dropping the future while it waits leaves the queue.
     pub(super) async fn begin_connect(
-        self: &Arc<Self>,
+        &self,
         owner: ConnectionOwner,
     ) -> Result<ConnectAttempt, NetworkError> {
-        let slot = self
+        let place = self
+            .shared
             .pending
             .begin(owner.instance())
-            .instrument(tracing::info_span!("connection_queue"))
-            .await
+            .instrument(tracing::info_span!("connection_queue"));
+        let slot = self
+            .lifetime
+            .guard(place)
+            .await?
             .map_err(std::io::Error::other)?;
         let permit = ConnectionPermit {
-            holding: self.open.acquire(&owner)?,
-            open: self.open.clone(),
+            holding: self
+                .shared
+                .open
+                .acquire(&owner)
+                .map_err(|reason| self.refusal(reason))?,
+            open: self.shared.open.clone(),
         };
         Ok(ConnectAttempt {
             policy: self.clone(),
@@ -229,7 +285,10 @@ impl OutboundConnections {
         destination: SocketAddr,
     ) -> Result<tokio::net::TcpStream, NetworkError> {
         self.authorize(destination, owner.exceptions())?;
-        let stream = self.settings.connector.connect(owner, destination).await?;
+        let stream = self
+            .lifetime
+            .guard(self.shared.settings.connector.connect(owner, destination))
+            .await??;
         let peer = stream.peer_addr()?;
         if connection::canonical_destination(peer)?
             != connection::canonical_destination(destination)?
@@ -247,7 +306,11 @@ impl OutboundConnections {
         if exceptions.contains(&address) {
             Ok(())
         } else {
-            self.settings.destinations.authorize(address)
+            self.shared
+                .settings
+                .destinations
+                .authorize(address)
+                .map_err(|reason| self.refusal(reason))
         }
     }
 
@@ -256,17 +319,9 @@ impl OutboundConnections {
         self.authorize(address, reach.exceptions)?;
         let host = address.ip().to_string();
         if !Self::allowlisted(&host, reach.allowlist) {
-            return Err(DenyReason::NotAllowlisted(host));
+            return Err(self.refusal(DenyReason::NotAllowlisted(host)));
         }
         Ok(())
-    }
-
-    /// Open outbound connections `instance` holds.
-    pub(super) fn instance_connections(
-        &self,
-        instance: isoplane_contracts::identity::InstanceId,
-    ) -> u64 {
-        self.open.instance(instance)
     }
 
     fn allowlisted(host: &str, allowlist: Option<&[String]>) -> bool {
@@ -551,11 +606,11 @@ mod tests {
             );
         }
         assert_eq!(
-            policy.open.tracked(),
+            policy.shared.open.tracked(),
             0,
             "instances without connections keep no entry"
         );
-        assert_eq!(policy.pending.tracked(), 0, "and no queue");
+        assert_eq!(policy.shared.pending.tracked(), 0, "and no queue");
     }
 
     #[tokio::test]
@@ -645,7 +700,11 @@ mod tests {
             0,
             "cancellation must release the open permit"
         );
-        assert_eq!(policy.pending.tracked(), 0, "and the place in the queue");
+        assert_eq!(
+            policy.shared.pending.tracked(),
+            0,
+            "and the place in the queue"
+        );
     }
 
     /// Holds each connect until the test opens its gate, announcing it in arrival order.

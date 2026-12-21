@@ -97,7 +97,6 @@ impl<'a> OutboundHttp<'a> {
                 Self::request(&completion, owner, allowlist.as_deref(), pending, claim).await;
             if let Err(FetchError::Denied(reason)) = &response {
                 tracing::warn!(%reason, "egress denied");
-                completion.connections().record_denial();
             }
             completion.settle(
                 response
@@ -123,14 +122,8 @@ impl<'a> OutboundHttp<'a> {
             allowlist,
             exceptions: owner.exceptions(),
         };
-        let target = context
-            .lifetime()
-            .guard(super::destination::pin(context.network(), &parsed, reach))
-            .await??;
-        let attempt = context
-            .lifetime()
-            .guard(context.network().begin_connect(owner))
-            .await??;
+        let target = super::destination::pin(context, &parsed, reach).await?;
+        let attempt = context.begin_connect(owner).await?;
         let OutboundResponse {
             status,
             headers,

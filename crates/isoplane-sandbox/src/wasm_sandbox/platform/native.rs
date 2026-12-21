@@ -114,8 +114,6 @@ impl NativeResources {
                     Error::Dns { .. } | Error::Connection { .. } | Error::Denied(_)
                 );
             if !already_reported && !matches!(error, Error::WouldBlock) {
-                #[cfg(any(test, feature = "test-util"))]
-                count_denial(bindings, error);
                 report_failure(error);
             }
         }
@@ -214,15 +212,6 @@ impl NativeResources {
 
 fn report_failure(error: &Error) {
     tracing::warn!(%error, "native I/O operation failed");
-}
-
-#[cfg(any(test, feature = "test-util"))]
-fn count_denial(bindings: &dyn ResourceOwner, error: &Error) {
-    if matches!(error, Error::Denied(_)) {
-        if let Some(runtime) = bindings.runtime() {
-            runtime.connections().record_denial();
-        }
-    }
 }
 
 /// Preserve the handle supplied by the caller without inspecting another
