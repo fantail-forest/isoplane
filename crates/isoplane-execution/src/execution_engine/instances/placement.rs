@@ -133,9 +133,11 @@ impl InstanceManager {
         slot: &Arc<ResidentInstance>,
         source: Allocation,
         request: &PlacementRequest,
+        permit: &SlicePermit<'_>,
     ) -> Result<CapacityLease, Withdrawal> {
         self.check(request)?;
-        if request.instance().is_some_and(|id| id != slot.id())
+        if !permit.permits(slot.id())
+            || request.instance().is_some_and(|id| id != slot.id())
             || !self.residents.belongs_to(slot.id(), request.entry())
         {
             return Err(PlacementError::Stale.into());
@@ -167,7 +169,7 @@ impl InstanceManager {
             .owner()
             .placement()
             .map_err(|error| Withdrawal::Failed(error.into()))
-            .and_then(|request| self.authorize_start(slot, source, &request));
+            .and_then(|request| self.authorize_start(slot, source, &request, &permit));
         let request = match plan {
             Ok(plan) => plan,
             Err(reason) => {

@@ -6,6 +6,7 @@ use crate::execution_engine::{
     state::{StartLease, UnstartedInvocation},
 };
 use isoplane_contracts::identity::InstanceId;
+use isoplane_sandbox::wasm_sandbox::SlicePermit;
 use std::num::NonZeroUsize;
 use tokio::time::Instant;
 
@@ -33,7 +34,10 @@ impl Occupants {
         self.waiting.push_back(WaitingStart { queued, start });
     }
 
-    fn take_next(&mut self) -> Option<WaitingStart> {
+    fn take_next(&mut self, permit: &SlicePermit<'_>) -> Option<WaitingStart> {
+        if !permit.permits(self.waiting.front()?.start.instance()) {
+            return None;
+        }
         let waiting = self.waiting.pop_front()?;
         if waiting.start.joined() {
             self.reserved += 1;
@@ -65,13 +69,16 @@ impl InstanceManager {
             .upsert(start.instance(), |group| group.enqueue(start, queued));
     }
 
-    pub(in crate::execution_engine) fn next_start(
+    /// A wake is only a hint. Keep the oldest reservation in place
+    /// until the worker holds its store and can enter that exact start.
+    pub(in crate::execution_engine) fn take_start(
         &self,
         instance: InstanceId,
+        permit: &SlicePermit<'_>,
     ) -> Option<StartLease> {
         let waiting = self.occupancy.active.with_mut_or_remove(
             &instance,
-            Occupants::take_next,
+            |group| group.take_next(permit),
             |group| group.count() == 0,
         )??;
         Some(waiting.resume())

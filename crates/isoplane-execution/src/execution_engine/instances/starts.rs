@@ -56,7 +56,7 @@ impl StartLease {
         self.0.place.allocation == Allocation::Joined
     }
 
-    pub(in crate::execution_engine) fn owner(&self) -> &Arc<InvocationOwner> {
+    pub(super) fn owner(&self) -> &Arc<InvocationOwner> {
         self.0.job.owner()
     }
 

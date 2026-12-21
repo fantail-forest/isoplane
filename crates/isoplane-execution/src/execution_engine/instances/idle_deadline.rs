@@ -202,11 +202,7 @@ impl InstanceManager {
         };
         self.stop_idle(entry, idle);
     }
-    pub(in crate::execution_engine) fn stop_idle(
-        &self,
-        entry: &Arc<Registration>,
-        slot: Arc<ResidentInstance>,
-    ) {
+    pub(super) fn stop_idle(&self, entry: &Arc<Registration>, slot: Arc<ResidentInstance>) {
         let revision = entry.revision();
         tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
             event = "instance_transition", tenant = %entry.tenant(),

@@ -170,12 +170,13 @@ impl SliceScheduler {
         let Some(permit) = self.claim_pending(execution) else {
             return true;
         };
-        let Some(start) = self.instances.next_start(execution.id()) else {
+        let Some(start) = self.instances.take_start(execution.id(), &permit) else {
             return false;
         };
-        *recovery = Some(start.recovery());
-        let owner = start.owner().clone();
-        owner.in_scope(|| self.enter_start(execution, start, permit));
+        recovery
+            .insert(start.recovery())
+            .owner()
+            .in_scope(|| self.enter_start(execution, start, permit));
         true
     }
 
