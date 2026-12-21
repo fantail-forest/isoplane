@@ -8,7 +8,7 @@ use dns::SystemResolver;
 pub use error::NetworkError;
 pub use quota::{
     ConnectionCeilings, ConnectionLimit, ConnectionLimitProblem, ConnectionLimits,
-    ConnectionLimitsError,
+    ConnectionLimitsError, ConnectionPermit,
 };
 
 use std::net::{IpAddr, SocketAddr};
@@ -147,18 +147,6 @@ pub(super) struct OutboundConnections {
     shared: Arc<SharedConnections>,
     lifetime: NetworkLifetime,
     on_denial: Option<Arc<dyn Fn() + Send + Sync>>,
-}
-
-/// Counts one open connection against its instance until the host socket is released.
-pub struct ConnectionPermit {
-    open: Arc<quota::OpenConnections>,
-    holding: quota::Holding,
-}
-
-impl Drop for ConnectionPermit {
-    fn drop(&mut self) {
-        self.open.release(&self.holding);
-    }
 }
 
 /// A connection one instance has in progress, holding its open permit.
@@ -336,14 +324,11 @@ impl OutboundConnections {
             .guard(place)
             .await?
             .map_err(std::io::Error::other)?;
-        let permit = ConnectionPermit {
-            holding: self
-                .shared
-                .open
-                .acquire(&owner)
-                .map_err(|reason| self.refusal(reason))?,
-            open: self.shared.open.clone(),
-        };
+        let permit = self
+            .shared
+            .open
+            .acquire(&owner)
+            .map_err(|reason| self.refusal(reason))?;
         Ok(ConnectAttempt {
             policy: self.clone(),
             owner,

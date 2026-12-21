@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use isoplane_contracts::identity::InstanceId;
 
@@ -12,15 +12,20 @@ pub(super) const MAX_PENDING: u64 = Semaphore::MAX_PERMITS as u64;
 /// One fair semaphore per instance with an attempt in progress or waiting.
 pub(super) struct PendingConnections {
     limit: usize,
-    instances: Mutex<HashMap<InstanceId, Arc<Semaphore>>>,
+    instances: Mutex<HashMap<InstanceId, Queue>>,
 }
 
-/// A place in an instance's queue: waiting until `held`, then in progress until dropped.
+struct Queue {
+    slots: Arc<Semaphore>,
+    // Includes waiters. Joining and leaving use the same lock as removal.
+    users: usize,
+}
+
+/// One queue member from registration through cancellation or completion.
 pub(super) struct Attempt {
     queues: Arc<PendingConnections>,
     instance: InstanceId,
-    semaphore: Arc<Semaphore>,
-    held: bool,
+    permit: Option<OwnedSemaphorePermit>,
 }
 
 /// The instance's queue stopped admitting attempts.
@@ -43,25 +48,26 @@ impl PendingConnections {
         self: &Arc<Self>,
         instance: InstanceId,
     ) -> Result<Attempt, QueueClosed> {
-        let semaphore = self
-            .instances
-            .lock()
-            .entry(instance)
-            .or_insert_with(|| Arc::new(Semaphore::new(self.limit)))
-            .clone();
+        let slots = {
+            let mut instances = self.instances.lock();
+            let queue = instances.entry(instance).or_insert_with(|| Queue {
+                slots: Arc::new(Semaphore::new(self.limit)),
+                users: 0,
+            });
+            queue.users += 1;
+            queue.slots.clone()
+        };
         let mut attempt = Attempt {
             queues: self.clone(),
             instance,
-            semaphore,
-            held: false,
+            permit: None,
         };
-        attempt
-            .semaphore
-            .acquire()
-            .await
-            .map_err(|_| QueueClosed { instance })?
-            .forget();
-        attempt.held = true;
+        attempt.permit = Some(
+            slots
+                .acquire_owned()
+                .await
+                .map_err(|_| QueueClosed { instance })?,
+        );
         Ok(attempt)
     }
 
@@ -73,15 +79,14 @@ impl PendingConnections {
 
 impl Drop for Attempt {
     fn drop(&mut self) {
-        if self.held {
-            self.semaphore.add_permits(1);
-        }
         let mut instances = self.queues.instances.lock();
-        // Every attempt clones the semaphore under this lock, so the map's copy
-        // and this one are the only references when no other attempt exists.
-        if Arc::strong_count(&self.semaphore) == 2 {
-            instances.remove(&self.instance);
+        if let Some(queue) = instances.get_mut(&self.instance) {
+            queue.users -= 1;
+            if queue.users == 0 {
+                instances.remove(&self.instance);
+            }
         }
+        // The permit drops after unlocking, so waking a waiter takes no map lock.
     }
 }
 
@@ -94,6 +99,35 @@ mod tests {
 
     fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
         future.poll(&mut Context::from_waker(std::task::Waker::noop()))
+    }
+
+    #[tokio::test]
+    async fn concurrent_final_releases_retire_the_instance_queue() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let queues = Arc::new(PendingConnections::new(2));
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        for i in 1..=1024 {
+            first.push(queues.begin(InstanceId(i)).await.expect("slot"));
+            second.push(queues.begin(InstanceId(i)).await.expect("slot"));
+        }
+        // Meet just before the two releases for each independent instance.
+        let together = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let release = |attempts: Vec<Attempt>| {
+                for (i, attempt) in attempts.into_iter().enumerate() {
+                    together.fetch_add(1, Ordering::Release);
+                    while together.load(Ordering::Acquire) < (i + 1) * 2 {
+                        std::thread::yield_now();
+                    }
+                    drop(attempt);
+                }
+            };
+            scope.spawn(move || release(first));
+            release(second);
+        });
+        assert_eq!(queues.tracked(), 0, "all instances have left their queues");
     }
 
     #[tokio::test]

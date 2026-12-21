@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 
@@ -138,9 +139,22 @@ pub(super) struct OpenConnections {
     instances: Mutex<HashMap<InstanceId, u64>>,
 }
 
-/// The instance one open connection is counted against.
-pub(super) struct Holding {
+/// Counts one open connection against its instance until the socket is released.
+pub struct ConnectionPermit {
+    open: Arc<OpenConnections>,
     instance: InstanceId,
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        let mut instances = self.open.instances.lock();
+        if let Some(count) = instances.get_mut(&self.instance) {
+            *count -= 1;
+            if *count == 0 {
+                instances.remove(&self.instance);
+            }
+        }
+    }
 }
 
 impl OpenConnections {
@@ -151,7 +165,10 @@ impl OpenConnections {
         }
     }
 
-    pub(super) fn acquire(&self, owner: &ConnectionOwner) -> Result<Holding, DenyReason> {
+    pub(super) fn acquire(
+        self: &Arc<Self>,
+        owner: &ConnectionOwner,
+    ) -> Result<ConnectionPermit, DenyReason> {
         let mut instances = self.instances.lock();
         let open = instances.get(&owner.instance()).copied().unwrap_or(0);
         let limit = owner
@@ -165,20 +182,10 @@ impl OpenConnections {
             });
         }
         instances.insert(owner.instance(), open + 1);
-        Ok(Holding {
+        Ok(ConnectionPermit {
+            open: self.clone(),
             instance: owner.instance(),
         })
-    }
-
-    pub(super) fn release(&self, holding: &Holding) {
-        let mut instances = self.instances.lock();
-        // Dropping the entry at zero keeps the map to instances with an open connection.
-        if let Some(count) = instances.get_mut(&holding.instance) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                instances.remove(&holding.instance);
-            }
-        }
     }
 
     pub(super) fn instance(&self, instance: InstanceId) -> u64 {
@@ -199,8 +206,10 @@ mod tests {
         ConnectionOwner::new("tenant".into(), InstanceId(instance)).expect("fixture owner")
     }
 
-    fn open(limit: u64) -> OpenConnections {
-        OpenConnections::new(ConnectionLimits::uniform(limit).expect("fixture limits"))
+    fn open(limit: u64) -> Arc<OpenConnections> {
+        Arc::new(OpenConnections::new(
+            ConnectionLimits::uniform(limit).expect("fixture limits"),
+        ))
     }
 
     #[test]
@@ -208,18 +217,18 @@ mod tests {
         let open = open(2);
         let first = open.acquire(&owner(1)).expect("first connection");
         let second = open.acquire(&owner(1)).expect("second connection");
-        assert_eq!(open.instances.lock().get(&InstanceId(1)), Some(&2));
-        open.release(&first);
+        assert_eq!(open.instance(InstanceId(1)), 2);
+        drop(first);
         assert_eq!(
-            open.instances.lock().get(&InstanceId(1)),
-            Some(&1),
+            open.instance(InstanceId(1)),
+            1,
             "an instance with an open connection keeps its count"
         );
-        open.release(&second);
-        let instances = open.instances.lock();
-        assert!(
-            instances.is_empty(),
-            "an instance with no connection must not retain an entry: {instances:?}"
+        drop(second);
+        assert_eq!(
+            open.tracked(),
+            0,
+            "an instance with no connection must not retain an entry"
         );
     }
 
