@@ -28,7 +28,7 @@ impl Registration {
         executor: &OperationExecutor,
         task: impl Future<Output = ()> + Send + 'static,
     ) -> AbortHandle {
-        let handle = executor.spawn(task).abort_handle();
+        let handle = executor.spawn(task);
         self.receiver.attach(self.ticket, handle.clone());
         handle
     }

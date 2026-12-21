@@ -99,17 +99,19 @@ pub struct OperationContext {
 }
 
 #[derive(Clone)]
-struct OperationExecutor {
+pub(in crate::wasm_sandbox) struct OperationExecutor {
     reactor: tokio::runtime::Handle,
     usage: Arc<dyn OperationScope>,
 }
 
 impl OperationExecutor {
-    fn spawn(
+    pub fn spawn(
         &self,
         work: impl std::future::Future<Output = ()> + Send + 'static,
-    ) -> tokio::task::JoinHandle<()> {
-        self.reactor.spawn(self.usage.measured(Box::pin(work)))
+    ) -> tokio::task::AbortHandle {
+        self.reactor
+            .spawn(self.usage.measured(Box::pin(work)))
+            .abort_handle()
     }
 }
 
@@ -168,11 +170,8 @@ impl OperationContext {
         self.operations.clone()
     }
 
-    pub(in crate::wasm_sandbox) fn spawn(
-        &self,
-        work: impl std::future::Future<Output = ()> + Send + 'static,
-    ) -> tokio::task::JoinHandle<()> {
-        self.executor.spawn(work)
+    pub(in crate::wasm_sandbox) fn into_executor(self) -> OperationExecutor {
+        self.executor
     }
 }
 

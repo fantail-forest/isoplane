@@ -397,7 +397,9 @@ impl ServingPlatform {
         match self.platform.streams().start(
             dispatch.exchange(),
             payload,
-            self.platform.context_for(&dispatch),
+            self.platform
+                .context_for(&dispatch)
+                .map(OperationContext::into_executor),
         ) {
             Ok(handle) => i64::from(handle.number()),
             Err(error) => self.response_refused(owner, error),

@@ -60,17 +60,18 @@ impl ReplyHandles {
         }
     }
 
-    /// Checks the encoded head without allocating guest-controlled collections,
-    /// then decodes only a head whose metadata and body fit the remaining budget.
-    pub fn decode_head(&self, payload: &[u8]) -> Result<ResponseHead, ResponseError> {
+    /// Borrow the fields once into bounded scratch space. Only a completely
+    /// validated head within the instance allowance gets owned allocations.
+    fn decode_head(&self, payload: &[u8]) -> Result<ResponseHead, ResponseError> {
         self.check_count()?;
+        let mut borrowed = [("", ""); MAX_GUEST_HEADERS];
         let remaining_bytes = self.buffers.available();
         let mut exceeded = false;
         let mut deserializer = postcard::Deserializer::from_bytes(payload);
         let result = HeadAllocationSeed {
             max_bytes: remaining_bytes,
             exceeded: &mut exceeded,
-            owned_headers: None,
+            headers: &mut borrowed,
         }
         .deserialize(&mut deserializer);
         let head = match result {
@@ -103,14 +104,9 @@ impl ReplyHandles {
             .and_then(|extra| bytes.checked_add(extra))
             .ok_or(ResponseError::BufferLimit)?;
         self.check_bytes(reserved_bytes)?;
-        let mut deserializer = postcard::Deserializer::from_bytes(payload);
-        HeadAllocationSeed {
-            max_bytes: remaining_bytes,
-            exceeded: &mut exceeded,
-            owned_headers: Some(&mut headers),
+        for &(name, value) in &borrowed[..head.header_count] {
+            headers.push((name.to_owned(), value.to_owned()));
         }
-        .deserialize(&mut deserializer)
-        .map_err(ResponseError::Malformed)?;
         Ok(ResponseHead {
             status: head.status,
             headers,
@@ -133,13 +129,30 @@ impl ReplyHandles {
         Ok(())
     }
 
-    /// Retains a head if both table budgets permit it; zero is never a handle.
-    pub fn create(
+    pub(super) fn open(
+        &mut self,
+        dispatch: DispatchId,
+        payload: &[u8],
+    ) -> Result<ResponseHandle, ResponseError> {
+        let head = self.decode_head(payload)?;
+        self.retain(dispatch, head)
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn create(
+        &mut self,
+        dispatch: DispatchId,
+        head: ResponseHead,
+    ) -> Result<ResponseHandle, ResponseError> {
+        self.check_count()?;
+        self.retain(dispatch, head)
+    }
+
+    fn retain(
         &mut self,
         dispatch: DispatchId,
         mut head: ResponseHead,
     ) -> Result<ResponseHandle, ResponseError> {
-        self.check_count()?;
         // Deserializers may leave spare collection capacity; retain only the data.
         head.headers = head.headers.into_boxed_slice().into_vec();
         head.body = head.body.into_boxed_slice().into_vec();
@@ -301,13 +314,13 @@ struct HeadAllocation<'a> {
     streaming: bool,
 }
 
-struct HeadAllocationSeed<'a> {
+struct HeadAllocationSeed<'a, 'input> {
     max_bytes: usize,
     exceeded: &'a mut bool,
-    owned_headers: Option<&'a mut Vec<(String, String)>>,
+    headers: &'a mut [(&'input str, &'input str); MAX_GUEST_HEADERS],
 }
 
-impl<'de> DeserializeSeed<'de> for HeadAllocationSeed<'_> {
+impl<'de> DeserializeSeed<'de> for HeadAllocationSeed<'_, 'de> {
     type Value = HeadAllocation<'de>;
 
     fn deserialize<D: serde::Deserializer<'de>>(
@@ -322,10 +335,10 @@ impl<'de> DeserializeSeed<'de> for HeadAllocationSeed<'_> {
     }
 }
 
-struct HeaderAllocationSeed<'a> {
+struct HeaderAllocationSeed<'a, 'input> {
     max_bytes: usize,
     exceeded: &'a mut bool,
-    owned_headers: Option<&'a mut Vec<(String, String)>>,
+    headers: &'a mut [(&'input str, &'input str); MAX_GUEST_HEADERS],
 }
 
 struct HeaderAllocation {
@@ -333,7 +346,7 @@ struct HeaderAllocation {
     count: usize,
 }
 
-impl<'de> DeserializeSeed<'de> for HeaderAllocationSeed<'_> {
+impl<'de> DeserializeSeed<'de> for HeaderAllocationSeed<'_, 'de> {
     type Value = HeaderAllocation;
     fn deserialize<D: serde::Deserializer<'de>>(
         self,
@@ -343,7 +356,7 @@ impl<'de> DeserializeSeed<'de> for HeaderAllocationSeed<'_> {
     }
 }
 
-impl<'de> Visitor<'de> for HeadAllocationSeed<'_> {
+impl<'de> Visitor<'de> for HeadAllocationSeed<'_, 'de> {
     type Value = HeadAllocation<'de>;
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("a response head")
@@ -356,7 +369,7 @@ impl<'de> Visitor<'de> for HeadAllocationSeed<'_> {
             .next_element_seed(HeaderAllocationSeed {
                 max_bytes: self.max_bytes.saturating_sub(size_of::<Response>()),
                 exceeded: self.exceeded,
-                owned_headers: self.owned_headers,
+                headers: self.headers,
             })?
             .ok_or_else(|| Error::custom("missing response headers"))?;
         let body = sequence
@@ -375,12 +388,12 @@ impl<'de> Visitor<'de> for HeadAllocationSeed<'_> {
     }
 }
 
-impl<'de> Visitor<'de> for HeaderAllocationSeed<'_> {
+impl<'de> Visitor<'de> for HeaderAllocationSeed<'_, 'de> {
     type Value = HeaderAllocation;
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("response header pairs")
     }
-    fn visit_seq<A: SeqAccess<'de>>(mut self, mut sequence: A) -> Result<Self::Value, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
         let mut text_bytes_left = MAX_GUEST_HEADER_BYTES;
         let mut bytes = 0usize;
         let mut count = 0usize;
@@ -405,14 +418,7 @@ impl<'de> Visitor<'de> for HeaderAllocationSeed<'_> {
                     return Err(Error::custom("response header allocation limit exceeded"));
                 }
             }
-            if let Some(headers) = self.owned_headers.as_mut() {
-                if headers.len() == headers.capacity() {
-                    return Err(Error::custom(
-                        "response head changed after allocation preflight",
-                    ));
-                }
-                headers.push((name.to_owned(), value.to_owned()));
-            }
+            self.headers[count] = (name, value);
             count += 1;
         }
         Ok(HeaderAllocation { bytes, count })
@@ -458,7 +464,7 @@ mod tests {
         let allocation = HeadAllocationSeed {
             max_bytes: usize::MAX,
             exceeded: &mut exceeded,
-            owned_headers: None,
+            headers: &mut [("", ""); MAX_GUEST_HEADERS],
         }
         .deserialize(&mut deserializer)
         .expect("preflight wire shape matches");

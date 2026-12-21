@@ -12,7 +12,7 @@ mod upload;
 pub use reply::{ReplyDelivery, ReplyEnd, ReplySettlement, ReplyStream};
 pub use upload::UploadReader;
 
-use super::api::{Operation, OperationContext, OperationError, OperationResult, OperationValue};
+use super::api::{Operation, OperationError, OperationExecutor, OperationResult, OperationValue};
 use handles::ReplyHandles;
 use isoplane_contracts::identity::{DispatchId, InvocationId};
 use parking_lot::Mutex;
@@ -249,11 +249,10 @@ impl RequestStreams {
         &self,
         exchange: &Exchange,
         payload: &[u8],
-        context: Option<OperationContext>,
+        executor: Option<OperationExecutor>,
     ) -> Result<ResponseHandle, ResponseError> {
         let mut responses = self.replies.lock();
-        let head = responses.decode_head(payload)?;
-        let handle = responses.create(exchange.dispatch, head)?;
+        let handle = responses.open(exchange.dispatch, payload)?;
         if let Some(stream) = exchange.reply() {
             let response = responses
                 .get(handle)
@@ -264,11 +263,8 @@ impl RequestStreams {
                         let body = responses
                             .take_body(handle)
                             .expect("the entry remains under the same lock");
-                        if !body.is_empty() {
-                            if let Some(runtime) = context {
-                                let task = runtime.spawn(stream.prepare(body).send_initial());
-                                stream.own_initial_write(task.abort_handle());
-                            }
+                        if let Some(executor) = executor {
+                            stream.send_initial(body, executor);
                         }
                     }
                     // The requester left before the guest could observe cancellation.

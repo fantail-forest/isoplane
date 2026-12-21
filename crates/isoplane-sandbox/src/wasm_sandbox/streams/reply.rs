@@ -227,7 +227,18 @@ impl ReplyStream {
         Ok(())
     }
 
-    pub(super) fn own_initial_write(&self, task: tokio::task::AbortHandle) {
+    pub(super) fn send_initial(
+        self: &Arc<Self>,
+        body: bytes::Bytes,
+        executor: super::OperationExecutor,
+    ) {
+        if body.is_empty() {
+            return;
+        }
+        self.own_initial_write(executor.spawn(self.prepare(body).send_initial()));
+    }
+
+    fn own_initial_write(&self, task: tokio::task::AbortHandle) {
         let mut state = self.state.lock();
         if state.end.is_some() {
             task.abort();
@@ -436,7 +447,7 @@ impl PendingWrite {
     /// Sends the body a response began with. Nothing reads the result: a
     /// write that ends unacknowledged fails the response as it is dropped,
     /// unless the requester left, which is already how the response ended.
-    pub(super) async fn send_initial(self) {
+    async fn send_initial(self) {
         let transport = self.transport.clone();
         drop(transport.write(self).await);
     }

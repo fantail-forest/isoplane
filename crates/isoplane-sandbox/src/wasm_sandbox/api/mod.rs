@@ -157,7 +157,7 @@ mod context;
 pub(in crate::wasm_sandbox) use context::{NativeIo, NativeReactor};
 pub use context::{OperationContext, OperationServices};
 
-pub(super) use context::{Operation, ReactorWork};
+pub(super) use context::{Operation, OperationExecutor, ReactorWork};
 pub use operation::{OperationValue, ReadReservation, ResultDelivery};
 
 mod module;
