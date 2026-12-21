@@ -64,6 +64,11 @@ pub(super) struct PlatformAbstractionLayer {
     violation: Option<&'static str>,
 }
 
+/// The store and the ABI adapter can lend this borrow for one import.
+/// Only this module can use it. Callers cannot replace a bound service,
+/// begin a slice or end the current one through an import.
+pub(super) struct ImportScope<'a>(&'a mut PlatformAbstractionLayer);
+
 /// Each store carries exactly one authority. Only harnesses can substitute a
 /// service implementation for an instance or a private initialization.
 pub(super) enum Services {
@@ -133,6 +138,10 @@ impl PlatformAbstractionLayer {
             counts: BTreeMap::new(),
             violation: None,
         }
+    }
+
+    pub(super) fn import_scope(&mut self) -> ImportScope<'_> {
+        ImportScope(self)
     }
 
     pub(super) fn memory_limit_bytes(&self) -> Option<u64> {

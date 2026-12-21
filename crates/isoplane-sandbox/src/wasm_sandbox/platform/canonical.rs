@@ -153,7 +153,8 @@ pub(super) fn call(
         Action::Reject { code, .. } => return reply.reject(ctx, code),
         Action::Trap => bail!("unsupported native operation {}", definition.symbol),
     };
-    let result = ctx.platform()?.native_io(request);
+    let super::ImportScope(platform) = ctx.scope()?;
+    let result = platform.native_io(request);
     reply.deliver(ctx, result)
 }
 

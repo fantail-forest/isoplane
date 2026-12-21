@@ -1,6 +1,6 @@
 //! Checked service invocation. The single borrow of an import context
 //! identifies the store and bounds the lifetime of all borrowed input.
-use super::{canonical, GuestImport, PlatformAbstractionLayer};
+use super::{canonical, GuestImport, ImportScope, PlatformAbstractionLayer};
 use crate::wasm_sandbox::{
     abi::{layout, AbiFault, DeclaredImport, ImportContext},
     api::OperationId,
@@ -31,18 +31,19 @@ impl PlatformAbstractionLayer {
         ctx: &mut ImportContext<'_>,
         call: HostCall<'_>,
     ) -> Result<HostResult> {
+        let ImportScope(platform) = ctx.scope()?;
         let raw = call.arguments;
         let def = match call.import {
             DeclaredImport::Native(pal) => {
                 let operation = pal.operation;
-                ctx.platform()?.authorize(operation.service)?;
+                platform.authorize(operation.service)?;
                 return canonical::call(ctx, operation, raw)
                     .map(HostResult::Immediate)
                     .map_err(wasmtime::Error::from_anyhow);
             }
             DeclaredImport::Service(def) => def,
         };
-        ctx.platform()?.authorize(def.operation)?;
+        platform.authorize(def.operation)?;
         match def.operation {
             HostImport::MemoryLimitBytes => return Ok(HostResult::Immediate(ctx.memory_limit())),
             HostImport::SocketCall | HostImport::PollCall => {
@@ -57,7 +58,7 @@ impl PlatformAbstractionLayer {
                 .map_err(wasmtime::Error::from_anyhow)
             }
             HostImport::FilesystemCall => {
-                let files = ctx.platform()?.files.clone();
+                let files = platform.files.clone();
                 let request = crate::wasm_sandbox::filesystem::FileRequest::decode(
                     ctx,
                     raw[0] as u32,
@@ -76,8 +77,7 @@ impl PlatformAbstractionLayer {
             HostImport::Abort => {
                 // Best effort only. The bounded diagnostic stays private.
                 let bytes = ctx
-                    .window(raw[0] as usize, raw[1] as usize)
-                    .map(|(_, bytes)| &*bytes)
+                    .bytes(raw[0] as u32, raw[1] as usize)
                     .unwrap_or_default();
                 let message =
                     String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_ABORT_MESSAGE_BYTES)])
@@ -93,7 +93,7 @@ impl PlatformAbstractionLayer {
             scalars: layout::scalars_of(def, raw),
         };
         let platform = match def.buf {
-            BufSpec::None => ctx.platform()?,
+            BufSpec::None => platform,
             BufSpec::In(i) => {
                 let i = usize::from(i);
                 let (ptr, len) = (raw[i] as usize, raw[i + 1] as usize);
@@ -103,7 +103,7 @@ impl PlatformAbstractionLayer {
                 {
                     return Err(AbiFault::InvalidMemory("input exceeds the host byte cap").into());
                 }
-                let (platform, input) = ctx.window(ptr, len)?;
+                let (ImportScope(platform), input) = ctx.window(ptr, len)?;
                 call.payload = input;
                 platform
             }
@@ -113,7 +113,7 @@ impl PlatformAbstractionLayer {
                 if cap > MAX_OUT_BUFFER_BYTES {
                     return Err(AbiFault::InvalidMemory("output exceeds the host byte cap").into());
                 }
-                let (platform, target) = ctx.window(ptr, cap)?;
+                let (ImportScope(platform), target) = ctx.window(ptr, cap)?;
                 return platform.fill(call, target);
             }
         };

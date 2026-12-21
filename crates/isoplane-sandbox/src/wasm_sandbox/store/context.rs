@@ -2,7 +2,7 @@ use crate::wasm_sandbox::{
     abi::{GuestFailure, GuestTrap, MemoryExports},
     api::Interruption,
     entry::{SliceMeter, SliceTiming},
-    platform::PlatformAbstractionLayer,
+    platform::{ImportScope, PlatformAbstractionLayer},
     SandboxProfile,
 };
 use wasmtime::ResourceLimiter;
@@ -210,10 +210,10 @@ impl StoreState {
         self.platform.as_ref()
     }
 
-    pub(in crate::wasm_sandbox) fn platform_mut(
-        &mut self,
-    ) -> Option<&mut PlatformAbstractionLayer> {
-        self.platform.as_mut()
+    pub(in crate::wasm_sandbox) fn import_scope(&mut self) -> Option<ImportScope<'_>> {
+        self.platform
+            .as_mut()
+            .map(PlatformAbstractionLayer::import_scope)
     }
 
     pub(in crate::wasm_sandbox) fn bind_memory(&mut self, memory: MemoryExports) {

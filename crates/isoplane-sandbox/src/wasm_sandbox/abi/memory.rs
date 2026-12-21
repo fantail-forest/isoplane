@@ -1,7 +1,7 @@
 //! A context exists only for the duration of one synchronous import.
 //! A nested allocation can grow memory, so obtain a fresh view for every copy.
 use super::{region, AbiFault};
-use crate::wasm_sandbox::{platform::PlatformAbstractionLayer, store::context::StoreState};
+use crate::wasm_sandbox::{platform::ImportScope, store::context::StoreState};
 use anyhow::Result;
 use wasmtime::TypedFunc;
 
@@ -81,14 +81,12 @@ impl<'a> ImportContext<'a> {
         Self { caller }
     }
 
-    pub(in crate::wasm_sandbox) fn platform(
-        &mut self,
-    ) -> Result<&mut PlatformAbstractionLayer, AbiFault> {
+    pub(in crate::wasm_sandbox) fn scope(&mut self) -> Result<ImportScope<'_>, AbiFault> {
         Self::bound(self.caller.data_mut())
     }
 
-    fn bound(state: &mut StoreState) -> Result<&mut PlatformAbstractionLayer, AbiFault> {
-        state.platform_mut().ok_or(AbiFault::InvalidStatus(
+    fn bound(state: &mut StoreState) -> Result<ImportScope<'_>, AbiFault> {
+        state.import_scope().ok_or(AbiFault::InvalidStatus(
             "unbound store called a host import",
         ))
     }
@@ -135,7 +133,7 @@ impl<'a> ImportContext<'a> {
         &mut self,
         ptr: usize,
         len: usize,
-    ) -> Result<(&mut PlatformAbstractionLayer, &mut [u8]), AbiFault> {
+    ) -> Result<(ImportScope<'_>, &mut [u8]), AbiFault> {
         let (data, state) = self.memory()?.data_and_store_mut(&mut self.caller);
         let span = region(ptr, len, data.len())?;
         Ok((Self::bound(state)?, &mut data[span]))
