@@ -13,11 +13,11 @@ use crate::wasm_sandbox::api::{
     BudgetEnd, CaptureError, Completion, EntryError, ExecutionLimit, GuestFailure, GuestTrap,
     InitializationStep, Metering, RemainingBudget, SliceEntry, SliceReport,
 };
-use crate::wasm_sandbox::store::{InstanceStore, PrivateStore, ResidentGuest, StoreGuard};
+use crate::wasm_sandbox::store::{InstanceStore, PrivateStore, StoreGuard};
 use clock::interval_occupancy_ns;
-use isoplane_contracts::guest::invocation::GuestDispatch;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::guest::status::PollStatus;
+use isoplane_contracts::guest::{exports, invocation::GuestDispatch};
 use std::time::Instant;
 
 pub(crate) enum Entry<'a> {
@@ -36,11 +36,11 @@ pub(crate) enum Entry<'a> {
 impl Entry<'_> {
     fn export_name(&self) -> &'static str {
         match self {
-            Entry::Handle(_) => "isoplane_handle",
-            Entry::Wake(..) => "isoplane_wake",
-            Entry::GcHint(_) => "isoplane_gc_hint",
-            Entry::Initialize => "isoplane_initialize",
-            Entry::InitializeRuntime => "isoplane_initialize_runtime",
+            Entry::Handle(_) => exports::HANDLE,
+            Entry::Wake(..) => exports::WAKE,
+            Entry::GcHint(_) => exports::GC_HINT,
+            Entry::Initialize => exports::INITIALIZE,
+            Entry::InitializeRuntime => exports::INITIALIZE_RUNTIME,
         }
     }
 }
@@ -103,28 +103,21 @@ impl SliceExecutor {
     }
 
     pub(super) fn run(
-        mut permit: SlicePermit<'_>,
+        permit: SlicePermit<'_>,
         call: SliceEntry<'_>,
         budget: RemainingBudget,
     ) -> SliceReport {
-        if permit.guard.revoked() {
-            return Self::refuse(
-                GuestTrap::Discarded,
-                "store revoked before guest entry".into(),
-            );
-        }
-        let (resident, started_ns) = permit.guard.resident();
-        let report = match resident {
-            ResidentGuest::Prepared(state) => Self::execute(state, call.into(), budget, started_ns),
-            #[cfg(feature = "local-debug")]
-            ResidentGuest::Debug(debug) => debug.enter(call, budget, started_ns),
-            #[cfg(any(test, feature = "test-util"))]
-            ResidentGuest::Fixture(guest) => guest.enter(call, budget, started_ns),
-        };
-        if !report.completion.instance_survives() || permit.guard.has_trap() {
-            permit.guard.poison();
-        }
-        report
+        permit
+            .guard
+            .run(call, budget, |state, entry, budget, started_ns| {
+                Self::execute(state, entry.into(), budget, started_ns)
+            })
+            .unwrap_or_else(|| {
+                Self::refuse(
+                    GuestTrap::Discarded,
+                    "store revoked before guest entry".into(),
+                )
+            })
     }
 
     pub(super) fn refuse(kind: GuestTrap, why: String) -> SliceReport {
@@ -163,9 +156,7 @@ impl SliceExecutor {
                 InitializationStep::Resume {
                     operation, result, ..
                 } => Entry::Wake(DispatchId::NONE, operation, result),
-                InitializationStep::Collect => {
-                    Entry::GcHint(isoplane_contracts::guest::exports::GC_HINT_SNAPSHOT)
-                }
+                InitializationStep::Collect => Entry::GcHint(exports::GC_HINT_SNAPSHOT),
             };
             Ok(Self::private(guest, entry, budget))
         })

@@ -20,7 +20,7 @@ pub(crate) use private::reservation;
 pub(super) use private::{CallEvidence, CallGuard, LiveMapping, MappedMemory};
 
 use super::{
-    api::{EntryError, ExecutableLease},
+    api::{EntryError, ExecutableLease, RemainingBudget, SliceEntry, SliceReport},
     InstancePlatform,
 };
 use isoplane_contracts::config::LifecycleTier;
@@ -52,7 +52,7 @@ fn tier_from_u8(v: u8) -> LifecycleTier {
     }
 }
 
-pub(in crate::wasm_sandbox) use activation::ResidentGuest;
+use activation::ResidentGuest;
 
 enum Backing {
     Leased {
@@ -213,25 +213,37 @@ impl StoreGuard<'_> {
 
     /// Only discard can change the published tier while we own the
     /// running backend. The acquire load orders entry with that revocation.
-    pub(super) fn revoked(&self) -> bool {
+    fn revoked(&self) -> bool {
         self.store.state() == LifecycleTier::Discarded
     }
 
-    /// Keep the clock reading taken at claim attached to the loan.
-    pub(super) fn resident(&mut self) -> (&mut ResidentGuest, u64) {
+    /// A revoked loan returns no report because the guest never entered.
+    /// Consume the loan here so backend selection, poison and restoration
+    /// cannot be split across callers.
+    pub(super) fn run(
+        mut self,
+        call: SliceEntry<'_>,
+        budget: RemainingBudget,
+        execute: impl FnOnce(&mut PrivateStore, SliceEntry<'_>, RemainingBudget, u64) -> SliceReport,
+    ) -> Option<SliceReport> {
+        if self.revoked() {
+            return None;
+        }
         let backend = self
             .guest
             .as_mut()
             .expect("only guard drop returns the backend");
-        (&mut backend.guest, self.started_ns)
-    }
-
-    pub(super) fn has_trap(&self) -> bool {
-        self.store.content.resources.has_trap()
-    }
-
-    pub(super) fn poison(&self) {
-        self.store.discard()
+        let report = match &mut backend.guest {
+            ResidentGuest::Prepared(state) => execute(state, call, budget, self.started_ns),
+            #[cfg(feature = "local-debug")]
+            ResidentGuest::Debug(debug) => debug.enter(call, budget, self.started_ns),
+            #[cfg(any(test, feature = "test-util"))]
+            ResidentGuest::Fixture(guest) => guest.enter(call, budget, self.started_ns),
+        };
+        if !report.completion.instance_survives() || self.store.content.resources.has_trap() {
+            self.store.discard();
+        }
+        Some(report)
     }
 }
 

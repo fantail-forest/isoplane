@@ -63,7 +63,7 @@ impl Drop for StoreRequest {
 
 /// Only the sandbox can construct a resident. An execution turn can
 /// observe its size and enter once, never inspect its memory.
-pub(in crate::wasm_sandbox) enum ResidentGuest {
+pub(super) enum ResidentGuest {
     Prepared(Box<PrivateStore>),
     #[cfg(feature = "local-debug")]
     Debug(Box<super::super::entry::DebugDispatch>),

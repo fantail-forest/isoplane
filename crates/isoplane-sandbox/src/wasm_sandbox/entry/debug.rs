@@ -122,7 +122,7 @@ impl DebugDispatch {
         self.instance.memory_len()
     }
 
-    pub(super) fn enter(
+    pub(in crate::wasm_sandbox) fn enter(
         &mut self,
         call: SliceEntry<'_>,
         budget: RemainingBudget,
