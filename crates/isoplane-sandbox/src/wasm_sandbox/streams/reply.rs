@@ -513,7 +513,7 @@ mod tests {
     #[tokio::test]
     async fn buffered_delivery_holds_capacity_until_the_last_read_or_disconnect() {
         use crate::wasm_sandbox::streams::handles::ReplyHandles;
-        let mut table = ReplyHandles::new(1, 4);
+        let table = ReplyHandles::new(1, 4);
         for drain in [false, true] {
             let transport = ReplyStream::new(2);
             let body = table.copy_stream_payload(b"abcd").unwrap();

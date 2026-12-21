@@ -2,8 +2,6 @@
 //! Execution takes the reply during settlement. Requester loss, failure,
 //! and intentional body suppression stay distinct until then.
 mod handles;
-#[cfg(feature = "rust-guests")]
-pub(super) use handles::PendingFetch;
 #[cfg(feature = "test-util")]
 pub use handles::Response;
 pub use handles::ResponseError;
@@ -127,9 +125,9 @@ pub struct RequestStreams {
 }
 
 impl RequestStreams {
-    pub(super) fn new(count: usize, bytes: u64) -> Self {
+    pub(super) fn new(count: usize, buffers: crate::wasm_sandbox::api::RetainedBytes) -> Self {
         Self {
-            replies: Mutex::new(ReplyHandles::new(count, bytes)),
+            replies: Mutex::new(ReplyHandles::with_buffers(count, buffers)),
         }
     }
 
@@ -153,14 +151,6 @@ impl RequestStreams {
     /// A final write can settle a parked dispatch even without a returned handle.
     pub fn finished_stream(&self, owner: DispatchId) -> Option<ResponseHandle> {
         self.replies.lock().finished_stream(owner)
-    }
-
-    #[cfg(feature = "rust-guests")]
-    pub(super) fn retain_fetch(
-        &self,
-        req: isoplane_contracts::guest::calls::FetchRequest,
-    ) -> Option<PendingFetch> {
-        self.replies.lock().retain_fetch(req)
     }
 
     pub(super) fn finish(&self, handle: &ResponseHandle) -> Result<(), ResponseError> {
@@ -323,10 +313,6 @@ impl RequestStreams {
             .lock()
             .create(dispatch, head)
             .map(ResponseHandle::number)
-    }
-
-    pub fn set_response_limits(&self, count: usize, bytes: u64) {
-        *self.replies.lock() = ReplyHandles::new(count, bytes);
     }
 }
 

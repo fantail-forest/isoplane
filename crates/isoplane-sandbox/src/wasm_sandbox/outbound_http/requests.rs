@@ -2,13 +2,37 @@ use super::{OutboundBody, OutboundResponse};
 use crate::wasm_sandbox::{
     api::{
         FetchError, Operation, OperationError, OperationResult, OperationValue, ReadReservation,
-        ResponseBody, ResultDelivery,
+        ResponseBody, ResultDelivery, RetainedBytes,
     },
     network::{ConnectionOwner, DenyReason, NetworkError},
     resources::{BodyClaim, BodyHandle, GuestResourceTable, ResourceError},
-    streams::PendingFetch,
 };
-use isoplane_contracts::guest::result::{BodyChunk, FetchResponse};
+use isoplane_contracts::guest::{
+    calls::FetchRequest,
+    result::{BodyChunk, FetchResponse},
+};
+
+struct PendingFetch {
+    request: FetchRequest<bytes::Bytes>,
+    metadata: RetainedBytes,
+}
+
+impl PendingFetch {
+    fn retain(req: FetchRequest, mut budget: RetainedBytes) -> Option<Self> {
+        let metadata =
+            req.method.capacity() + req.url.capacity() + RetainedBytes::header_bytes(&req.headers);
+        budget.reserve(req.body.capacity().checked_add(metadata)?)?;
+        Some(Self {
+            request: FetchRequest {
+                method: req.method,
+                url: req.url,
+                headers: req.headers,
+                body: budget.transfer(req.body),
+            },
+            metadata: budget,
+        })
+    }
+}
 
 impl From<FetchError> for OperationError {
     fn from(error: FetchError) -> Self {
@@ -79,7 +103,15 @@ impl<'a> OutboundHttp<'a> {
         Self { owner, resources }
     }
 
-    pub(in crate::wasm_sandbox) fn fetch(&self, operation: Operation, pending: PendingFetch) {
+    pub(in crate::wasm_sandbox) fn fetch(
+        &self,
+        operation: Operation,
+        request: FetchRequest,
+        budget: RetainedBytes,
+    ) {
+        let Some(pending) = PendingFetch::retain(request, budget) else {
+            return operation.settle(Err(OperationError::BufferLimit));
+        };
         let owner = self.owner.clone();
         let reserved = self.resources.reserve_body(self.owner.instance());
         let claim = match reserved {
@@ -213,6 +245,23 @@ fn data_bound(space: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_fetches_hold_byte_capacity_until_the_transport_drops_the_body() {
+        let budget = RetainedBytes::new(4);
+        let request = || isoplane_contracts::guest::calls::FetchRequest {
+            method: String::new(),
+            url: String::new(),
+            headers: vec![],
+            body: vec![1; 4],
+        };
+        let accepted = PendingFetch::retain(request(), budget.share()).unwrap();
+        let body = accepted.request.body.clone();
+        drop(accepted);
+        assert!(PendingFetch::retain(request(), budget.share()).is_none());
+        drop(body);
+        assert!(PendingFetch::retain(request(), budget.share()).is_some());
+    }
 
     #[test]
     fn every_read_reserves_the_length_prefix_and_eof_at_varint_boundaries() {

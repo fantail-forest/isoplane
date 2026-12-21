@@ -151,6 +151,8 @@ pub use operation::{
     OperationId, OperationKind, OperationOwner, OperationResult, OperationTicket, SignalResult,
 };
 
+mod buffers;
+pub(in crate::wasm_sandbox) use buffers::RetainedBytes;
 mod context;
 pub use context::{OperationContext, OperationServices, ResourceOwner};
 

@@ -1,4 +1,4 @@
-use crate::wasm_sandbox::api::ExecutableLease;
+use crate::wasm_sandbox::api::{ExecutableLease, RetainedBytes};
 
 mod scopes;
 use crate::wasm_sandbox::{
@@ -46,6 +46,8 @@ pub struct InstancePlatform {
     grant: HostGrant,
     guest_resources: GuestResourceLimits,
     streams: RequestStreams,
+    #[cfg(feature = "rust-guests")]
+    buffers: RetainedBytes,
     pub(super) resources: GuestResourceTable,
     clock_ms: AtomicU64,
     trap_latch: Mutex<Option<TrapCode>>,
@@ -146,6 +148,7 @@ impl InstancePlatform {
             .with_allowlist(tenancy.allowlist)
             .with_exceptions(grant.destinations());
         let outside = Arc::new(DispatchScope::new(DispatchId::NONE));
+        let buffers = RetainedBytes::new(tenancy.limits.instance_memory_max);
         Ok(Self {
             dispatches: Mutex::new(Dispatches::new(outside.clone())),
             outside,
@@ -162,10 +165,9 @@ impl InstancePlatform {
             guest_resources: limits,
             clock_ms: AtomicU64::new(0),
             trap_latch: Mutex::new(None),
-            streams: RequestStreams::new(
-                limits.response_handles,
-                tenancy.limits.instance_memory_max,
-            ),
+            streams: RequestStreams::new(limits.response_handles, buffers.share()),
+            #[cfg(feature = "rust-guests")]
+            buffers,
             resources: GuestResourceTable::new(
                 instance,
                 ResourceLimits {
@@ -180,6 +182,11 @@ impl InstancePlatform {
         self.grant.runtime_config_get(out)
     }
 
+    #[cfg(feature = "rust-guests")]
+    pub(super) fn outbound_buffers(&self) -> RetainedBytes {
+        self.buffers.share()
+    }
+
     pub(super) fn connection_owner(&self) -> &crate::wasm_sandbox::ConnectionOwner {
         &self.network
     }
@@ -187,8 +194,12 @@ impl InstancePlatform {
     #[cfg(feature = "test-util")]
     pub fn configure_resources(&mut self, limits: GuestResourceLimits) {
         self.guest_resources = limits;
-        self.streams =
-            RequestStreams::new(limits.response_handles, self.limits.instance_memory_max);
+        let buffers = RetainedBytes::new(self.limits.instance_memory_max);
+        self.streams = RequestStreams::new(limits.response_handles, buffers.share());
+        #[cfg(feature = "rust-guests")]
+        {
+            self.buffers = buffers;
+        }
         self.resources = GuestResourceTable::new(
             self.instance(),
             ResourceLimits {

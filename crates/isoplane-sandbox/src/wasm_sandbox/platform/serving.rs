@@ -223,11 +223,8 @@ impl PlatformServices for ServingPlatform {
                             "malformed fetch request".into(),
                         )));
                     };
-                    let Some(pending) = self.platform.streams().retain_fetch(req) else {
-                        return operation.settle(Err(OperationError::BufferLimit));
-                    };
                     OutboundHttp::new(self.platform.connection_owner(), &self.platform.resources)
-                        .fetch(operation, pending)
+                        .fetch(operation, req, self.platform.outbound_buffers())
                 },
             ),
             #[cfg(feature = "rust-guests")]

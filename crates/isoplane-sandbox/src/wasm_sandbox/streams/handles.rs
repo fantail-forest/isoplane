@@ -1,9 +1,8 @@
 use super::ResponseHandle;
+use crate::wasm_sandbox::api::RetainedBytes;
 use isoplane_contracts::identity::DispatchId;
 use std::collections::HashMap;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::Arc;
 
 use bytes::Bytes;
 
@@ -32,41 +31,7 @@ impl Response {
     fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + self.head.body.capacity()
-            + self.head.headers.capacity() * size_of::<(String, String)>()
-            + self
-                .head
-                .headers
-                .iter()
-                .map(|(name, value)| name.capacity() + value.capacity())
-                .sum::<usize>()
-    }
-}
-
-struct PendingPayload {
-    body: Vec<u8>,
-    _charge: ByteCharge,
-}
-
-pub struct ByteCharge {
-    charged_bytes: usize,
-    pending_bytes: Arc<AtomicUsize>,
-}
-
-impl Drop for ByteCharge {
-    fn drop(&mut self) {
-        self.pending_bytes.fetch_sub(self.charged_bytes, Relaxed);
-    }
-}
-
-#[cfg(feature = "rust-guests")]
-pub struct PendingFetch {
-    pub request: isoplane_contracts::guest::calls::FetchRequest<Bytes>,
-    pub metadata: ByteCharge,
-}
-
-impl AsRef<[u8]> for PendingPayload {
-    fn as_ref(&self) -> &[u8] {
-        &self.body
+            + RetainedBytes::header_bytes(&self.head.headers)
     }
 }
 
@@ -76,21 +41,22 @@ pub(super) struct ReplyHandles {
     next: u32,
     open: HashMap<ResponseHandle, Response>,
     max_count: usize,
-    max_bytes: usize,
-    retained_bytes: usize,
-    pending_bytes: Arc<AtomicUsize>,
+    buffers: RetainedBytes,
 }
 
 impl ReplyHandles {
     /// Creates an empty table with an aggregate count and retained-byte ceiling.
+    #[cfg(test)]
     pub fn new(max_count: usize, max_bytes: u64) -> Self {
+        Self::with_buffers(max_count, RetainedBytes::new(max_bytes))
+    }
+
+    pub fn with_buffers(max_count: usize, buffers: RetainedBytes) -> Self {
         Self {
             next: 0,
             open: HashMap::new(),
             max_count,
-            max_bytes: usize::try_from(max_bytes).unwrap_or(usize::MAX),
-            retained_bytes: 0,
-            pending_bytes: Arc::default(),
+            buffers,
         }
     }
 
@@ -98,7 +64,7 @@ impl ReplyHandles {
     /// then decodes only a head whose metadata and body fit the remaining budget.
     pub fn decode_head(&self, payload: &[u8]) -> Result<ResponseHead, ResponseError> {
         self.check_count()?;
-        let remaining_bytes = self.available_bytes();
+        let remaining_bytes = self.buffers.available();
         let mut exceeded = false;
         let mut deserializer = postcard::Deserializer::from_bytes(payload);
         let result = HeadAllocationSeed {
@@ -160,12 +126,8 @@ impl ReplyHandles {
         Ok(())
     }
 
-    fn available_bytes(&self) -> usize {
-        self.max_bytes - self.retained_bytes - self.pending_bytes.load(Relaxed)
-    }
-
     fn check_bytes(&self, additional_bytes: usize) -> Result<(), ResponseError> {
-        if additional_bytes > self.available_bytes() {
+        if additional_bytes > self.buffers.available() {
             return Err(ResponseError::BufferLimit);
         }
         Ok(())
@@ -186,11 +148,11 @@ impl ReplyHandles {
             head,
             finished: false,
         };
-        let bytes = response.retained_bytes();
-        self.check_bytes(bytes)?;
+        self.buffers
+            .reserve(response.retained_bytes())
+            .ok_or(ResponseError::BufferLimit)?;
         self.next += 1;
         let handle = ResponseHandle::from_guest(self.next).expect("monotonic handles start at one");
-        self.retained_bytes += bytes;
         self.open.insert(handle, response);
         Ok(handle)
     }
@@ -203,7 +165,6 @@ impl ReplyHandles {
             return Err(ResponseError::AlreadyFinished);
         }
         self.check_bytes(chunk.len())?;
-        let available_bytes = self.available_bytes();
         let response = self
             .open
             .get_mut(&handle)
@@ -214,16 +175,19 @@ impl ReplyHandles {
             .body
             .try_reserve_exact(chunk.len())
             .map_err(|_| ResponseError::BufferLimit)?;
-        if response.head.body.capacity() - previous_bytes > available_bytes {
+        if self
+            .buffers
+            .reserve(response.head.body.capacity() - previous_bytes)
+            .is_none()
+        {
             response.head.body = std::mem::take(&mut response.head.body)
                 .into_boxed_slice()
                 .into_vec();
-            self.retained_bytes =
-                self.retained_bytes - previous_bytes + response.head.body.capacity();
+            self.buffers
+                .refund(previous_bytes - response.head.body.capacity());
             return Err(ResponseError::BufferLimit);
         }
         response.head.body.extend_from_slice(chunk);
-        self.retained_bytes += response.head.body.capacity() - previous_bytes;
         Ok(chunk.len())
     }
 
@@ -245,7 +209,7 @@ impl ReplyHandles {
     /// Transfers a response and releases its retained-byte and count allowances.
     pub fn take(&mut self, handle: ResponseHandle) -> Option<Response> {
         let response = self.open.remove(&handle)?;
-        self.retained_bytes -= response.retained_bytes();
+        self.buffers.refund(response.retained_bytes());
         Some(response)
     }
 
@@ -253,51 +217,13 @@ impl ReplyHandles {
     pub fn take_body(&mut self, handle: ResponseHandle) -> Option<Bytes> {
         let response = self.open.get_mut(&handle)?;
         let body = std::mem::take(&mut response.head.body);
-        self.retained_bytes -= body.capacity();
-        Some(self.charge_payload(body))
+        Some(self.buffers.transfer(body))
     }
 
-    pub fn copy_stream_payload(&mut self, payload: &[u8]) -> Option<Bytes> {
-        (payload.len() <= self.available_bytes()).then(|| self.charge_payload(payload.to_vec()))
-    }
-
-    fn charge_payload(&mut self, body: Vec<u8>) -> Bytes {
-        Bytes::from_owner(PendingPayload {
-            _charge: self.charge_bytes(body.capacity()),
-            body,
-        })
-    }
-
-    fn charge_bytes(&mut self, charged_bytes: usize) -> ByteCharge {
-        self.pending_bytes.fetch_add(charged_bytes, Relaxed);
-        ByteCharge {
-            charged_bytes,
-            pending_bytes: self.pending_bytes.clone(),
-        }
-    }
-
-    #[cfg(feature = "rust-guests")]
-    pub fn retain_fetch(
-        &mut self,
-        req: isoplane_contracts::guest::calls::FetchRequest,
-    ) -> Option<PendingFetch> {
-        let metadata_bytes = req.method.capacity()
-            + req.url.capacity()
-            + req.headers.capacity() * size_of::<(String, String)>()
-            + req
-                .headers
-                .iter()
-                .map(|(name, value)| name.capacity() + value.capacity())
-                .sum::<usize>();
-        (req.body.capacity() + metadata_bytes <= self.available_bytes()).then(|| PendingFetch {
-            metadata: self.charge_bytes(metadata_bytes),
-            request: isoplane_contracts::guest::calls::FetchRequest {
-                method: req.method,
-                url: req.url,
-                headers: req.headers,
-                body: self.charge_payload(req.body),
-            },
-        })
+    pub fn copy_stream_payload(&self, payload: &[u8]) -> Option<Bytes> {
+        let mut charge = self.buffers.share();
+        charge.reserve(payload.len())?;
+        Some(charge.transfer(payload.to_vec()))
     }
 
     /// Whether `handle` names a response that a dispatch other than `dispatch`
@@ -320,7 +246,7 @@ impl ReplyHandles {
     pub fn end_dispatch(&mut self, dispatch: DispatchId) {
         self.open.retain(|_, response| {
             if response.dispatch == dispatch {
-                self.retained_bytes -= response.retained_bytes();
+                self.buffers.refund(response.retained_bytes());
                 false
             } else {
                 true
@@ -331,7 +257,7 @@ impl ReplyHandles {
     /// Releases all response buffers when an instance is discarded.
     pub fn clear(&mut self) {
         self.open.clear();
-        self.retained_bytes = 0;
+        self.buffers.refund(self.buffers.held());
     }
 
     /// Whether a streaming response can still receive writes.
@@ -515,24 +441,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "rust-guests")]
-    #[test]
-    fn pending_fetches_hold_byte_capacity_until_the_transport_drops_the_body() {
-        let mut table = ReplyHandles::new(4, 4);
-        let request = || isoplane_contracts::guest::calls::FetchRequest {
-            method: String::new(),
-            url: String::new(),
-            headers: vec![],
-            body: vec![1; 4],
-        };
-        let accepted = table.retain_fetch(request()).unwrap();
-        let body = accepted.request.body.clone();
-        drop(accepted);
-        assert!(table.retain_fetch(request()).is_none());
-        drop(body);
-        assert!(table.retain_fetch(request()).is_some());
-    }
-
     #[test]
     fn response_preflight_matches_every_field_of_the_owned_head() {
         let head = ResponseHead {
@@ -618,12 +526,12 @@ mod tests {
             assert_eq!(table.write(third, b""), Ok(0));
         }
         assert_eq!(
-            table.retained_bytes,
+            table.buffers.held(),
             size_of::<Response>() + 8,
             "empty writes retain no chunk metadata"
         );
         table.clear();
-        assert_eq!(table.retained_bytes, 0);
+        assert_eq!(table.buffers.held(), 0);
         assert!(table.open.is_empty());
         let headers = ResponseHead {
             headers: vec![(String::new(), String::new())],
@@ -671,7 +579,7 @@ mod tests {
             Err(ResponseError::BufferLimit),
             "header budget must reject before the deliberately missing body"
         );
-        assert_eq!(table.retained_bytes, 0);
+        assert_eq!(table.buffers.held(), 0);
         assert!(table.open.is_empty());
         let zero = ReplyHandles::new(0, u64::MAX);
         assert_eq!(

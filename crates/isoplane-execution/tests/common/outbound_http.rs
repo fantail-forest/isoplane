@@ -154,6 +154,16 @@ impl Rig {
         instance: InstanceId,
         result_bytes: usize,
     ) -> Self {
+        Self::with_limits(services, tenant, instance, result_bytes, Default::default())
+    }
+
+    pub fn with_limits(
+        services: Arc<OperationServices>,
+        tenant: &str,
+        instance: InstanceId,
+        result_bytes: usize,
+        limits: isoplane_contracts::config::Limits,
+    ) -> Self {
         let wake = Arc::new(Wake::default());
         let runtime = OperationRuntime::for_test(
             services,
@@ -165,7 +175,7 @@ impl Rig {
             ApplicationPolicy {
                 module: Revision::new("http-owner", "v1"),
                 tenant: tenant.into(),
-                limits: isoplane_contracts::config::Limits::default(),
+                limits,
                 allowlist: None,
             },
             Arc::new(ApplicationUsage::new()),

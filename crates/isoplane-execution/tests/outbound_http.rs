@@ -13,9 +13,17 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
     deadline(async {
         let mut server = Server::start().await;
         let svc = services(server.address);
-        let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
         // One GET (method and URL) fits, two exceed this instance's allowance.
-        rig.ctx.test_platform().streams().set_response_limits(4, 32);
+        let mut rig = Rig::with_limits(
+            svc.clone(),
+            "tenant",
+            InstanceId(1),
+            256 * 1024,
+            isoplane_contracts::config::Limits {
+                instance_memory_max: 32,
+                ..Default::default()
+            },
+        );
         let fetch = rig.fetch(&server);
         let exchange = server
             .requests
