@@ -5,7 +5,7 @@ use crate::artifacts::{
     failure::{private, read_error},
     receipt::StoredBase,
     store::ImageLease,
-    DeploymentReceipt, RegistrationPin,
+    DeploymentReceipt, RegistrationPin, ReleaseApprovals,
 };
 use crate::protected;
 use isoplane_contracts::identity::{CodeTier, HostGrant};
@@ -29,7 +29,7 @@ pub(in crate::artifacts) struct Installation {
     engine: Arc<WasmSandbox>,
     native: NativeLoad,
     bases: Mutex<HashMap<StoredBase, Weak<RestoredImage>>>,
-    releases: HashMap<String, crate::artifacts::release::InstalledRelease>,
+    releases: ReleaseApprovals,
 }
 
 impl ExecutableLoader<Installation> {
@@ -41,7 +41,7 @@ impl ExecutableLoader<Installation> {
         owner: &str,
         engine: Arc<WasmSandbox>,
         native: NativeLoad,
-        releases: HashMap<String, crate::artifacts::release::InstalledRelease>,
+        releases: ReleaseApprovals,
     ) -> Result<Self, ArtifactError> {
         if owner.trim().is_empty() {
             return Err(ArtifactError::Denied);
@@ -176,25 +176,12 @@ impl Installation {
             .runtime
             .digest()
             .map_err(|_| ArtifactError::Incompatible)?;
-        let has_base = reference.runtime.shared_runtime_sdk_version().is_some();
-        let release = self.releases.get(&reference.revision.app);
-        // A running server knows only the pins approved at startup.
-        // A live handoff cannot grant it permission to use a local image.
-        #[cfg(not(feature = "local-build"))]
-        if release.is_none() {
-            return Err(ArtifactError::Denied);
-        }
-        if release.is_some() && !has_base {
-            return Err(ArtifactError::Denied);
-        }
-        if has_base != receipt.inputs.baseline.is_some() {
-            return Err(ArtifactError::Corrupt);
-        }
+        let release = self.releases.select(self.registry.path(), receipt)?;
         let base = receipt
             .inputs
             .baseline
             .as_ref()
-            .map(|source| self.baseline(&artifact, source, runtime, release))
+            .map(|source| self.baseline(&artifact, source, runtime, release.as_ref()))
             .transpose()?;
         let selection = ImageSelection::Installed {
             manifest_sha256: reference.manifest_sha256,

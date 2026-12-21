@@ -4,11 +4,11 @@ use crate::configuration::{
     ApplicationPolicy, ConfigurationError, ConfiguredRelease, FieldViolation, RuntimeInventory,
 };
 use isoplane_contracts::{config::AppManifest, identity::RuntimeVersion};
+use isoplane_local::artifacts::ReleaseApprovals;
 use isoplane_providers::artifact_manager::ReleaseAuthority;
 use isoplane_sandbox::wasm_sandbox::{
     ModuleInput, ModuleProfile, ModulePurpose, RuntimeSource, WasmSandbox,
 };
-use std::collections::HashMap;
 
 pub(super) fn bind(
     pin: &ConfiguredRelease,
@@ -43,17 +43,17 @@ pub(super) fn installed(
 }
 
 /// Reconstruct the approvals before opening any installed images.
-pub(super) fn policies(
+pub(super) fn approvals(
     inventory: &RuntimeInventory,
     apps: &[ApplicationPolicy],
     engine: &WasmSandbox,
-) -> Result<HashMap<String, ReleaseAuthority>, ConfigurationError> {
-    let mut policies = HashMap::new();
+) -> Result<ReleaseApprovals, ConfigurationError> {
+    let mut approvals = ReleaseApprovals::default();
     for app in apps {
         if let Some(pin) = &app.runtime_release {
             let (authority, _) = installed(pin, &app.manifest, engine, inventory)?;
-            policies.insert(app.manifest.name.clone(), authority);
+            approvals.approve(&app.manifest, authority);
         }
     }
-    Ok(policies)
+    Ok(approvals)
 }

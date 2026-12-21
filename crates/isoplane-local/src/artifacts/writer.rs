@@ -216,7 +216,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let records = DeploymentRecords::open(&root.path().join("private")).unwrap();
         let owner = Arc::new(records.deployment().unwrap());
-        protected::directory(records.registry()).unwrap();
+        protected::directory(records.artifacts().path()).unwrap();
         let writer = ArtifactWriter::new(owner.clone(), None);
         let settings = SettingsSnapshot::freeze(
             "owner",

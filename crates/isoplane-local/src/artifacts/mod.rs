@@ -72,4 +72,6 @@ pub(crate) use bundles::{BundleInput, BundleStaging};
 #[cfg(unix)]
 mod release;
 #[cfg(unix)]
+pub use release::ReleaseApprovals;
+#[cfg(unix)]
 use release::RuntimeProvision;

@@ -89,8 +89,6 @@ use isoplane_contracts::lifecycle::SelectionVerifier;
 pub use retirement::ArtifactRetirements;
 #[cfg(unix)]
 pub(super) use retirement::LastReader;
-#[cfg(unix)]
-use std::collections::HashMap;
 
 pub(crate) struct Serving {
     #[cfg(unix)]
@@ -138,7 +136,7 @@ impl InstalledArtifacts {
         self,
         guard: &crate::catalog::StartupGuard,
         engine: Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>,
-        policies: HashMap<String, isoplane_providers::artifact_manager::ReleaseAuthority>,
+        approvals: super::ReleaseApprovals,
     ) -> Result<Arc<dyn ArtifactManager<Image>>, ArtifactError> {
         if !guard.authorizes(&self.records) {
             return Err(ArtifactError::Denied);
@@ -151,15 +149,7 @@ impl InstalledArtifacts {
                 &self.owner,
                 engine,
                 isoplane_sandbox::wasm_sandbox::NativeLoad::ShareVerified,
-                policies
-                    .into_iter()
-                    .map(|(app, policy)| {
-                        (
-                            app,
-                            super::release::InstalledRelease::at(records.registry(), policy),
-                        )
-                    })
-                    .collect(),
+                approvals,
             )
         }?;
         Ok(Arc::new(LocalArtifactStore {

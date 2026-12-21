@@ -6,7 +6,7 @@ use super::{
     receipt::StoredBase,
 };
 use crate::protected;
-use isoplane_contracts::identity::BaselineId;
+use isoplane_contracts::{config::AppManifest, identity::BaselineId};
 use isoplane_providers::artifact_manager::{ArtifactError, Manifest, ReleaseAuthority};
 #[cfg(feature = "local-build")]
 use isoplane_runtime_build::baseline::NativeStorage;
@@ -14,9 +14,47 @@ use isoplane_sandbox::wasm_sandbox::{
     BaselineRequest, ImageSelection, PreparedIdentity, RestoredImage, RuntimeImage, WasmSandbox,
 };
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// Operator approvals consumed by one installed reader. Only the reader
+/// can resolve them against the installation that supplied the receipt.
+#[derive(Default)]
+pub struct ReleaseApprovals {
+    applications: HashMap<String, Arc<ReleaseAuthority>>,
+}
+
+impl ReleaseApprovals {
+    pub fn approve(&mut self, app: &AppManifest, authority: impl Into<Arc<ReleaseAuthority>>) {
+        self.applications.insert(app.name.clone(), authority.into());
+    }
+
+    pub(super) fn select(
+        &self,
+        registry: &Path,
+        receipt: &super::DeploymentReceipt,
+    ) -> Result<Option<InstalledRelease>, ArtifactError> {
+        let authority = self.applications.get(&receipt.policy().name);
+        // A live handoff cannot authorize a local build on a release-only host.
+        #[cfg(not(feature = "local-build"))]
+        if authority.is_none() {
+            return Err(ArtifactError::Denied);
+        }
+        let layered = receipt
+            .runtime_profile
+            .shared_runtime_sdk_version()
+            .is_some();
+        if authority.is_some() && !layered {
+            return Err(ArtifactError::Denied);
+        }
+        if layered != receipt.inputs.baseline.is_some() {
+            return Err(ArtifactError::Corrupt);
+        }
+        Ok(authority.map(|policy| InstalledRelease::at(registry, policy.clone())))
+    }
+}
 
 /// Installation policy chooses one source of native code for the whole attempt.
 #[derive(Clone)]

@@ -7,7 +7,7 @@ use super::{
 use crate::artifacts::DeploymentPin;
 use crate::artifacts::{loader::InstalledLoader, writer::ArtifactWriter};
 use crate::{
-    artifacts::{release::InstalledRelease, LocalBaselineCache, RuntimeProvision},
+    artifacts::{LocalBaselineCache, ReleaseApprovals, RuntimeProvision},
     catalog::StagedRecord,
 };
 use isoplane_contracts::identity::{Revision, RuntimeVersion};
@@ -59,13 +59,14 @@ impl InstallationInput {
         } else {
             (self.whole().await?, None)
         };
-        let (storage, release) = match &self.provision {
+        let mut approvals = ReleaseApprovals::default();
+        let storage = match &self.provision {
             #[cfg(feature = "local-build")]
-            RuntimeProvision::Local(compiler) => (compiler.directory().to_owned(), None),
-            RuntimeProvision::Released(authority) => (
-                registry.to_owned(),
-                Some(InstalledRelease::at(registry, authority.clone())),
-            ),
+            RuntimeProvision::Local(compiler) => compiler.directory().to_owned(),
+            RuntimeProvision::Released(authority) => {
+                approvals.approve(&descriptor.policy, authority.clone());
+                registry.to_owned()
+            }
         };
         let plan = ApplicationPlan::new(self.bundle.clone(), base, storage);
         // SAFETY: preparation readback opens only the private registry
@@ -76,10 +77,7 @@ impl InstallationInput {
                 &descriptor.owner,
                 self.engine.clone(),
                 isoplane_sandbox::wasm_sandbox::NativeLoad::VerifyPublication,
-                release
-                    .map(|policy| (descriptor.policy.name.clone(), policy))
-                    .into_iter()
-                    .collect(),
+                approvals,
             )
         }?;
         let writer = ArtifactWriter::new(self.record.producer(), stored);

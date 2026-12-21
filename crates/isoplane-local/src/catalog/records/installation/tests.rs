@@ -52,7 +52,7 @@ fn publication(
     let directory = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .prefix("artifact-")
-        .tempdir_in(store.registry())
+        .tempdir_in(store.artifacts().path())
         .unwrap();
     let lease = ArtifactLease::create(directory.path()).unwrap();
     let path = directory.keep();
@@ -472,7 +472,7 @@ fn configured_app_retirement_preserves_current_apps_and_live_old_files() {
 #[test]
 fn collection_reclaims_a_crash_before_marker_creation_but_never_an_allocated_owner() {
     let (_root, store) = store();
-    let abandoned = store.registry().join("artifact-crashed");
+    let abandoned = store.artifacts().path().join("artifact-crashed");
     {
         let _transaction = store.transaction().unwrap();
         protected::directory(&abandoned).unwrap();

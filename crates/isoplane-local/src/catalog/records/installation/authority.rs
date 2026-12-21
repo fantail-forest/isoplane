@@ -97,10 +97,6 @@ impl Transaction<'_> {
 }
 
 impl DeploymentRecords {
-    pub(crate) fn registry(&self) -> &Path {
-        self.artifacts().path()
-    }
-
     pub(crate) fn artifacts(&self) -> &Directory {
         &self.0.registry
     }

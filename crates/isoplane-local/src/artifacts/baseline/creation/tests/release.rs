@@ -72,7 +72,7 @@ impl Installation {
         unsafe {
             LocalBaselineCache::installed(
                 Arc::new(WasmSandbox::new(self.request.source.engine.clone()).unwrap()),
-                self.records.registry(),
+                self.records.artifacts().path(),
                 RuntimeProvision::Released(Arc::new(self.authority.clone())),
             )
             .unwrap()
@@ -80,7 +80,7 @@ impl Installation {
     }
 
     fn slot(&self) -> InstalledRelease {
-        InstalledRelease::at(self.records.registry(), self.authority.clone())
+        InstalledRelease::at(self.records.artifacts().path(), self.authority.clone())
     }
 
     async fn capture(&self) -> (Manifest, BaselineImage) {
@@ -150,7 +150,7 @@ async fn a_release_pin_never_falls_back_to_an_unsigned_local_baseline() {
         // SAFETY: this installation has no writers outside the test.
         LocalBaselineCache::installed(
             install.profile.engine.clone(),
-            install.records.registry(),
+            install.records.artifacts().path(),
             RuntimeProvision::Local(install.cache.clone()),
         )
         .unwrap()

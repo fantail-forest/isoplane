@@ -339,9 +339,9 @@ impl RuntimeAssembly {
         let (binding, control) = OperatorBinding::bind(daemon)?;
         let sandbox = Arc::new(WasmSandbox::new(verified.profile().clone())?);
         let inventory = ServerConfiguration::inventory(verified)?;
-        let pins = inventory
+        let approvals = inventory
             .as_ref()
-            .map(|inventory| releases::policies(inventory, &settings.apps, &sandbox))
+            .map(|inventory| releases::approvals(inventory, &settings.apps, &sandbox))
             .transpose()?
             .unwrap_or_default();
         let outgoing =
@@ -361,7 +361,7 @@ impl RuntimeAssembly {
         let images = unsafe {
             providers
                 .artifacts
-                .reader(&exclusion, sandbox.clone(), pins)
+                .reader(&exclusion, sandbox.clone(), approvals)
         }?;
         let capacity = local_capacity(verified);
         let engine = ExecutionEngine::start(
