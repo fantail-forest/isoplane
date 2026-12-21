@@ -145,10 +145,10 @@ impl DebugSession {
                 LifecycleError::Denied | LifecycleError::Incompatible => DebugError::Unsupported,
                 other => DebugError::Preparation(other.into()),
             })?;
+        let registration = Arc::new(registration);
         Ok(ActiveDebug {
-            endpoint: self.endpoint,
-            registration: Arc::new(registration),
-            gate: DebugGate::new(on_idle),
+            control: DebugControl::new(self.endpoint, Arc::downgrade(&registration), on_idle),
+            registration,
         })
     }
 }
@@ -156,9 +156,8 @@ impl DebugSession {
 /// Owned by the active revision alone. Ending the revision interrupts the
 /// debugger and retires its registration even if a route snapshot survives.
 pub(crate) struct ActiveDebug {
-    endpoint: SocketAddr,
     registration: Arc<DebugRegistration>,
-    gate: Arc<DebugGate>,
+    control: Arc<DebugControl>,
 }
 
 impl ActiveDebug {
@@ -166,56 +165,23 @@ impl ActiveDebug {
         self.registration.target().clone()
     }
 
-    pub(crate) fn control(&self) -> DebugControl {
-        DebugControl {
-            endpoint: self.endpoint,
-            gate: self.gate.clone(),
-            interrupt: Arc::downgrade(&self.registration),
-        }
+    pub(crate) fn control(&self) -> Arc<DebugControl> {
+        self.control.clone()
     }
 
-    /// An old listener can keep only the gate. Acquiring a turn cannot
-    /// extend the lifetime of the registration itself.
+    /// A listener snapshot may acquire a turn but cannot keep the
+    /// registration alive or alter the revision's replacement policy.
     pub(crate) fn admission(
         &self,
     ) -> impl Fn() -> Option<Arc<dyn Send + Sync>> + Send + Sync + 'static {
-        let gate = self.gate.clone();
-        move || gate.try_enter()
+        let control = self.control.clone();
+        move || control.try_enter()
     }
 }
 
 impl Drop for ActiveDebug {
     fn drop(&mut self) {
-        self.gate.pause();
-    }
-}
-
-/// The change queue can pause entry and interrupt an attached debugger.
-/// It cannot issue a request, publish a route or retain guest state.
-pub(crate) struct DebugControl {
-    endpoint: SocketAddr,
-    gate: Arc<DebugGate>,
-    interrupt: Weak<DebugRegistration>,
-}
-
-impl DebugControl {
-    pub(crate) fn endpoint(&self) -> SocketAddr {
-        self.endpoint
-    }
-    pub(crate) fn pause(&self) {
-        self.gate.pause()
-    }
-    pub(crate) fn resume(&self) {
-        self.gate.resume()
-    }
-    pub(crate) fn active(&self) -> bool {
-        self.gate.active()
-    }
-    pub(crate) fn stop(&self) {
-        self.pause();
-        if let Some(registration) = self.interrupt.upgrade() {
-            registration.stop();
-        }
+        self.control.pause();
     }
 }
 
@@ -226,38 +192,62 @@ enum Turns {
     Draining,
 }
 
-/// Pausing closes the entry race before the session tests for idle.
-/// Detach may prepare while a request is active. A failed preparation
-/// resumes the same guest, including a request still running.
-struct DebugGate {
+/// The change queue can pause entry and interrupt an attached debugger.
+/// Only a bound listener can request a turn. Neither owns the registration.
+pub(crate) struct DebugControl {
+    endpoint: SocketAddr,
+    interrupt: Weak<DebugRegistration>,
     state: Mutex<Turns>,
     on_idle: Box<dyn Fn() + Send + Sync>,
 }
 
-impl DebugGate {
-    fn new(on_idle: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+impl DebugControl {
+    fn new(
+        endpoint: SocketAddr,
+        interrupt: Weak<DebugRegistration>,
+        on_idle: impl Fn() + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            endpoint,
+            interrupt,
             state: Mutex::new(Turns::Ready),
             on_idle: Box::new(on_idle),
         })
     }
-    fn pause(&self) {
+
+    pub(crate) fn endpoint(&self) -> SocketAddr {
+        self.endpoint
+    }
+
+    pub(crate) fn stop(&self) {
+        self.pause();
+        if let Some(registration) = self.interrupt.upgrade() {
+            registration.stop();
+        }
+    }
+
+    /// Prevent new entries before the session tests for idle.
+    pub(crate) fn pause(&self) {
         let mut state = self.state.lock();
         *state = match *state {
             Turns::Serving | Turns::Draining => Turns::Draining,
             Turns::Ready | Turns::Paused => Turns::Paused,
         }
     }
-    fn resume(&self) {
+
+    /// A failed detach resumes the same guest, even with a request in flight.
+    pub(crate) fn resume(&self) {
         let mut state = self.state.lock();
         *state = match *state {
             Turns::Serving | Turns::Draining => Turns::Serving,
             Turns::Ready | Turns::Paused => Turns::Ready,
         }
     }
-    fn active(&self) -> bool {
+
+    pub(crate) fn active(&self) -> bool {
         matches!(*self.state.lock(), Turns::Serving | Turns::Draining)
     }
+
     fn try_enter(self: &Arc<Self>) -> Option<Arc<dyn Send + Sync>> {
         let mut state = self.state.lock();
         if !matches!(*state, Turns::Ready) {
@@ -268,7 +258,7 @@ impl DebugGate {
     }
 }
 
-struct DebugTurn(Arc<DebugGate>);
+struct DebugTurn(Arc<DebugControl>);
 
 impl Drop for DebugTurn {
     fn drop(&mut self) {
@@ -305,7 +295,9 @@ mod tests {
     async fn replacement_excludes_new_entries_and_waits_for_work_and_delivery() {
         let changed = Arc::new(tokio::sync::Notify::new());
         let signal = changed.clone();
-        let gate = DebugGate::new(move || signal.notify_one());
+        let gate = DebugControl::new("127.0.0.1:51239".parse().unwrap(), Weak::new(), move || {
+            signal.notify_one()
+        });
         let work = gate.try_enter().unwrap();
         let delivery = work.clone();
         assert!(gate.try_enter().is_none());

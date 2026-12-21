@@ -45,7 +45,7 @@ pub(super) enum EntryPolicy {
     #[default]
     Ordinary,
     #[cfg(feature = "local-debug")]
-    Debug(crate::debug::DebugControl),
+    Debug(Arc<crate::debug::DebugControl>),
 }
 
 impl EntryPolicy {
