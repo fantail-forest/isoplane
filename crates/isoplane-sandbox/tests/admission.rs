@@ -83,11 +83,13 @@ fn the_compressed_module_budget_accepts_the_exact_boundary() {
     use isoplane_sandbox::wasm_sandbox::{
         AdmissionFault, ModuleProfile, ModulePurpose, SandboxProfile,
     };
-    let sandbox = WasmSandbox::new(SandboxProfile {
-        pooling: false,
-        ..Default::default()
-    })
-    .unwrap();
+    let sandbox = std::sync::Arc::new(
+        WasmSandbox::new(SandboxProfile {
+            pooling: false,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
     let input = ModuleInput::new(&wasm);
     let admit = |app: &AppManifest| {
         sandbox.admit_module(
@@ -100,7 +102,25 @@ fn the_compressed_module_budget_accepts_the_exact_boundary() {
         )
     };
     app.resource_limits.module_bytes_compressed = Some(size);
-    assert!(admit(&app).is_ok());
+    let accepted = admit(&app).expect("the exact compressed size fits");
+
+    // A compiled whole image also has to match the new deployment.
+    use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ApplicationPlan};
+    let code = sandbox.compile_fixture(accepted.compiler_input()).unwrap();
+    let base = sandbox.whole_application(accepted, code, true).unwrap();
+    let prepare = |app: &AppManifest| {
+        let bundle = ApplicationBundle::new(
+            input.clone(),
+            sandbox.configuration(),
+            RuntimeVersion::RawWasm,
+            app,
+            Default::default(),
+            None,
+            Default::default(),
+        );
+        ApplicationPlan::new(bundle, base.clone(), Default::default()).admit(Default::default())
+    };
+    assert!(prepare(&app).is_ok());
 
     // A second deployment may impose a tighter budget on the same module.
     app.resource_limits.module_bytes_compressed = Some(size - 1);
@@ -108,6 +128,10 @@ fn the_compressed_module_budget_accepts_the_exact_boundary() {
         matches!(admit(&app),Err(AdmissionFault::Size(AdmissionError::TooLarge{size:actual,limit}))
         if actual == size && limit == size - 1),
         "the second admission must reapply the size budget"
+    );
+    assert!(
+        prepare(&app).is_err(),
+        "a cached whole application must respect the new size budget"
     );
 }
 

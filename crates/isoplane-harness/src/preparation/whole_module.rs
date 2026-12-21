@@ -71,7 +71,6 @@ impl FixtureCompiler {
         request: &FixturePlan,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<isoplane_sandbox::wasm_sandbox::CaptureOutput, CaptureError> {
-        use isoplane_sandbox::wasm_sandbox::ApplicationBase;
         if cancel.is_cancelled() {
             return Err(CaptureError::Cancelled);
         }
@@ -85,15 +84,10 @@ impl FixtureCompiler {
                 }
                 error => CaptureError::Input(error.into()),
             })?;
-        let compiled = self
+        let base = self
             .0
-            .load(&engine, admitted.compiler_input())
-            .map_err(CaptureError::State)?;
-        let base = ApplicationBase::Whole {
-            sandbox: engine,
-            code: compiled.code,
-            compiled: compiled.compilation.compiled(),
-        };
+            .application(&engine, admitted)
+            .map_err(|error| CaptureError::State(error.into()))?;
         Ok(request
             .capture(base, self.0.directory(), cancel.clone())
             .await?

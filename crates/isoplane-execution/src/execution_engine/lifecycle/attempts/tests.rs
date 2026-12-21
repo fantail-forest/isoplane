@@ -15,8 +15,8 @@ use isoplane_providers::{
     },
 };
 use isoplane_sandbox::wasm_sandbox::{
-    ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan, CaptureError,
-    ModuleInput, SandboxProfile, ServingTemplate, WasmSandbox,
+    ApplicationBundle, ApplicationCapture, ApplicationPlan, CaptureError, ModuleInput,
+    SandboxProfile, ServingTemplate, WasmSandbox,
 };
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -219,11 +219,7 @@ impl Fixture {
         let directory = tempfile::tempdir().unwrap();
         let plan = ApplicationPlan::new(
             bundle,
-            ApplicationBase::Whole {
-                sandbox,
-                code,
-                compiled: true,
-            },
+            sandbox.whole_application(admitted, code, true).unwrap(),
             directory.path().into(),
         );
         let settings = SettingsSnapshot::freeze(

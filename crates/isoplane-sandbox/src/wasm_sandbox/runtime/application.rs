@@ -102,11 +102,39 @@ impl ApplicationBundle {
 pub enum ApplicationBase {
     Shared(RuntimeImage),
     #[cfg(feature = "rust-guests")]
-    Whole {
-        sandbox: Arc<WasmSandbox>,
+    Whole(Arc<WholeApplication>),
+}
+
+/// A self-contained guest is compiled under the application's own policy.
+/// Keep that admission on the code without retaining a second Wasm buffer.
+#[cfg(feature = "rust-guests")]
+pub struct WholeApplication {
+    sandbox: Arc<WasmSandbox>,
+    source: crate::wasm_sandbox::ModuleHash,
+    policy: ModuleProfile,
+    template: crate::wasm_sandbox::TemplateImage,
+    compiled: bool,
+}
+
+#[cfg(feature = "rust-guests")]
+impl WasmSandbox {
+    /// Bind an application cache hit or fresh output to its issuer and
+    /// the immutable profile used for this deployment.
+    pub fn whole_application(
+        self: &Arc<Self>,
+        admission: crate::wasm_sandbox::AdmittedModule,
         code: super::CompiledModule,
         compiled: bool,
-    },
+    ) -> Option<ApplicationBase> {
+        let (template, policy) = code.bind(self, &admission, ModulePurpose::Application)?;
+        Some(ApplicationBase::Whole(Arc::new(WholeApplication {
+            sandbox: self.clone(),
+            source: admission.source_digest(),
+            policy,
+            template,
+            compiled,
+        })))
+    }
 }
 
 /// The immutable input for one application stage. The execution owner
@@ -179,7 +207,7 @@ impl ApplicationPlan {
         match &self.base {
             ApplicationBase::Shared(image) => image.engine(),
             #[cfg(feature = "rust-guests")]
-            ApplicationBase::Whole { sandbox, .. } => sandbox,
+            ApplicationBase::Whole(image) => &image.sandbox,
         }
     }
 
@@ -187,7 +215,7 @@ impl ApplicationPlan {
         match &self.base {
             ApplicationBase::Shared(runtime) => Some(runtime.restored()),
             #[cfg(feature = "rust-guests")]
-            ApplicationBase::Whole { .. } => None,
+            ApplicationBase::Whole(_) => None,
         }
     }
 
@@ -212,8 +240,9 @@ impl ApplicationPlan {
         Ok(condition)
     }
 
-    /// Re-admit the exact input on every attempt, even on a cache hit.
-    /// Only the worker with the memory grant will mount application files.
+    /// Check application authority on every attempt. Shared code was
+    /// admitted as a baseline and needs a separate application admission.
+    /// A whole image already carries its exact application approval.
     pub fn admit(self, settings: GuestSettings) -> Result<AdmittedApplication, CaptureError> {
         let sandbox = self.sandbox().clone();
         let source = &self.bundle.runtime;
@@ -222,13 +251,12 @@ impl ApplicationPlan {
                 "the admitted module and application differ",
             ));
         }
-        let admission = sandbox
-            .admit_module(source.module.clone(), &source.policy)
-            .map_err(|error| CaptureError::Input(error.into()))?;
         let runtime = source.identity().map_err(CaptureError::Encoding)?;
         let (backing, compiled) = match self.base {
             ApplicationBase::Shared(image) => {
-                drop(admission);
+                sandbox
+                    .admit_module(source.module.clone(), &source.policy)
+                    .map_err(|error| CaptureError::Input(error.into()))?;
                 if source.policy.runtime.shared_runtime_sdk_version().is_none()
                     || image.identity() != runtime
                 {
@@ -242,21 +270,18 @@ impl ApplicationPlan {
                 )
             }
             #[cfg(feature = "rust-guests")]
-            ApplicationBase::Whole { code, compiled, .. } => {
-                // The harness can compare full initialization with a shared
-                // baseline. Installed layouts are checked before admission.
-                let mismatch = CaptureError::InvalidRequest(
-                    "the whole image does not match the admitted code",
-                );
-                if source.bound_identity(&sandbox)? != runtime {
-                    return Err(mismatch);
+            ApplicationBase::Whole(image) => {
+                if image.policy != source.policy
+                    || image.source != source.module.digest()
+                    || source.bound_identity(&sandbox)? != runtime
+                {
+                    return Err(CaptureError::InvalidRequest(
+                        "the whole image does not match the admitted code",
+                    ));
                 }
-                let (code, _) = code
-                    .bind(&sandbox, &admission, ModulePurpose::Application)
-                    .ok_or(mismatch)?;
                 (
-                    ApplicationSource::Whole(code, self.bundle.files.clone()),
-                    compiled,
+                    ApplicationSource::Whole(image.template.clone(), self.bundle.files.clone()),
+                    image.compiled,
                 )
             }
         };

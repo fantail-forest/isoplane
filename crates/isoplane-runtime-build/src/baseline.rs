@@ -3,7 +3,7 @@
 #[cfg(feature = "test-util")]
 pub use crate::compilation_cache::ArtifactPaths;
 pub use crate::compilation_cache::{CacheError, NativeStorage};
-#[cfg(any(feature = "test-util", feature = "rust-guests"))]
+#[cfg(feature = "test-util")]
 pub use crate::compilation_cache::{Compilation, CompilationOutput};
 use crate::{
     compilation_cache::retention::StorageLease,

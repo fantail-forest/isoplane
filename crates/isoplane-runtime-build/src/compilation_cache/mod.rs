@@ -338,17 +338,21 @@ impl NativeStorage {
     }
 
     #[cfg(feature = "rust-guests")]
-    /// A self-contained application can only supply the output of module admission.
+    /// The caller receives a whole image bound to the same admission on
+    /// cache hits and misses. No unbound code leaves the application path.
     pub fn application(
         &self,
-        engine: &WasmSandbox,
-        admitted: &isoplane_sandbox::wasm_sandbox::AdmittedModule,
-    ) -> Result<CompilationOutput, CacheError> {
+        engine: &std::sync::Arc<WasmSandbox>,
+        admitted: isoplane_sandbox::wasm_sandbox::AdmittedModule,
+    ) -> Result<isoplane_sandbox::wasm_sandbox::ApplicationBase, CacheError> {
         use isoplane_sandbox::wasm_sandbox::ModulePurpose;
         let input = engine
-            .compilation(admitted, ModulePurpose::Application)
+            .compilation(&admitted, ModulePurpose::Application)
             .ok_or(CacheError::Incompatible)?;
-        CompilationCache::native(self).lookup(input)
+        let output = CompilationCache::native(self).lookup(input)?;
+        engine
+            .whole_application(admitted, output.code, output.compilation.compiled())
+            .ok_or(CacheError::Incompatible)
     }
 
     /// Raw portable inputs are confined to the host's fixture builders.

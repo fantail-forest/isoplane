@@ -96,7 +96,7 @@ impl TemplatePreparation {
     ) -> Result<Initialized, CaptureError> {
         check(&cancelled)?;
         let start = Instant::now();
-        // A pinned baseline or a compiled whole module never waives admission.
+        // A pinned baseline or whole module must still match this application.
         let (admitted, admission_ns) = blocking(move || {
             let interval = OccupancyInterval::start();
             let input = plan.admit(settings)?;
