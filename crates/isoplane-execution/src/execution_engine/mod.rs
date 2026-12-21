@@ -19,6 +19,7 @@ mod accounting;
 mod admission;
 mod background;
 mod completion;
+mod first_activation;
 #[cfg(test)]
 mod fixtures;
 mod instances;

@@ -15,10 +15,8 @@ impl RegistrationMode {
     }
 }
 
-mod first_activation;
 #[cfg(any(test, feature = "test-util"))]
 mod fixtures;
-pub(super) use first_activation::RestorePermit;
 mod registration;
 pub use attempts::PreparationAccess;
 mod service;
@@ -40,6 +38,7 @@ use parking_lot::{Mutex, RwLock};
 
 use super::{
     accounting::{self, statistics::ExecutionMetrics, ApplicationUsage},
+    first_activation::{FirstActivation, RestorePermit},
     instances::{self, InstanceManager},
     state::{artifacts::ServingArtifacts, RegistrationMode},
 };
@@ -51,8 +50,8 @@ use isoplane_sandbox::wasm_sandbox::DEBUG_BUDGET_MS;
 /// published target retains this binding through replacement or drain.
 pub(super) struct Registration {
     generation: instances::GenerationPool,
-    mode: RegistrationMode,
-    first: Arc<first_activation::FirstActivation>,
+    debug_backstop: Option<u32>,
+    first: Arc<FirstActivation>,
     work: tokio::sync::watch::Sender<()>,
     accounting: Arc<accounting::GenerationAccounting>,
     authority: isoplane_contracts::identity::RegistrationAuthority,
@@ -81,15 +80,11 @@ impl Registration {
 
     /// A debugger owns the whole guest for the lifetime of one request.
     pub(super) fn single_use(&self) -> bool {
-        match self.mode {
-            RegistrationMode::Candidate | RegistrationMode::Selected => false,
-            #[cfg(feature = "local-debug")]
-            RegistrationMode::Debug => true,
-        }
+        self.debug_backstop.is_some()
     }
 
     pub(super) fn debug_backstop(&self) -> Option<u32> {
-        self.mode.backstop()
+        self.debug_backstop
     }
 
     pub(super) fn generation(&self) -> &instances::GenerationPool {
@@ -239,9 +234,9 @@ impl DeploymentLifecycle {
             revision.clone(),
         )
         .ok_or(LifecycleError::Unavailable)?;
-        let (first, role) = first_activation::FirstActivation::open(mode);
+        let (first, role) = FirstActivation::open(authority.id(), mode);
         let entry = Registration {
-            mode,
+            debug_backstop: mode.backstop(),
             first,
             work: tokio::sync::watch::Sender::new(()),
             accounting: accounting::GenerationAccounting::new(

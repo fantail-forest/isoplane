@@ -1,15 +1,12 @@
 //! The engine accepts only provider-scoped leases. Registration does not
 //! change routing or durable state.
-use std::{
-    sync::{atomic::Ordering, Arc},
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 
 use isoplane_contracts::{
     identity::{RegistrationId, Revision, RuntimeVersion},
     lifecycle::{
-        DrainReport, LifecycleError, PreparationFailure, PreparationReport, RegistrationRole,
-        RegistrationSource, RevisionRegistration, TemplateReference,
+        DrainReport, LifecycleError, PreparationFailure, PreparationReport, RegistrationSource,
+        RevisionRegistration, TemplateReference,
     },
 };
 
@@ -18,7 +15,7 @@ use crate::execution_engine::preparation::TemplatePreparation;
 use isoplane_providers::artifact_manager::ExecutableRead;
 
 #[cfg(test)]
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 #[cfg(test)]
 use isoplane_contracts::identity::CodeTier;
@@ -53,20 +50,10 @@ impl DeploymentLifecycle {
         let Some(current) = registrations.get(&reference.revision) else {
             return Ok(None);
         };
-        if current.single_use() {
-            return Err(LifecycleError::Denied);
-        }
-        if current.mode != mode
-            || current.generation.template() != reference
-            || current.closed.load(Ordering::Acquire)
-            || current.first.rejected()
-        {
+        let role = current.first.observe(mode)?;
+        if current.generation.template() != reference || current.is_closed() {
             return Err(LifecycleError::Stale);
         }
-        let role = match mode {
-            RegistrationMode::Candidate => RegistrationRole::Observer,
-            _ => RegistrationRole::Selected,
-        };
         Ok(Some(current.handle(self, role)))
     }
 }

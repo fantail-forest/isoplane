@@ -18,7 +18,7 @@ use crate::execution_engine::{
 };
 
 #[cfg(test)]
-use super::{accounting, first_activation, instances, AtomicBool, ExecutionMetrics, Registration};
+use super::{accounting, instances, AtomicBool, ExecutionMetrics, FirstActivation, Registration};
 
 impl ExecutionEngine {
     /// Removes a deployment from admission and discards its idle instances.
@@ -166,7 +166,7 @@ impl Registration {
         )
         .unwrap();
         Arc::new(Self {
-            first: first_activation::FirstActivation::open(RegistrationMode::Selected).0,
+            first: FirstActivation::open(authority.id(), RegistrationMode::Selected).0,
             work: tokio::sync::watch::Sender::new(()),
             accounting: accounting::GenerationAccounting::new(
                 &authority,
@@ -176,7 +176,7 @@ impl Registration {
             closed: AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
             authority,
-            mode: RegistrationMode::Selected,
+            debug_backstop: None,
             generation: instances::GenerationPool::fixture(lease),
         })
     }

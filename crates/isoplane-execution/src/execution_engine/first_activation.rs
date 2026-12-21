@@ -2,6 +2,7 @@
 //! Only the publication task can claim and record the durable decision.
 use std::sync::Arc;
 
+use isoplane_contracts::identity::RegistrationId;
 use isoplane_contracts::lifecycle::{
     FirstUseDecision, LifecycleError, RegistrationRole, SelectionDecision,
 };
@@ -20,19 +21,24 @@ enum Phase {
 }
 
 pub(super) struct FirstActivation {
+    generation: RegistrationId,
+    mode: RegistrationMode,
     phase: watch::Sender<Phase>,
 }
 
 /// Own the only outstanding private restore. A capacity refusal, abandoned
 /// turn or pre-entry cancellation gives the permit back to the next start.
-pub(in crate::execution_engine) struct RestorePermit(Arc<FirstActivation>);
+pub(super) struct RestorePermit(Arc<FirstActivation>);
 
 struct DecisionOwner(Arc<FirstActivation>);
 
 impl FirstActivation {
     /// Issue the decision channel together with the gate. A retry can
     /// observe this registration, but cannot create a second channel.
-    pub(super) fn open(mode: RegistrationMode) -> (Arc<Self>, RegistrationRole) {
+    pub(super) fn open(
+        generation: RegistrationId,
+        mode: RegistrationMode,
+    ) -> (Arc<Self>, RegistrationRole) {
         let candidate = mode == RegistrationMode::Candidate;
         let initial = if candidate {
             Phase::Pending
@@ -40,6 +46,8 @@ impl FirstActivation {
             Phase::Ready(SelectionDecision::Selected)
         };
         let gate = Arc::new(Self {
+            generation,
+            mode,
             phase: watch::Sender::new(initial),
         });
         let role = if candidate {
@@ -48,6 +56,26 @@ impl FirstActivation {
             RegistrationRole::Selected
         };
         (gate, role)
+    }
+
+    /// Retrying a candidate can only observe the original decision.
+    /// A rejected gate cannot be reused even with an identical template.
+    pub(super) fn observe(
+        &self,
+        mode: RegistrationMode,
+    ) -> Result<RegistrationRole, LifecycleError> {
+        #[cfg(feature = "local-debug")]
+        if self.mode == RegistrationMode::Debug {
+            return Err(LifecycleError::Denied);
+        }
+        if self.mode != mode || self.rejected() {
+            return Err(LifecycleError::Stale);
+        }
+        Ok(if mode == RegistrationMode::Candidate {
+            RegistrationRole::Observer
+        } else {
+            RegistrationRole::Selected
+        })
     }
 
     fn replace(&self, from: Phase, to: Phase) -> bool {
@@ -100,7 +128,7 @@ impl FirstActivation {
         });
     }
 
-    pub(super) fn rejected(&self) -> bool {
+    fn rejected(&self) -> bool {
         matches!(*self.phase.borrow(), Phase::Rejected(_))
     }
     pub(super) fn committing(&self) -> bool {
@@ -121,10 +149,14 @@ impl FirstActivation {
 impl RestorePermit {
     /// Report a completed restore to the same registration that granted it.
     /// Capacity misses are retryable. Failed verification retires the candidate.
-    pub(in crate::execution_engine) fn restore<T>(
+    pub(super) fn restore<T>(
         self,
+        generation: RegistrationId,
         restore: impl FnOnce() -> Result<T, PlacementError>,
     ) -> Result<T, PlacementError> {
+        if self.0.generation != generation {
+            return Err(PlacementError::Stale);
+        }
         let result = restore();
         let next = match &result {
             Ok(_) => Phase::AwaitingDecision,

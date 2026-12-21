@@ -21,7 +21,8 @@ use super::{
 };
 use crate::execution_engine::{
     completion::InvocationOwner,
-    lifecycle::{Registration, RestorePermit},
+    first_activation::RestorePermit,
+    lifecycle::Registration,
     state::{PlacementError, PlacementRequest, StartLease, StartedInvocation, UnstartedInvocation},
 };
 
@@ -247,8 +248,9 @@ impl InstanceManager {
             PlacementAction::Restore(permit) => {
                 let _span = tracing::info_span!("acquire", placement = "first_restore").entered();
                 let started = Instant::now();
-                let store =
-                    permit.restore(|| self.restore_private(request.entry(), request.expires()))?;
+                let store = permit.restore(request.entry().id(), || {
+                    self.restore_private(request.entry(), request.expires())
+                })?;
                 self.note_acquired(Allocation::Restored, started.elapsed());
                 // The first restore belongs to the deployment even if the
                 // original client left while the worker was restoring.
