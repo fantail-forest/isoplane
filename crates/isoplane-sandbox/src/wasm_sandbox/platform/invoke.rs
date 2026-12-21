@@ -1,9 +1,9 @@
 //! Checked service invocation. The single borrow of an import context
 //! identifies the store and bounds the lifetime of all borrowed input.
-use super::{canonical, PlatformAbstractionLayer};
+use super::{canonical, GuestImport, PlatformAbstractionLayer};
 use crate::wasm_sandbox::{
     abi::{layout, AbiFault, ImportContext},
-    api::{GuestImport, OperationId},
+    api::OperationId,
 };
 use isoplane_contracts::guest::{
     imports::{

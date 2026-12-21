@@ -3,12 +3,12 @@
 use crate::wasm_sandbox::{
     api::{DebugFault, DebugStop},
     entry::DebugDispatch,
-    platform::{DebugWait, PlatformAbstractionLayer},
+    platform::{DebugWait, PlatformAbstractionLayer, Services},
     runtime::StoreRuntime,
-    PlatformServices, TemplateImage,
+    TemplateImage,
 };
 #[cfg(any(test, feature = "test-util"))]
-use crate::wasm_sandbox::{store::InstanceSource, StoreBackend, WasmSandbox};
+use crate::wasm_sandbox::{store::InstanceSource, PlatformServices, StoreBackend, WasmSandbox};
 use isoplane_contracts::identity::Revision;
 use std::sync::Arc;
 
@@ -67,7 +67,7 @@ impl InstanceSource for DebugProgram {
         &self,
         bindings: Box<dyn PlatformServices>,
     ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
-        Ok(self.open(bindings)?)
+        Ok(self.open(Services::Fixture(bindings))?)
     }
 }
 
@@ -78,7 +78,7 @@ impl DebugProgram {
 
     pub(in crate::wasm_sandbox) fn open(
         &self,
-        bindings: Box<dyn PlatformServices>,
+        bindings: Services,
     ) -> anyhow::Result<Box<DebugDispatch>> {
         anyhow::ensure!(!self.wait.stopped(), "debug session closed");
         let instance = self.code.map(&self.runtime, |runtime, resources| {

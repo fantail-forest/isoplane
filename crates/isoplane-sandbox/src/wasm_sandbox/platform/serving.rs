@@ -4,11 +4,12 @@ use super::{DispatchScope, InstancePlatform};
 use crate::wasm_sandbox::{network::SocketOperation, resources::HandleRequest};
 use std::sync::Arc;
 
+use super::{BindingError, GuestImport};
 #[cfg(feature = "rust-guests")]
 use crate::wasm_sandbox::{
     api::OperationValue, outbound_http::OutboundHttp, resources::BodyHandle,
 };
-use crate::wasm_sandbox::{GuestImport, PlatformServices, RequestStreams, ResponseHandle};
+use crate::wasm_sandbox::{RequestStreams, ResponseHandle};
 use isoplane_contracts::guest::imports::{self, HostImport, ImportKind};
 use isoplane_contracts::guest::status::TrapCode;
 
@@ -31,9 +32,6 @@ impl ServingPlatform {
             platform,
             native_owner: DispatchId::NONE,
         }
-    }
-    pub fn boxed(platform: Arc<InstancePlatform>) -> Box<dyn PlatformServices> {
-        Box::new(Self::new(platform))
     }
 
     fn work_cancelled(&self, owner: &DispatchScope) -> bool {
@@ -111,11 +109,11 @@ impl ServingPlatform {
     }
 }
 
-impl PlatformServices for ServingPlatform {
-    fn restore_prepared_resources(
+impl ServingPlatform {
+    pub(super) fn restore_prepared_resources(
         &mut self,
         prepared: &isoplane_contracts::guest::native_io::PreparedResources,
-    ) -> Result<(), crate::wasm_sandbox::api::BindingError> {
+    ) -> Result<(), BindingError> {
         let now = self
             .native_dispatch()
             .as_deref()
@@ -123,15 +121,15 @@ impl PlatformServices for ServingPlatform {
             .map_or_else(tokio::time::Instant::now, OperationContext::reactor_now);
         self.platform.resources.restore_prepared(prepared, now).map_err(|error| {
             tracing::warn!(tenant = %self.platform.tenant(), instance = %self.platform.instance(), %error, "prepared native resources refused");
-            crate::wasm_sandbox::api::BindingError::InvalidRequest("invalid prepared native resources")
+            BindingError::InvalidRequest("invalid prepared native resources")
         })
     }
 
-    fn memory_limit_bytes(&self) -> Option<u64> {
-        Some(self.platform.limits().instance_memory_max)
+    pub(super) fn memory_limit_bytes(&self) -> u64 {
+        self.platform.limits().instance_memory_max
     }
 
-    fn native_io(
+    pub(super) fn native_io(
         &mut self,
         request: NativeRequest,
     ) -> Result<
@@ -183,7 +181,7 @@ impl PlatformServices for ServingPlatform {
         )
     }
 
-    fn call_future(&mut self, call: GuestImport<'_>) -> Option<OperationId> {
+    pub(super) fn call_future(&mut self, call: GuestImport<'_>) -> Option<OperationId> {
         match call.import {
             HostImport::DispatchReady => {
                 self.request_turn(DispatchId::from_number(call.scalars[0]))
@@ -277,7 +275,7 @@ impl PlatformServices for ServingPlatform {
         }
     }
 
-    fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
+    pub(super) fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
         let def = call.import.definition();
         if matches!(def.kind, ImportKind::Future) {
             self.platform.latch_trap(TrapCode::Protocol);
@@ -329,12 +327,11 @@ impl PlatformServices for ServingPlatform {
 
     /// The host writes into a host-side buffer and the engine copies it in, so
     /// no host pointer enters guest memory.
-    fn call_fill(
+    pub(super) fn call_fill(
         &mut self,
         call: GuestImport<'_>,
         out: &mut [u8],
-    ) -> Result<i64, crate::wasm_sandbox::api::BindingError> {
-        use crate::wasm_sandbox::api::BindingError;
+    ) -> Result<i64, BindingError> {
         match call.import {
             HostImport::EntropyFill => {
                 if out.len() > imports::MAX_OUT_BUFFER_BYTES {
@@ -357,11 +354,11 @@ impl PlatformServices for ServingPlatform {
     }
 
     /// Snapshots native timer time and cancellation as the engine enters the guest.
-    fn begin_slice(&mut self) {
+    pub(super) fn begin_slice(&mut self) {
         self.native_owner = DispatchId::NONE;
         self.platform.begin_slice();
     }
-    fn enter_grace(&mut self) {
+    pub(super) fn enter_grace(&mut self) {
         let scope = self.platform.current();
         if scope.id() != DispatchId::BACKGROUND && scope.request_cancellation() {
             tracing::debug!(
@@ -371,10 +368,10 @@ impl PlatformServices for ServingPlatform {
             );
         }
     }
-    fn end_slice(&mut self) {
+    pub(super) fn end_slice(&mut self) {
         self.platform.current().deliver_cancellation();
     }
-    fn slice_clock_ms(&self) -> u64 {
+    pub(super) fn slice_clock_ms(&self) -> u64 {
         self.platform.slice_clock_ms()
     }
 }

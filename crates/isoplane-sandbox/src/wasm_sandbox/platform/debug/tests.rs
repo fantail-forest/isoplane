@@ -1,5 +1,5 @@
 use super::*;
-use crate::wasm_sandbox::platform::NativeRequest;
+use crate::wasm_sandbox::platform::{NativeRequest, PlatformServices};
 use crate::wasm_sandbox::{
     filesystem::GuestFileSystem, platform::PlatformAbstractionLayer, GuestImport,
 };
@@ -9,7 +9,7 @@ fn debug_platform(
     wait: DebugWait,
 ) -> PlatformAbstractionLayer {
     PlatformAbstractionLayer::debugging(
-        bindings,
+        Services::Fixture(bindings),
         GuestFileSystem::platform(&Default::default()),
         wait,
     )

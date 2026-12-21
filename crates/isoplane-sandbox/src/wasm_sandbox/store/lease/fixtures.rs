@@ -68,6 +68,6 @@ impl InstanceSource for ActivationImage {
         &self,
         bindings: Box<dyn PlatformServices>,
     ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
-        Ok(Box::new(self.map(bindings)?))
+        Ok(Box::new(self.map(super::Services::Fixture(bindings))?))
     }
 }

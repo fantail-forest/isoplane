@@ -2,8 +2,9 @@
 //! store owns prefetch and chooses the entry path for this lease.
 use super::{reservation::ReservedMapping, PrivateStore, ResidentGuest};
 use crate::wasm_sandbox::{
-    api::{ActivationError, ExecutableLease, PlatformServices},
+    api::{ActivationError, ExecutableLease},
     image::{ImageSource, PublishedImage, RestoredImage},
+    platform::{Services, ServingPlatform},
     runtime::StoreRuntime,
     WasmSandbox,
 };
@@ -32,7 +33,7 @@ impl ActivationImage {
         self.source.check(&self.runtime, limit)
     }
 
-    fn map(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<PrivateStore> {
+    fn map(&self, bindings: Services) -> anyhow::Result<PrivateStore> {
         let template = self.source.acquire(&self.runtime)?;
         Ok(PrivateStore::restore(&self.runtime, &template, bindings)?)
     }
@@ -229,7 +230,7 @@ impl ServingTemplate {
     pub(super) fn restore(
         self: &Arc<Self>,
         mapping: Option<Prefetched>,
-        bindings: Box<dyn PlatformServices>,
+        bindings: ServingPlatform,
     ) -> Result<ResidentGuest, ActivationError> {
         if let Some(prefetch) = mapping {
             if !std::ptr::eq(prefetch.owner.as_ptr(), Arc::as_ptr(self)) {
@@ -239,19 +240,21 @@ impl ServingTemplate {
             }
             return prefetch
                 .mapping
-                .activate(bindings)
+                .bind(Services::Runtime(bindings))
                 .map(ResidentGuest::Prepared)
                 .map_err(ActivationError::classify);
         }
         match &self.source {
             Program::Prepared(source) => source
-                .map(bindings)
+                .map(Services::Runtime(bindings))
                 .map(Box::new)
                 .map(ResidentGuest::Prepared),
             #[cfg(feature = "local-debug")]
             Program::Debug(_) => return Err(ActivationError::Incompatible),
             #[cfg(any(test, feature = "test-util"))]
-            Program::Fixture(source) => source.activate(bindings).map(ResidentGuest::Fixture),
+            Program::Fixture(source) => source
+                .activate(Box::new(bindings))
+                .map(ResidentGuest::Fixture),
         }
         .map_err(ActivationError::classify)
     }
@@ -259,14 +262,16 @@ impl ServingTemplate {
     #[cfg(feature = "local-debug")]
     pub(super) fn start_debugger(
         &self,
-        bindings: Box<dyn PlatformServices>,
+        bindings: ServingPlatform,
     ) -> Result<ResidentGuest, ActivationError> {
         match &self.source {
-            Program::Debug(source) => source.open(bindings).map(ResidentGuest::Debug),
+            Program::Debug(source) => source
+                .open(Services::Runtime(bindings))
+                .map(ResidentGuest::Debug),
             #[cfg(any(test, feature = "test-util"))]
-            Program::Fixture(source) if source.requires_debug_session() => {
-                source.activate(bindings).map(ResidentGuest::Fixture)
-            }
+            Program::Fixture(source) if source.requires_debug_session() => source
+                .activate(Box::new(bindings))
+                .map(ResidentGuest::Fixture),
             _ => return Err(ActivationError::Incompatible),
         }
         .map_err(ActivationError::classify)

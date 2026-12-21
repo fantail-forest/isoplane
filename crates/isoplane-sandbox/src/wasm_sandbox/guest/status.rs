@@ -1,7 +1,7 @@
 //! Turn the raw Wasm return into a typed boundary without parsing error text.
 use crate::wasm_sandbox::{
     abi::{AbiFault, GuestFailure, GuestTrap},
-    api::BindingError,
+    platform::BindingError,
     store::{
         context::{BudgetExceeded, Kill, WallCapExceeded},
         CallEvidence,

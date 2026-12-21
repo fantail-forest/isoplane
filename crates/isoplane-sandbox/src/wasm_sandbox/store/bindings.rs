@@ -2,59 +2,46 @@
 //! Prefetch has no services. Its first activation uses the same restoration
 //! of prepared resources as an ordinary serving store.
 use super::{context::StoreState, PrivateStore};
+#[cfg(any(test, feature = "test-util"))]
+use crate::wasm_sandbox::platform::{InitializationBindings, PlatformServices};
 use crate::wasm_sandbox::{
-    api::{ActivationError, InitializationBindings, PlatformServices},
+    api::ActivationError,
     image::{ImageResources, MappedMemory, MappedState, TemplateImage},
-    platform::PlatformAbstractionLayer,
+    platform::{InitializationPlatform, PlatformAbstractionLayer, Services},
     runtime::StoreRuntime,
 };
 use std::sync::Arc;
 
-pub(super) fn serving(
+pub(super) fn bind(
     runtime: &StoreRuntime,
     resources: ImageResources<'_>,
-    bindings: Box<dyn PlatformServices>,
+    services: Services,
 ) -> Result<StoreState, ActivationError> {
-    let mut platform = PlatformAbstractionLayer::runtime(bindings, resources.files.clone());
-    platform
-        .restore_prepared_resources(resources.prepared)
-        .map_err(|error| ActivationError::classify(error.into()))?;
+    let platform =
+        PlatformAbstractionLayer::bind(services, resources.files.clone(), resources.prepared)
+            .map_err(|error| ActivationError::classify(error.into()))?;
     Ok(runtime.bind(platform))
+}
+
+fn map(
+    runtime: &Arc<StoreRuntime>,
+    template: &TemplateImage,
+    services: Services,
+) -> Result<MappedState, ActivationError> {
+    template.map(runtime, |runtime, resources| {
+        bind(runtime, resources, services)
+    })
 }
 
 impl PrivateStore {
     pub(super) fn restore(
         runtime: &Arc<StoreRuntime>,
         template: &TemplateImage,
-        bindings: Box<dyn PlatformServices>,
+        services: Services,
     ) -> Result<Self, ActivationError> {
-        let mapping = template.map(runtime, |runtime, resources| {
-            serving(runtime, resources, bindings)
-        })?;
+        let mapping = map(runtime, template, services)?;
         Ok(Self::from_mapping(runtime, mapping))
     }
-
-    pub(super) fn initializing(
-        runtime: &Arc<StoreRuntime>,
-        template: &TemplateImage,
-        bindings: Box<dyn InitializationBindings>,
-    ) -> Result<Self, ActivationError> {
-        let mapping = initialization(runtime, template, bindings)?;
-        Ok(Self::from_mapping(runtime, mapping))
-    }
-}
-
-fn initialization(
-    runtime: &Arc<StoreRuntime>,
-    template: &TemplateImage,
-    bindings: Box<dyn InitializationBindings>,
-) -> Result<MappedState, ActivationError> {
-    template.map(runtime, |runtime, resources| {
-        Ok(runtime.bind(PlatformAbstractionLayer::initializing(
-            bindings,
-            resources.files.clone(),
-        )))
-    })
 }
 
 /// Verify with the same bindings as initialization. A probe has no
@@ -62,9 +49,9 @@ fn initialization(
 pub(in crate::wasm_sandbox) fn probe(
     runtime: &Arc<StoreRuntime>,
     template: &TemplateImage,
-    bindings: crate::wasm_sandbox::platform::InitializationPlatform,
+    bindings: InitializationPlatform,
 ) -> Result<MappedMemory, ActivationError> {
-    Ok(initialization(runtime, template, Box::new(bindings))?.into_memory())
+    Ok(map(runtime, template, Services::Initialization(bindings))?.into_memory())
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -74,7 +61,11 @@ impl crate::wasm_sandbox::WasmSandbox {
         template: &TemplateImage,
         bindings: Box<dyn PlatformServices>,
     ) -> anyhow::Result<PrivateStore> {
-        Ok(PrivateStore::restore(self.stores(), template, bindings)?)
+        Ok(PrivateStore::restore(
+            self.stores(),
+            template,
+            Services::Fixture(bindings),
+        )?)
     }
 
     pub fn activate_initialization(
@@ -82,10 +73,10 @@ impl crate::wasm_sandbox::WasmSandbox {
         template: &TemplateImage,
         bindings: Box<dyn InitializationBindings>,
     ) -> anyhow::Result<PrivateStore> {
-        Ok(PrivateStore::initializing(
+        Ok(PrivateStore::restore(
             self.stores(),
             template,
-            bindings,
+            Services::InitializationFixture(bindings),
         )?)
     }
 }

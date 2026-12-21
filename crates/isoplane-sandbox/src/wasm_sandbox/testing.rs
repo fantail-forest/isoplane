@@ -8,7 +8,6 @@ pub use super::network::fixture::{ConnectedPeer, Output};
 pub use super::store::DebugProgram;
 pub use super::{
     admission::{ModuleAdmission, ENGINE_FEATURES},
-    api::{BindingError, GuestImport, InitializationBindings, PlatformServices},
     entry::clock::with_clock_failure,
     image::{
         checkpoint,
@@ -16,7 +15,10 @@ pub use super::{
         BackingFault, MemoryLayer, ReloadedTemplateDiffers, TemplateImage, IMAGE_PAGE_BYTES,
     },
     network::{ConnectAttempt, SocketOperation, TcpConnector},
-    platform::{ApplicationPolicy, NativeRequest, ServingPlatform},
+    platform::{
+        ApplicationPolicy, BindingError, GuestImport, InitializationBindings, NativeRequest,
+        PlatformServices, ServingPlatform,
+    },
     resources::{GuestResourceTable, HandleRequest, ResourceCount, ResourceLimits},
     store::{
         reservation::ReservedMapping, ActivationImage, InstanceSource, PrivateStore, StoreBackend,

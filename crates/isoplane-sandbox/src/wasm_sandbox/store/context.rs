@@ -371,10 +371,12 @@ mod occupancy_tests {
     fn state() -> (StoreState, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let cfg = SandboxProfile::default();
-        let platform = PlatformAbstractionLayer::runtime(
-            Box::new(GraceCalls(calls.clone())),
+        let platform = PlatformAbstractionLayer::bind(
+            crate::wasm_sandbox::platform::Services::Fixture(Box::new(GraceCalls(calls.clone()))),
             GuestFileSystem::platform(&cfg.platform_files),
-        );
+            &Default::default(),
+        )
+        .unwrap();
         let mut state = StoreState::with_platform(platform, &cfg);
         state.meter = Meter {
             occupancy0_ns: 1_000,

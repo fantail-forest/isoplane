@@ -1,7 +1,7 @@
 //! A debugger can keep a synchronous poll open across readiness changes.
 //! The session can interrupt a wait independently of the store permit.
 use super::NativeRequest::Handle;
-use super::PlatformServices;
+use super::Services;
 use crate::wasm_sandbox::resources::HandleRequest;
 use isoplane_contracts::guest::native_io::{Error, ResourceHandle, Response};
 use std::{
@@ -37,7 +37,7 @@ impl DebugWait {
 
     pub(super) fn poll(
         &self,
-        services: &mut dyn PlatformServices,
+        services: &mut Services,
         handles: &[ResourceHandle],
     ) -> Result<Response, Error> {
         if handles.is_empty() {

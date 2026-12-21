@@ -35,10 +35,7 @@ impl StoreRequest {
         }
     }
 
-    fn bind(
-        &self,
-        lease: &Arc<ExecutableLease>,
-    ) -> Result<Box<dyn super::super::PlatformServices>, ActivationError> {
+    fn bind(&self, lease: &Arc<ExecutableLease>) -> Result<ServingPlatform, ActivationError> {
         if self.backing.is_none()
             || self.instance != self.resources.instance()
             || !self.resources.belongs_to(lease)
@@ -48,7 +45,7 @@ impl StoreRequest {
             )));
         }
         ServingTemplate::verify(lease)?;
-        let platform = ServingPlatform::boxed(self.resources.clone());
+        let platform = ServingPlatform::new(self.resources.clone());
         #[cfg(test)]
         self.bindings
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -135,9 +132,7 @@ impl InstanceStore {
     fn admit(
         lease: &Arc<ExecutableLease>,
         request: &mut StoreRequest,
-        open: impl FnOnce(
-            Box<dyn super::super::PlatformServices>,
-        ) -> Result<ResidentGuest, ActivationError>,
+        open: impl FnOnce(ServingPlatform) -> Result<ResidentGuest, ActivationError>,
     ) -> Result<Self, ActivationError> {
         let guest = open(request.bind(lease)?)?;
         if guest.memory_len() as u64 > lease.policy.memory_max_bytes() {

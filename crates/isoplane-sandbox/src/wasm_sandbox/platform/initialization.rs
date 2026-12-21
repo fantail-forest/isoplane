@@ -1,7 +1,6 @@
 //! Initializer-specific PAL. A baseline has no private settings, application
 //! filesystem, entropy source or operation scope.
-use super::NativeRequest;
-use crate::wasm_sandbox::api::{BindingError, GuestImport, InitializationBindings};
+use super::{BindingError, GuestImport, NativeRequest};
 use crate::wasm_sandbox::{
     api::{CaptureError, PreparationId, PreparationOperations},
     image::application::InitializationSettings,
@@ -49,14 +48,19 @@ pub(in crate::wasm_sandbox) struct InitializationPlatform {
     memory_limit_bytes: u64,
     permits_entropy: bool,
 }
-impl InitializationBindings for InitializationPlatform {
-    fn permits_entropy(&self) -> bool {
+
+impl InitializationPlatform {
+    pub(super) fn memory_limit_bytes(&self) -> u64 {
+        self.memory_limit_bytes
+    }
+
+    pub(super) fn permits_entropy(&self) -> bool {
         self.permits_entropy
     }
-    fn permits_io(&self) -> bool {
+    pub(super) fn permits_io(&self) -> bool {
         self.io.is_some()
     }
-    fn native_io(
+    pub(super) fn native_io(
         &mut self,
         request: NativeRequest,
     ) -> Result<
@@ -72,7 +76,7 @@ impl InitializationBindings for InitializationPlatform {
             })?
             .call(request)
     }
-    fn slice_clock_ms(&self) -> u64 {
+    pub(super) fn slice_clock_ms(&self) -> u64 {
         if self.io.is_some() {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -82,17 +86,13 @@ impl InitializationBindings for InitializationPlatform {
         }
     }
 
-    fn memory_limit_bytes(&self) -> Option<u64> {
-        Some(self.memory_limit_bytes)
-    }
-
-    fn begin_slice(&mut self) {
+    pub(super) fn begin_slice(&mut self) {
         if let Some(io) = &self.io {
             io.begin_slice();
         }
     }
 
-    fn call_sync(&mut self, call: GuestImport<'_>) -> Result<i64, BindingError> {
+    pub(super) fn call_sync(&mut self, call: GuestImport<'_>) -> Result<i64, BindingError> {
         let mut state = self.state.lock();
         match call.import {
             HostImport::LogEmit => {
@@ -109,7 +109,11 @@ impl InitializationBindings for InitializationPlatform {
             _ => Err(BindingError::Unsupported(call.import.name())),
         }
     }
-    fn call_fill(&mut self, call: GuestImport<'_>, output: &mut [u8]) -> Result<i64, BindingError> {
+    pub(super) fn call_fill(
+        &mut self,
+        call: GuestImport<'_>,
+        output: &mut [u8],
+    ) -> Result<i64, BindingError> {
         let state = self.state.lock();
         match call.import {
             HostImport::RuntimeConfigGet => Ok(state.settings.fill(output)),

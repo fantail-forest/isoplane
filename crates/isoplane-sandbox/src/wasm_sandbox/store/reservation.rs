@@ -1,9 +1,9 @@
-#[cfg(any(test, feature = "test-util"))]
-use crate::wasm_sandbox::WasmSandbox;
 use crate::wasm_sandbox::{
-    image::MappedState, runtime::StoreRuntime, PlatformServices, PrivateStore, Result,
+    image::MappedState, platform::Services, runtime::StoreRuntime, PrivateStore, Result,
     TemplateImage,
 };
+#[cfg(any(test, feature = "test-util"))]
+use crate::wasm_sandbox::{PlatformServices, WasmSandbox};
 use std::sync::Arc;
 
 /// An unbound address space. Only a fresh platform can rebind it.
@@ -79,16 +79,21 @@ impl ReservedMapping {
     pub fn memory_len(&self) -> usize {
         self.mapping.pages().memory_len()
     }
+
+    #[cfg(any(test, feature = "test-util"))]
     pub fn activate(
-        mut self: Box<Self>,
+        self: Box<Self>,
         bindings: Box<dyn PlatformServices>,
     ) -> Result<Box<PrivateStore>> {
+        self.bind(Services::Fixture(bindings))
+    }
+
+    pub(super) fn bind(mut self: Box<Self>, bindings: Services) -> Result<Box<PrivateStore>> {
         let memory = self.mapping.pages();
         if memory.backing_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
         }
-        let data =
-            super::bindings::serving(&self.runtime, memory.template().resources(), bindings)?;
+        let data = super::bindings::bind(&self.runtime, memory.template().resources(), bindings)?;
         self.mapping.rebind(data)?;
         Ok(Box::new(PrivateStore::from_mapping(
             &self.runtime,

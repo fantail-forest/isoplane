@@ -83,7 +83,10 @@ pub use streams::{
     ResponseHandle,
 };
 
-use api::{GuestImport, PlatformServices};
+#[cfg(test)]
+use platform::GuestImport;
+#[cfg(any(test, feature = "test-util"))]
+use platform::PlatformServices;
 #[cfg(any(test, feature = "test-util"))]
 use store::reservation::ReservedMapping;
 use store::PrivateStore;

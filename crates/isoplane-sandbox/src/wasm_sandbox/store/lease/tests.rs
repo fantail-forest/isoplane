@@ -1,6 +1,6 @@
 use super::*;
 use crate::wasm_sandbox::image::ReloadedTemplateDiffers;
-use crate::wasm_sandbox::SandboxProfile;
+use crate::wasm_sandbox::{PlatformServices, SandboxProfile};
 
 struct Unused;
 
