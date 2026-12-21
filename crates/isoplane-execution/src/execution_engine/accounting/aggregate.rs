@@ -49,21 +49,17 @@ impl ApplicationUsage {
 
     /// One path for starts, resumes and instance work. Overage is included
     /// in the slice charge, even on a cooperative exit.
-    pub(in crate::execution_engine) fn record_slice(
+    pub(super) fn record_slice(
         &self,
         _metrics: &super::statistics::ExecutionMetrics,
         out: &SliceReport,
     ) {
-        self.record_occupancy(out);
+        self.record_measured_occupancy(out.occupancy_ns);
         #[cfg(any(test, feature = "test-util"))]
         if let Some(end) = out.grace_end {
             self.record_grace_end(end, out.overage_ns);
             _metrics.grace_end(end, out.overage_ns);
         }
-    }
-
-    pub fn record_occupancy(&self, out: &SliceReport) {
-        self.record_measured_occupancy(out.occupancy_ns);
     }
 
     /// `None`, an unreadable clock, records no occupied time.
@@ -78,11 +74,7 @@ impl ApplicationUsage {
         self.dispatches.fetch_add(1, Ordering::Relaxed);
     }
     #[cfg(any(test, feature = "test-util"))]
-    pub fn record_grace_end(
-        &self,
-        phase: isoplane_sandbox::wasm_sandbox::BudgetEnd,
-        overage_ns: u64,
-    ) {
+    fn record_grace_end(&self, phase: isoplane_sandbox::wasm_sandbox::BudgetEnd, overage_ns: u64) {
         match phase {
             isoplane_sandbox::wasm_sandbox::BudgetEnd::Exited => &self.budget_exits,
             isoplane_sandbox::wasm_sandbox::BudgetEnd::Killed => &self.budget_kills,
@@ -134,6 +126,7 @@ impl ApplicationUsage {
 
 #[cfg(test)]
 mod tests {
+    use super::super::statistics::ExecutionMetrics;
     use super::*;
     use isoplane_contracts::guest::status::PollStatus;
     use isoplane_sandbox::wasm_sandbox::Completion;
@@ -156,6 +149,7 @@ mod tests {
     #[test]
     fn a_budget_exit_records_the_overage_rather_than_discarding_it() {
         let m = ApplicationUsage::new();
+        let metrics = ExecutionMetrics::new();
         let out = SliceReport {
             status: PollStatus::Done { response: 0 },
             completion: Completion::BudgetExit,
@@ -168,11 +162,7 @@ mod tests {
             grace_end: Some(isoplane_sandbox::wasm_sandbox::BudgetEnd::Exited),
             overage_ns: 3_000_000,
         };
-        m.record_occupancy(&out);
-        m.record_grace_end(
-            isoplane_sandbox::wasm_sandbox::BudgetEnd::Exited,
-            out.overage_ns,
-        );
+        m.record_slice(&metrics, &out);
 
         assert_eq!(m.occupancy_ns(), 53_000_000, "the meter must not stop at B");
         assert_eq!(m.overage_ns(), 3_000_000, "the overage share is visible");
@@ -183,6 +173,7 @@ mod tests {
     #[test]
     fn overage_is_not_silently_forgiven() {
         let m = ApplicationUsage::new();
+        let metrics = ExecutionMetrics::new();
         let budget_ns = 50_000_000u64;
         for over in [1_000_000u64, 2_500_000, 4_900_000] {
             let out = SliceReport {
@@ -197,11 +188,7 @@ mod tests {
                 grace_end: Some(isoplane_sandbox::wasm_sandbox::BudgetEnd::Exited),
                 overage_ns: over,
             };
-            m.record_occupancy(&out);
-            m.record_grace_end(
-                isoplane_sandbox::wasm_sandbox::BudgetEnd::Exited,
-                out.overage_ns,
-            );
+            m.record_slice(&metrics, &out);
         }
         assert_eq!(m.overage_ns(), 8_400_000, "every overage is summed");
         assert!(
@@ -219,7 +206,8 @@ mod tests {
     #[test]
     fn wall_time_is_not_metered_as_occupancy() {
         let m = ApplicationUsage::new();
-        m.record_occupancy(&outcome(1_000, 1_000_000_000));
+        let metrics = ExecutionMetrics::new();
+        m.record_slice(&metrics, &outcome(1_000, 1_000_000_000));
         assert_eq!(
             m.occupancy_ns(),
             1_000,

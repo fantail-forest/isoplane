@@ -26,26 +26,6 @@ pub use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 #[cfg(any(test, feature = "test-util"))]
 pub use isoplane_contracts::guest::invocation::INVALID_FUTURE;
 
-/// The owner whose retained or pending future limit refused allocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PendingCapScope {
-    /// Outstanding work attributed to one dispatch.
-    Dispatch,
-    /// Retained entries shared by all work in an instance.
-    Instance,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// An allocation refused by a dispatch or retained-instance entry limit.
-pub struct OperationLimit {
-    /// Which ownership limit refused the operation.
-    pub scope: PendingCapScope,
-    /// Maximum entries allowed in that scope.
-    pub limit: u32,
-    /// Entries already occupying that scope.
-    pub outstanding: u32,
-}
-
 #[cfg(any(test, feature = "test-util"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeTarget {

@@ -301,9 +301,7 @@ impl ResidentInstance {
     }
 
     /// Acquires idle lifecycle ownership without waiting for a running dispatch.
-    pub(in crate::execution_engine) fn try_lock_execution(
-        self: &Arc<Self>,
-    ) -> Option<InstanceLease<Exclusive<'_>>> {
+    pub(super) fn try_lock_execution(self: &Arc<Self>) -> Option<InstanceLease<Exclusive<'_>>> {
         let mut state = self.execution.lock();
         if state.owned {
             return None;
@@ -311,7 +309,7 @@ impl ResidentInstance {
         Some(state.claim(self))
     }
 
-    pub(in crate::execution_engine) fn idle_expired(&self) -> bool {
+    pub(super) fn idle_expired(&self) -> bool {
         self.idle.live_time().is_none()
     }
 
@@ -384,7 +382,7 @@ impl ResidentInstance {
         !self.retiring.swap(true, Ordering::Relaxed)
     }
 
-    pub fn is_retiring(&self) -> bool {
+    pub(super) fn is_retiring(&self) -> bool {
         self.retiring.load(Ordering::Relaxed)
     }
 

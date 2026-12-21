@@ -5,14 +5,7 @@ use isoplane_sandbox::wasm_sandbox::{testing::InstanceSource, InstanceStore};
 
 pub(in crate::execution_engine) struct FixturePool {
     source: Arc<dyn InstanceSource>,
-    pool: IdleInstances,
-}
-
-impl std::ops::Deref for FixturePool {
-    type Target = IdleInstances;
-    fn deref(&self) -> &Self::Target {
-        &self.pool
-    }
+    pub(super) stores: IdleInstances,
 }
 
 impl FixturePool {
@@ -22,7 +15,7 @@ impl FixturePool {
     ) -> Self {
         Self {
             source,
-            pool: IdleInstances::new(max_idle),
+            stores: IdleInstances::new(max_idle),
         }
     }
 
@@ -30,7 +23,7 @@ impl FixturePool {
         &self,
         make: impl FnOnce(InstanceId) -> Arc<InstanceExecution>,
     ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)> {
-        if let Some(slot) = self.pool.reusable(None, |_| {}) {
+        if let Some(slot) = self.stores.reusable(None, |_| {}) {
             return Ok((slot, Allocation::Reused));
         }
         let id = InstanceId::issue().unwrap();

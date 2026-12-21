@@ -34,7 +34,7 @@ pub(super) enum IdleReturn {
 }
 
 /// Only unoccupied stores can be returned to this generation.
-pub(in crate::execution_engine) struct IdleInstances {
+pub(super) struct IdleInstances {
     warm: Mutex<IdleList>,
     max_idle: usize,
 }
@@ -236,10 +236,10 @@ mod tests {
     fn an_instance_released_after_retirement_is_discarded_not_pooled() {
         let p = pool();
         let (slot, _) = p.acquire(ctx_for).expect("acquire");
-        drop(p.retire());
-        assert_eq!(p.offer(slot.clone()), Ok(IdleReturn::Discarded));
+        drop(p.stores.retire());
+        assert_eq!(p.stores.offer(slot.clone()), Ok(IdleReturn::Discarded));
         assert_eq!(
-            p.idle(),
+            p.stores.idle(),
             0,
             "a retired module must not pool a released instance"
         );
@@ -256,7 +256,7 @@ mod tests {
         let (slot, _) = p.acquire(ctx_for).expect("acquire");
         slot.discard();
         assert_eq!(
-            p.offer(slot.clone()),
+            p.stores.offer(slot.clone()),
             Err(
                 crate::execution_engine::instances::resident::TransitionError {
                     instance: slot.id(),
@@ -266,7 +266,7 @@ mod tests {
             ),
             "a discarded instance cannot return warm"
         );
-        assert_eq!(p.idle(), 0, "it is not offered to the next dispatch");
+        assert_eq!(p.stores.idle(), 0, "it is not offered to the next dispatch");
     }
 
     #[test]
@@ -275,7 +275,7 @@ mod tests {
         let (a, src) = p.acquire(ctx_for).expect("acquire");
         assert_eq!(src, Allocation::Restored, "an empty pool activates");
         let warm_id = a.id();
-        assert_eq!(p.offer(a), Ok(IdleReturn::Kept));
+        assert_eq!(p.stores.offer(a), Ok(IdleReturn::Kept));
 
         let (got, src) = p.acquire(ctx_for).expect("acquire");
         assert_eq!(src, Allocation::Reused, "warm first");

@@ -140,7 +140,7 @@ impl RouteTicket {
         self.record_at(result, super::accounting::wall_millis());
     }
 
-    pub(super) fn record_at(mut self, result: RouteOutcome, now_ms: u64) {
+    fn record_at(mut self, result: RouteOutcome, now_ms: u64) {
         if let Some(visit) = self.visit.take() {
             self.breaker.record(&self.key, visit, result, now_ms);
         }
@@ -195,6 +195,15 @@ impl RouteBreaker {
 
     pub(super) fn check(self: &Arc<Self>, key: RouteKeyId) -> Result<RouteTicket, Refusal> {
         self.issue(key, super::accounting::wall_millis())
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_kills(self: &Arc<Self>, key: &RouteKeyId, count: u64) {
+        for now in 0..count {
+            self.check_at(key, now)
+                .unwrap()
+                .record_at(RouteOutcome::Killed, now);
+        }
     }
 
     #[cfg(test)]

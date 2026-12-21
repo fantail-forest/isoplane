@@ -145,7 +145,7 @@ impl Default for ExecutionConfig {
         Self {
             name: "isoplane".into(),
             instances_per_application: 16,
-            requests_per_instance: crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
+            requests_per_instance: DEFAULT_REQUESTS_PER_INSTANCE,
             // The host sizes its own listener, reactor and guest pools.
             exec_threads: 1,
             reactor_threads: 1,
@@ -526,7 +526,7 @@ impl Drop for ExecutionEngine {
 }
 
 /// Maximum simultaneous request dispatches sharing one instance.
-pub(crate) const DEFAULT_REQUESTS_PER_INSTANCE: std::num::NonZeroU16 =
+const DEFAULT_REQUESTS_PER_INSTANCE: std::num::NonZeroU16 =
     std::num::NonZeroU16::new(8).expect("8 is positive");
 
 #[async_trait::async_trait]

@@ -22,14 +22,7 @@ fn terminal_dispatches_release_the_breaker_probe_before_their_last_reference() {
     let executor = executor(crate::fakes::execution_config("probe-completion"));
     let module = app(&executor, "probe-completion", FakeBehaviour::done());
     let key = crate::execution_engine::route_breaker::RouteKeyId::new(module.clone(), "/".into());
-    for now in 0..3 {
-        executor
-            .admission
-            .breaker()
-            .check_at(&key, now)
-            .unwrap()
-            .record_at(RouteOutcome::Killed, now);
-    }
+    executor.admission.breaker().record_kills(&key, 3);
     for reason in [
         TerminalReason::RequestFailed,
         TerminalReason::RequestCancelled,
@@ -1267,14 +1260,7 @@ fn completion_retains_the_probe_through_the_final_reactor_poll() {
     let executor = executor(crate::fakes::execution_config("probe-accounting"));
     let module = app(&executor, "probe-accounting", FakeBehaviour::done());
     let key = RouteKeyId::new(module.clone(), "/".into());
-    for now in 0..3 {
-        executor
-            .admission
-            .breaker()
-            .check_at(&key, now)
-            .unwrap()
-            .record_at(RouteOutcome::Killed, now);
-    }
+    executor.admission.breaker().record_kills(&key, 3);
     let owner = executor.completion_owner(&module, &http(1)).unwrap();
     owner.protect(executor.admission.breaker().check_at(&key, 6000).unwrap());
     assert!(owner.clone().enter().is_ok());

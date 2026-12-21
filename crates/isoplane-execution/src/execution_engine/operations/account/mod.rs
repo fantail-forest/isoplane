@@ -27,11 +27,31 @@ pub(super) use callback::{CompletionPort, Destination};
 pub(in crate::execution_engine) use delivery::OperationRead;
 pub(in crate::execution_engine) use retention::{RetainedOperations, RetainedWork};
 
-use super::{OperationIds, OperationLimit, PendingCapScope, PendingOperations};
+use super::{OperationIds, PendingOperations};
 #[cfg(any(test, feature = "test-util"))]
 use super::{WakeTarget, INVALID_FUTURE};
 pub use payload::Ready;
 use payload::{ByteBudget, ByteCharge, Payload};
+
+/// The owner whose retained or pending future limit refused allocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingCapScope {
+    /// Outstanding work attributed to one dispatch.
+    Dispatch,
+    /// Retained entries shared by all work in an instance.
+    Instance,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An allocation refused by a dispatch or retained-instance entry limit.
+pub struct OperationLimit {
+    /// Which ownership limit refused the operation.
+    scope: PendingCapScope,
+    /// Maximum entries allowed in that scope.
+    limit: u32,
+    /// Entries already occupying that scope.
+    outstanding: u32,
+}
 
 /// Producer identity is immutable even when a foreground operation is
 /// transferred to the retained queue.
@@ -297,7 +317,7 @@ impl OperationAccount {
     }
 
     #[cfg(feature = "rust-guests")]
-    pub(super) fn pending_deadlines(&self) -> usize {
+    fn pending_deadlines(&self) -> usize {
         self.inner
             .lock()
             .entries
