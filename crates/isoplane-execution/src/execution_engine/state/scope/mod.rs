@@ -69,8 +69,10 @@ mod tests {
         let woken = Arc::new(Woken(parking_lot::Mutex::new(Vec::new())));
         let runtime = crate::execution_engine::state::scope::OperationRuntime::for_test(
             Arc::new(
-                isoplane_sandbox::wasm_sandbox::OperationServices::new(egress)
-                    .with_http(Arc::new(crate::fakes::FakeFetcher::default())),
+                isoplane_sandbox::wasm_sandbox::OperationServices::with_http(
+                    egress,
+                    Arc::new(crate::fakes::FakeFetcher::default()),
+                ),
             ),
             Arc::new(crate::execution_engine::operations::PendingOperations::new(
                 1 << 20,

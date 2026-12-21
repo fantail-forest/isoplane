@@ -68,27 +68,7 @@ impl HttpTransport for PlainHttp {
         connection: PinnedConnection,
         req: OutboundRequest,
     ) -> Result<OutboundResponse, FetchError> {
-        let parsed = super::destination::parse_url(&req.url)
-            .map_err(|e| FetchError::InvalidRequest(e.to_string()))?;
-        if parsed.scheme() == "https" {
-            return Err(FetchError::Transport(
-                "legacy http_fetch does not support HTTPS; use guest TLS over sockets".into(),
-            ));
-        }
-        let authority = &parsed[url::Position::BeforeHost..url::Position::AfterPort];
-        let path_and_query = &parsed[url::Position::BeforePath..url::Position::AfterQuery];
-        let mut builder = Request::builder()
-            .method(req.method.as_str())
-            .uri(path_and_query)
-            .header(hyper::header::HOST, authority);
-        for (k, v) in &req.headers {
-            builder = builder.header(k.as_str(), v.as_str());
-        }
-        let request = builder
-            .body(Full::new(req.body))
-            .map_err(|e| FetchError::InvalidRequest(format!("bad request: {e}")))?;
-
-        let (resp, connection) = self.exchange(connection, request).await?;
+        let (resp, connection) = self.exchange(connection, req.map(Full::new)).await?;
         let status = resp.status().as_u16();
         let headers: Vec<(String, String)> = resp
             .headers()
@@ -194,6 +174,8 @@ mod tests {
         ConnectionFactory, ConnectionOwner, ConnectionSettings, DnsError, OutboundConnections,
         Resolver,
     };
+    use crate::wasm_sandbox::outbound_http::destination::prepare;
+    use isoplane_contracts::guest::calls::FetchRequest;
     use std::future::Future;
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -245,19 +227,23 @@ mod tests {
         );
         let fetcher = PlainHttp::new(INLINE_BODY_LIMIT);
         let url = "https://public.example/".to_string();
-        let result = fetcher
-            .send(
-                attempt(&egress)
-                    .await
-                    .pin("8.8.8.8:443".parse().expect("public endpoint")),
-                OutboundRequest {
-                    method: "GET".into(),
-                    url,
-                    headers: vec![],
-                    body: Bytes::new(),
-                },
-            )
-            .await;
+        let result = async {
+            fetcher
+                .send(
+                    attempt(&egress)
+                        .await
+                        .pin("8.8.8.8:443".parse().expect("public endpoint")),
+                    prepare(FetchRequest {
+                        method: "GET".into(),
+                        url,
+                        headers: vec![],
+                        body: Bytes::new(),
+                    })?
+                    .1,
+                )
+                .await
+        }
+        .await;
         assert!(
             matches!(result, Err(FetchError::Transport(_))),
             "legacy fetch must refuse HTTPS; TLS belongs to the guest socket path"
@@ -312,12 +298,13 @@ mod tests {
             let response = PlainHttp::new(INLINE_BODY_LIMIT)
                 .send(
                     attempt(&egress).await.pin(address),
-                    OutboundRequest {
+                    prepare(FetchRequest {
                         method: "GET".into(),
                         url,
                         headers: vec![],
                         body: Bytes::new(),
-                    },
+                    })?
+                    .1,
                 )
                 .await?;
             peer.await.expect("the peer task completes cleanly");
@@ -419,12 +406,14 @@ mod tests {
         let response = fetcher
             .send(
                 attempt(&egress).await.pin(address),
-                OutboundRequest {
+                prepare(FetchRequest {
                     method: "POST".into(),
                     url,
                     headers: vec![],
                     body: Bytes::from_static(b"payload"),
-                },
+                })
+                .expect("valid POST")
+                .1,
             )
             .await
             .expect("plain HTTP remains supported");
@@ -501,12 +490,13 @@ mod tests {
             fetcher
                 .send(
                     first.pin(address),
-                    OutboundRequest {
+                    prepare(FetchRequest {
                         method: "GET".into(),
                         url,
                         headers: vec![],
                         body: Bytes::new(),
-                    },
+                    })?
+                    .1,
                 )
                 .await
         });

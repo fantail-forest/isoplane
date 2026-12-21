@@ -1286,13 +1286,14 @@ mod readiness {
             .set_send_buffer_size(4096)
             .expect("the test must control its socket's send capacity");
         let (client, peer) = tokio::join!(socket.connect(address), listener.accept());
-        let policy = isoplane_sandbox::wasm_sandbox::OperationServices::new(
+        let policy = isoplane_sandbox::wasm_sandbox::OperationServices::with_http(
             ConnectionSettings::new(
                 Box::new(NoDns),
                 isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
                     .expect("connection limits"),
             )
             .with_destinations(Arc::new(OwnedPeer(address))),
+            Arc::new(FakeFetcher::default()),
         );
         // The test opens the socket itself to control its send buffer, so the
         // attempt only supplies the permit.
@@ -1308,7 +1309,7 @@ mod readiness {
             .expect("the instance must acquire its open permit")
             .established();
         let runtime = OperationRuntime::for_test(
-            Arc::new(policy.with_http(Arc::new(FakeFetcher::default()))),
+            Arc::new(policy),
             Arc::new(PendingOperations::new(1 << 20)),
             wake.clone(),
         );

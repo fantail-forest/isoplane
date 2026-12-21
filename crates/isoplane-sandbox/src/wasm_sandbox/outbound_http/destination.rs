@@ -1,5 +1,7 @@
 //! URL syntax belongs to the fetch capability. Socket policy always
 //! evaluates the whole DNS answer, including mixed public and private IPs.
+use super::OutboundRequest;
+use crate::wasm_sandbox::api::FetchError;
 use crate::wasm_sandbox::network::{
     DenyReason, DnsError, NetworkError, OutboundConnections, Reach,
 };
@@ -27,6 +29,33 @@ pub(super) fn parse_url(url: &str) -> Result<url::Url, DenyReason> {
         ));
     }
     Ok(parsed)
+}
+
+/// Resolve and send from the same parsed URL. Only the checked peer and
+/// the HTTP message go to the transport. The fragment stays local.
+pub(super) fn prepare(
+    request: isoplane_contracts::guest::calls::FetchRequest<bytes::Bytes>,
+) -> Result<(url::Url, OutboundRequest), FetchError> {
+    let url =
+        parse_url(&request.url).map_err(|reason| FetchError::InvalidRequest(reason.to_string()))?;
+    if url.scheme() != "http" {
+        return Err(FetchError::Transport(
+            "legacy http_fetch does not support HTTPS; use guest TLS over sockets".into(),
+        ));
+    }
+    let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
+    let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
+    let mut builder = hyper::Request::builder()
+        .method(request.method.as_str())
+        .uri(path)
+        .header(hyper::header::HOST, authority);
+    for (key, value) in request.headers {
+        builder = builder.header(key.as_str(), value);
+    }
+    let message = builder
+        .body(request.body)
+        .map_err(|error| FetchError::InvalidRequest(format!("bad request: {error}")))?;
+    Ok((url, message))
 }
 
 pub(super) async fn pin(

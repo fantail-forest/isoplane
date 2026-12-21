@@ -40,13 +40,13 @@ fn misbehaver_wasm() -> Vec<u8> {
 }
 
 fn services() -> Arc<OperationServices> {
-    Arc::new(
-        OperationServices::new(ConnectionSettings::new(
+    Arc::new(OperationServices::with_http(
+        ConnectionSettings::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1024),
-        ))
-        .with_http(Arc::new(FakeFetcher::default())),
-    )
+        ),
+        Arc::new(FakeFetcher::default()),
+    ))
 }
 
 fn manifest(name: &str) -> AppManifest {

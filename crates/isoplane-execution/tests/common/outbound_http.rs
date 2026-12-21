@@ -115,7 +115,10 @@ pub fn services(address: SocketAddr) -> Arc<OperationServices> {
         isoplane_harness::uniform_connection_limits(1),
     )
     .with_destinations(Arc::new(Endpoint(address)));
-    Arc::new(OperationServices::new(policy).with_inline_response_bytes(0))
+    Arc::new(OperationServices::with_http(
+        policy,
+        Arc::new(isoplane_sandbox::wasm_sandbox::PlainHttp::new(0)),
+    ))
 }
 
 #[derive(Default)]

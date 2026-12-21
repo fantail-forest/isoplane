@@ -66,7 +66,7 @@ fn vtable_with_resolver(
     let fetcher = Arc::new(FakeFetcher::default());
     let egress =
         ConnectionSettings::new(resolver, isoplane_harness::uniform_connection_limits(1024));
-    let services = Arc::new(OperationServices::new(egress).with_http(fetcher.clone()));
+    let services = Arc::new(OperationServices::with_http(egress, fetcher.clone()));
     let futures = Arc::new(PendingOperations::new(256 * 1024));
     let wake = Arc::new(RecordingWake::default());
     let meters = Arc::new(ApplicationUsage::new());

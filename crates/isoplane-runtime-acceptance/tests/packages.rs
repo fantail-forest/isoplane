@@ -944,13 +944,13 @@ fn serving_executor(
     background_idle_limit_ms: u64,
 ) -> Arc<isoplane_execution::execution_engine::ExecutionEngine> {
     let services = Arc::new(
-        isoplane_sandbox::wasm_sandbox::OperationServices::new(
+        isoplane_sandbox::wasm_sandbox::OperationServices::with_http(
             isoplane_sandbox::wasm_sandbox::ConnectionSettings::new(
                 Box::new(fixed_dns::FixedDns(vec![])),
                 isoplane_harness::uniform_connection_limits(8),
             ),
-        )
-        .with_http(Arc::new(isoplane_harness::fakes::FakeFetcher::default())),
+            Arc::new(isoplane_harness::fakes::FakeFetcher::default()),
+        ),
     );
     prepared_executor(
         application,

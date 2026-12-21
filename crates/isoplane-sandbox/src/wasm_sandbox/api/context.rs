@@ -19,20 +19,31 @@ pub struct OperationServices {
 }
 
 impl OperationServices {
+    /// Select the standard transport with the default inline threshold.
     pub fn new(settings: ConnectionSettings) -> Self {
+        #[cfg(feature = "rust-guests")]
+        {
+            Self::with_http(
+                settings,
+                Arc::new(crate::wasm_sandbox::PlainHttp::new(
+                    isoplane_contracts::config::DEFAULT_INLINE_RESPONSE_BYTES,
+                )),
+            )
+        }
+        #[cfg(not(feature = "rust-guests"))]
         Self {
             connections: Arc::new(settings.bind()),
-            #[cfg(feature = "rust-guests")]
-            http: Arc::new(crate::wasm_sandbox::PlainHttp::new(
-                isoplane_contracts::config::DEFAULT_INLINE_RESPONSE_BYTES,
-            )),
         }
     }
 
+    /// Bind a host-selected transport before sharing the dispatch services.
+    /// Destination authorization and instance accounting remain with the sandbox.
     #[cfg(feature = "rust-guests")]
-    pub fn with_inline_response_bytes(mut self, bytes: usize) -> Self {
-        self.http = Arc::new(crate::wasm_sandbox::PlainHttp::new(bytes));
-        self
+    pub fn with_http(settings: ConnectionSettings, http: Arc<dyn super::HttpTransport>) -> Self {
+        Self {
+            connections: Arc::new(settings.bind()),
+            http,
+        }
     }
 
     pub fn instance_connections(&self, instance: InstanceId) -> u64 {
@@ -60,12 +71,6 @@ impl OperationServices {
 
 #[cfg(feature = "test-util")]
 impl OperationServices {
-    #[cfg(feature = "rust-guests")]
-    pub fn with_http(mut self, transport: Arc<dyn super::HttpTransport>) -> Self {
-        self.http = transport;
-        self
-    }
-
     #[cfg(feature = "rust-guests")]
     pub fn transport(&self) -> &dyn super::HttpTransport {
         self.http.as_ref()

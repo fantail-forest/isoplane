@@ -71,8 +71,10 @@ fn cleanup_executor_with(
         )
         .with_connections(Arc::new(PendingConnection(work)));
         let services = Arc::new(
-            isoplane_sandbox::wasm_sandbox::OperationServices::new(egress)
-                .with_http(Arc::new(isoplane_harness::fakes::FakeFetcher::default())),
+            isoplane_sandbox::wasm_sandbox::OperationServices::with_http(
+                egress,
+                Arc::new(isoplane_harness::fakes::FakeFetcher::default()),
+            ),
         );
         ExecutionEngine::new(config, services).expect("the production executor must start")
     };

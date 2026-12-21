@@ -118,13 +118,7 @@ impl<'a> OutboundHttp<'a> {
         let PendingFetch { request, metadata } = pending;
         let context = operation.connections();
         let transport = operation.http().ok_or(FetchError::Cancelled)?;
-        let parsed = super::destination::parse_url(&request.url)
-            .map_err(|reason| FetchError::InvalidRequest(reason.to_string()))?;
-        if parsed.scheme() != "http" {
-            return Err(FetchError::Transport(
-                "legacy http_fetch does not support HTTPS; use guest TLS over sockets".into(),
-            ));
-        }
+        let (parsed, request) = super::destination::prepare(request)?;
         let reach = Reach {
             allowlist,
             exceptions: owner.exceptions(),

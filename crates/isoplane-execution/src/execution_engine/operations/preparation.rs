@@ -421,8 +421,10 @@ mod tests {
         let futures = Arc::new(PendingOperations::new(1024));
         let runtime = crate::execution_engine::state::scope::OperationRuntime::for_test(
             Arc::new(
-                isoplane_sandbox::wasm_sandbox::OperationServices::new(system_policy())
-                    .with_http(Arc::new(crate::fakes::FakeFetcher::default())),
+                isoplane_sandbox::wasm_sandbox::OperationServices::with_http(
+                    system_policy(),
+                    Arc::new(crate::fakes::FakeFetcher::default()),
+                ),
             ),
             futures.clone(),
             Arc::new(crate::fakes::RecordingWake::default()),

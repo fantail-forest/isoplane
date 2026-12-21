@@ -58,7 +58,7 @@ pub(crate) fn scripted_services(
         Box::new(Fixed(addresses)),
         ConnectionLimits::uniform(connections).expect("test connection limits"),
     );
-    let services = OperationServices::new(settings).with_http(fetcher.clone());
+    let services = OperationServices::with_http(settings, fetcher.clone());
     (Arc::new(services), fetcher)
 }
 

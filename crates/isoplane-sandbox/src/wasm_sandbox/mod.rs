@@ -68,12 +68,12 @@ pub use api::{
 pub use api::{
     FetchError, HttpTransport, OutboundBody, OutboundRequest, OutboundResponse, ResponseBody,
 };
-#[cfg(feature = "rust-guests")]
-pub use network::PinnedConnection;
 pub use network::{
     ConnectionCeilings, ConnectionLimit, ConnectionLimitProblem, ConnectionLimits,
     ConnectionLimitsError, ConnectionSettings, NetworkError, NetworkLifetime,
 };
+#[cfg(feature = "rust-guests")]
+pub use network::{ConnectionPermit, PinnedConnection};
 #[cfg(feature = "rust-guests")]
 pub use outbound_http::PlainHttp;
 pub use platform::{DispatchScope, InstancePlatform, GUEST_LOG_TARGET};

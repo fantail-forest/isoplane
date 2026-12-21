@@ -31,12 +31,10 @@ impl DestinationPolicy for ExactPeer {
     }
 }
 fn request() -> isoplane_sandbox::wasm_sandbox::OutboundRequest {
-    isoplane_sandbox::wasm_sandbox::OutboundRequest {
-        method: "GET".into(),
-        url: "http://owned.test/".into(),
-        headers: vec![],
-        body: Default::default(),
-    }
+    hyper::Request::get("/")
+        .header(hyper::header::HOST, "owned.test")
+        .body(bytes::Bytes::new())
+        .unwrap()
 }
 fn owner() -> ConnectionOwner {
     ConnectionOwner::new("factory-tenant".into(), InstanceId(91))
@@ -80,16 +78,14 @@ async fn provider_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
 /// Whether the services `configure` makes over a node's defaults return the
 /// eight-byte `provider` response inline.
 async fn returns_provider_inline(
-    configure: impl FnOnce(OperationServices) -> OperationServices,
+    configure: impl FnOnce(ConnectionSettings) -> OperationServices,
 ) -> bool {
     let (address, server) = provider_server().await;
-    let policy = OperationServices::new(
-        ConnectionSettings::new(
-            Box::new(NoDns),
-            isoplane_harness::uniform_connection_limits(1),
-        )
-        .with_destinations(Arc::new(ExactPeer(address))),
-    );
+    let policy = ConnectionSettings::new(
+        Box::new(NoDns),
+        isoplane_harness::uniform_connection_limits(1),
+    )
+    .with_destinations(Arc::new(ExactPeer(address)));
     let services = configure(policy);
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(60),
@@ -114,15 +110,23 @@ async fn returns_provider_inline(
 #[tokio::test]
 async fn a_nodes_services_return_a_response_inline_only_within_their_threshold() {
     assert!(
-        returns_provider_inline(|services| services).await,
+        returns_provider_inline(OperationServices::new).await,
         "eight bytes are within the default threshold"
     );
     assert!(
-        returns_provider_inline(|services| services.with_inline_response_bytes(8)).await,
+        returns_provider_inline(|settings| OperationServices::with_http(
+            settings,
+            Arc::new(PlainHttp::new(8))
+        ))
+        .await,
         "eight bytes are within a threshold of eight"
     );
     assert!(
-        !returns_provider_inline(|services| services.with_inline_response_bytes(7)).await,
+        !returns_provider_inline(|settings| OperationServices::with_http(
+            settings,
+            Arc::new(PlainHttp::new(7))
+        ))
+        .await,
         "eight bytes are past a threshold of seven, so the body is streamed"
     );
 }
@@ -284,7 +288,10 @@ async fn streamed_response(
     );
     let fetcher = PlainHttp::new(0);
     let mut req = request();
-    req.headers.push(("te".into(), "trailers".into()));
+    req.headers_mut().insert(
+        hyper::header::TE,
+        hyper::header::HeaderValue::from_static("trailers"),
+    );
     let response = fetcher
         .send(attempt(&policy).await.pin(address), req)
         .await

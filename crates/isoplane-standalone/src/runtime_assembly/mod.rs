@@ -311,9 +311,15 @@ impl RuntimeAssembly {
         let outgoing = ConnectionSettings::system(settings.connection_limits()?)?
             .with_destinations(destinations);
         let retirements = providers.artifacts.retirements();
+        #[cfg(not(feature = "rust-guests"))]
         let services = OperationServices::new(outgoing);
         #[cfg(feature = "rust-guests")]
-        let services = services.with_inline_response_bytes(settings.network.inline_response_bytes);
+        let services = OperationServices::with_http(
+            outgoing,
+            Arc::new(isoplane_sandbox::wasm_sandbox::PlainHttp::new(
+                settings.network.inline_response_bytes,
+            )),
+        );
         // SAFETY: only the installation's private compiler registry can
         // supply native outputs, each verified against the admitted inputs.
         let images = unsafe {

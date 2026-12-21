@@ -39,8 +39,9 @@ pub enum OutboundBody {
     Stream(Box<dyn ResponseBody>),
 }
 
-/// Decoded outbound request whose body retains its instance byte charge.
-pub type OutboundRequest = isoplane_contracts::guest::calls::FetchRequest<bytes::Bytes>;
+/// The authorized HTTP request with an origin-form target and Host header.
+/// The body retains its instance byte charge until the transport releases it.
+pub type OutboundRequest = hyper::Request<bytes::Bytes>;
 
 /// Sends an outbound request and transfers ownership of its response body.
 #[async_trait::async_trait]
