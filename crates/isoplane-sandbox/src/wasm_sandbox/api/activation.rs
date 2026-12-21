@@ -70,9 +70,7 @@ impl ActivationError {
         if error.is::<wasmtime::PoolConcurrencyLimitError>() {
             return Self::Capacity;
         }
-        if error.is::<super::super::BackingFault>()
-            || error.chain().any(|cause| cause.is::<std::io::Error>())
-        {
+        if crate::wasm_sandbox::image::BackingFault::matches(&error) {
             return Self::StorageFault(error);
         }
         Self::Corrupt(error)

@@ -33,7 +33,7 @@ pub enum GlobalValue {
 }
 
 impl GlobalValue {
-    pub(crate) fn of(v: Val, store: impl wasmtime::AsContext) -> crate::wasm_sandbox::Result<Self> {
+    pub(crate) fn of(v: Val, store: impl wasmtime::AsContext) -> anyhow::Result<Self> {
         Ok(match v {
             Val::I32(x) => GlobalValue::I32(x),
             Val::I64(x) => GlobalValue::I64(x),

@@ -1,16 +1,17 @@
 //! Inspection, snapshot exercises and custom store implementations for tests.
-use super::PrivateStore;
+use super::{reservation::ReservedMapping, PrivateStore};
 use crate::wasm_sandbox::{
-    entry::SliceExecutor, CapturedState, Completion, RemainingBudget, Result, SliceEntry,
+    entry::SliceExecutor, image::state::CapturedState, Completion, RemainingBudget, SliceEntry,
     SliceReport,
 };
+use anyhow::Result;
 use isoplane_contracts::guest::{invocation::GuestDispatch, result::ResultRecord};
 use isoplane_contracts::identity::DispatchId;
 
 pub trait StoreBackend {
     /// Discard resident linear-memory pages after a checkpoint has been saved.
     /// Returns retained mappings when supported, otherwise releases the instance.
-    fn evict(self: Box<Self>) -> Option<Box<crate::wasm_sandbox::ReservedMapping>> {
+    fn evict(self: Box<Self>) -> Option<Box<ReservedMapping>> {
         None
     }
     /// One synchronous call on the loan from InstanceStore. The backend
@@ -82,8 +83,8 @@ pub trait StoreBackend {
 }
 
 impl StoreBackend for PrivateStore {
-    fn evict(self: Box<Self>) -> Option<Box<crate::wasm_sandbox::ReservedMapping>> {
-        crate::wasm_sandbox::store::reservation::evict(*self)
+    fn evict(self: Box<Self>) -> Option<Box<ReservedMapping>> {
+        super::reservation::evict(*self)
     }
     fn enter(
         &mut self,
@@ -158,7 +159,7 @@ impl StoreBackend for PrivateStore {
 }
 
 #[cfg(test)]
-use crate::wasm_sandbox::{GuestImport, PlatformServices};
+use crate::wasm_sandbox::platform::{GuestImport, PlatformServices};
 #[cfg(test)]
 pub(in crate::wasm_sandbox::store) struct Quiet;
 #[cfg(test)]

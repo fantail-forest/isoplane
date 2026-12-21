@@ -107,9 +107,7 @@ impl CaptureError {
     }
 
     pub(in crate::wasm_sandbox) fn mapping(error: anyhow::Error) -> Self {
-        if error.is::<crate::wasm_sandbox::BackingFault>()
-            || error.chain().any(|cause| cause.is::<std::io::Error>())
-        {
+        if crate::wasm_sandbox::image::BackingFault::matches(&error) {
             Self::StorageFault
         } else {
             Self::State(error)

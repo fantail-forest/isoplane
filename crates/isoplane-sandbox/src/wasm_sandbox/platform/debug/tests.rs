@@ -1,7 +1,8 @@
 use super::*;
 use crate::wasm_sandbox::platform::{NativeRequest, PlatformServices};
 use crate::wasm_sandbox::{
-    filesystem::GuestFileSystem, platform::PlatformAbstractionLayer, GuestImport,
+    filesystem::GuestFileSystem,
+    platform::{GuestImport, PlatformAbstractionLayer},
 };
 
 fn debug_platform(

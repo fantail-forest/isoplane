@@ -6,7 +6,7 @@ pub(super) use status::GuestStatus;
 
 use crate::wasm_sandbox::entry::Entry;
 use crate::wasm_sandbox::store::{context::StoreState, CallGuard};
-use crate::wasm_sandbox::Result;
+use anyhow::Result;
 
 use isoplane_contracts::guest::exports as guest_exports;
 use isoplane_contracts::guest::status::PollStatus;

@@ -1,14 +1,13 @@
 //! Verify the selected backing before allowing the store to bind its
 //! environment. All mappings share the same memory and globals restoration.
-use super::{ImageBacking, TemplateGlobal, TemplateImage, TemplateTable};
+use super::{BackingFault, ImageBacking, TemplateGlobal, TemplateImage, TemplateTable};
 use crate::wasm_sandbox::{
     api::ActivationError,
     filesystem::GuestFileSystem,
     runtime::StoreRuntime,
     store::{context::StoreState, LiveMapping},
-    BackingFault, Result,
 };
-use anyhow::Context;
+use anyhow::{Context, Result};
 use isoplane_contracts::guest::native_io::PreparedResources;
 use std::sync::Arc;
 use wasmtime::Store;
@@ -73,7 +72,7 @@ impl TemplateImage {
 fn instantiate(template: &TemplateImage, data: StoreState) -> Result<LiveMapping> {
     let t = &template.inner;
     if t.storage_failed() {
-        return Err(crate::wasm_sandbox::BackingFault.into());
+        return Err(BackingFault.into());
     }
     let activation = tracing::info_span!(
         "activation",
@@ -122,9 +121,9 @@ fn instantiate(template: &TemplateImage, data: StoreState) -> Result<LiveMapping
         // matches the captured memory size. No guest entry occurs before all globals restore.
         unsafe { memory.restore_cow_image(&mut store, layer) }?;
         let start = memory.data_ptr(&store) as usize;
-        storage = Some(crate::wasm_sandbox::image::fault::Watch::new(
+        storage = Some(super::fault::Watch::new(
             start..start + memory.data_size(&store),
-            crate::wasm_sandbox::image::fault::Access::ReadWrite,
+            super::fault::Access::ReadWrite,
         )?);
         restore_globals(&mut store, &globals, t)?;
     }

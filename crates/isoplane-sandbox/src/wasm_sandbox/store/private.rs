@@ -3,16 +3,18 @@
 use crate::wasm_sandbox::{
     api::{CaptureError, Completion, InitializationRecord},
     guest::GuestInterface,
-    image::MappedState,
+    image::{MappedState, TemplateImage},
     runtime::StoreRuntime,
     store::context::StoreState,
-    TemplateImage,
 };
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{
     entry::{Entry, SliceExecutor},
-    CapturedState, RemainingBudget, Result, SliceReport,
+    image::state::CapturedState,
+    RemainingBudget, SliceReport,
 };
+#[cfg(any(test, feature = "test-util"))]
+use anyhow::Result;
 use std::sync::Arc;
 use wasmtime::{Memory, Store};
 

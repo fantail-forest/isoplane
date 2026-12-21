@@ -1,7 +1,11 @@
 //! Additional sources used by the component harness.
 use super::{ActivationImage, PublishedImage};
 use crate::wasm_sandbox::{
-    api::ActivationError, store::StoreBackend, PlatformServices, TemplateImage, WasmSandbox,
+    api::ActivationError,
+    image::TemplateImage,
+    platform::PlatformServices,
+    store::{reservation::ReservedMapping, StoreBackend},
+    WasmSandbox,
 };
 use isoplane_contracts::identity::Revision;
 use std::sync::Arc;
@@ -22,7 +26,7 @@ pub trait InstanceSource: Send + Sync + 'static {
     fn map_activation(
         &self,
         _memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
-    ) -> anyhow::Result<Option<Box<crate::wasm_sandbox::ReservedMapping>>> {
+    ) -> anyhow::Result<Option<Box<ReservedMapping>>> {
         Ok(None)
     }
     fn module(&self) -> &Revision;
@@ -35,7 +39,7 @@ pub trait InstanceSource: Send + Sync + 'static {
     }
     fn activate(
         &self,
-        bindings: Box<dyn crate::wasm_sandbox::PlatformServices>,
+        bindings: Box<dyn PlatformServices>,
     ) -> anyhow::Result<Box<dyn StoreBackend + Send>>;
 }
 
@@ -55,7 +59,7 @@ impl InstanceSource for ActivationImage {
     fn map_activation(
         &self,
         memory: isoplane_contracts::config::GuestMemoryBytes,
-    ) -> anyhow::Result<Option<Box<crate::wasm_sandbox::ReservedMapping>>> {
+    ) -> anyhow::Result<Option<Box<ReservedMapping>>> {
         self.map_activation(memory)
     }
     fn module(&self) -> &Revision {

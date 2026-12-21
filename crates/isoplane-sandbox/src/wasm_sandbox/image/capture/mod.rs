@@ -3,8 +3,9 @@
 use super::format::{ImageReader, LayerKind, PreparedIdentity, PreparedTemplate};
 use crate::wasm_sandbox::{
     api::{ActivationError, CaptureError, InitializationRecord},
+    image::TemplateImage,
     store::MappedMemory,
-    RestoredImage, TemplateImage,
+    RestoredImage,
 };
 use isoplane_contracts::lifecycle::CapabilityCount;
 use std::path::Path;

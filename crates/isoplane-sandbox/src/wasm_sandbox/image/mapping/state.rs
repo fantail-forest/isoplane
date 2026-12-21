@@ -1,8 +1,8 @@
 //! Bind globals and tables to one live mapping. Only the image codec
 //! interprets their order, values and identities during capture or restore.
 use super::super::{state::GlobalValue, TemplateImage};
-use crate::wasm_sandbox::{store::context::StoreState, CapturedState, Result};
-use anyhow::{bail, Context};
+use crate::wasm_sandbox::{image::state::CapturedState, store::context::StoreState};
+use anyhow::{bail, Context, Result};
 use wasmtime::{Global, Memory, Ref, Store, Table};
 
 /// Private exports and the watch over their linear memory. The store

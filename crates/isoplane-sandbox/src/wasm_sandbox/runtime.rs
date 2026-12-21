@@ -6,7 +6,8 @@ use super::{
     guest,
     image::format::native::{LinkedModule, NativeIndex},
     platform::PlatformAbstractionLayer,
-    GuestFiles, SandboxProfile, StoreState,
+    store::context::StoreState,
+    GuestFiles, SandboxProfile,
 };
 use anyhow::Context;
 use std::sync::Arc;

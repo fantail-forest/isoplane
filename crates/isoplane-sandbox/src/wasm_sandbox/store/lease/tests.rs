@@ -1,6 +1,6 @@
 use super::*;
 use crate::wasm_sandbox::image::ReloadedTemplateDiffers;
-use crate::wasm_sandbox::{PlatformServices, SandboxProfile};
+use crate::wasm_sandbox::{platform::PlatformServices, SandboxProfile};
 
 struct Unused;
 
@@ -9,12 +9,12 @@ impl PlatformServices for Unused {
     fn end_slice(&mut self) {}
     fn call_future(
         &mut self,
-        _: crate::wasm_sandbox::GuestImport<'_>,
+        _: crate::wasm_sandbox::platform::GuestImport<'_>,
     ) -> Option<isoplane_contracts::identity::OperationId> {
         panic!("a refused activation must not run the guest")
     }
 
-    fn call_sync(&mut self, _: crate::wasm_sandbox::GuestImport<'_>) -> i64 {
+    fn call_sync(&mut self, _: crate::wasm_sandbox::platform::GuestImport<'_>) -> i64 {
         panic!("a refused activation must not run the guest")
     }
 

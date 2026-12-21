@@ -3,7 +3,10 @@ use super::{
     codec::{self, Snapshot, SnapshotShape},
     Binding, Result,
 };
-use crate::wasm_sandbox::{BackingFault, CapturedState, PrivateStore, StoreBackend, TemplateImage};
+use crate::wasm_sandbox::{
+    image::{state::CapturedState, BackingFault, TemplateImage},
+    store::{PrivateStore, StoreBackend},
+};
 use std::{ops::Range, path::Path};
 
 /// Detached state between calls. Cloning it creates an independent guest

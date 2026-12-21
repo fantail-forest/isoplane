@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::WasmSandbox;
-use crate::wasm_sandbox::{RestoredImage, TemplateImage};
+use crate::wasm_sandbox::{image::TemplateImage, RestoredImage};
 
 pub use files::{PreparedPayload, ReadAhead};
 

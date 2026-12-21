@@ -1,9 +1,10 @@
 use super::LiveMapping;
 use crate::wasm_sandbox::{
-    platform::Services, runtime::StoreRuntime, PrivateStore, Result, TemplateImage,
+    image::TemplateImage, platform::Services, runtime::StoreRuntime, store::PrivateStore,
 };
 #[cfg(any(test, feature = "test-util"))]
-use crate::wasm_sandbox::{PlatformServices, WasmSandbox};
+use crate::wasm_sandbox::{platform::PlatformServices, WasmSandbox};
+use anyhow::Result;
 use std::sync::Arc;
 
 /// An unbound address space. Only a fresh platform can rebind it.
@@ -94,7 +95,7 @@ impl ReservedMapping {
     ) -> Result<Box<PrivateStore>> {
         let memory = &self.mapping.pages;
         if memory.backing_failed() {
-            return Err(crate::wasm_sandbox::BackingFault.into());
+            return Err(crate::wasm_sandbox::image::BackingFault.into());
         }
         let data =
             super::super::bindings::bind(&self.runtime, memory.template().resources(), bindings)?;

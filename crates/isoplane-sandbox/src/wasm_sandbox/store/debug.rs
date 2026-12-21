@@ -3,12 +3,17 @@
 use crate::wasm_sandbox::{
     api::{DebugFault, DebugStop},
     entry::DebugDispatch,
+    image::TemplateImage,
     platform::{DebugWait, PlatformAbstractionLayer, Services},
     runtime::StoreRuntime,
-    ModuleHash, TemplateImage,
+    ModuleHash,
 };
 #[cfg(any(test, feature = "test-util"))]
-use crate::wasm_sandbox::{store::InstanceSource, PlatformServices, StoreBackend, WasmSandbox};
+use crate::wasm_sandbox::{
+    platform::PlatformServices,
+    store::{InstanceSource, StoreBackend},
+    WasmSandbox,
+};
 use isoplane_contracts::{guest::filesystem::DEBUG_AGENT_PATH, identity::Revision};
 use std::sync::Arc;
 

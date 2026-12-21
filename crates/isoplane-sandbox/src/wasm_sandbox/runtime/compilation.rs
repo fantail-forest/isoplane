@@ -4,10 +4,10 @@ mod workers;
 use super::{StoreRuntime, WasmSandbox};
 use crate::wasm_sandbox::image::format::native::NativeIndex;
 use crate::wasm_sandbox::{
-    admission::CaptureExports, AdmittedModule, ModuleHash, ModulePurpose, PreparedError, Result,
-    TemplateImage,
+    admission::CaptureExports, image::TemplateImage, AdmittedModule, ModuleHash, ModulePurpose,
+    PreparedError,
 };
-use anyhow::{bail, Context};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, sync::Arc};
 

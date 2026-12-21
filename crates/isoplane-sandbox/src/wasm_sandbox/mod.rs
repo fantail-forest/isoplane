@@ -56,7 +56,6 @@ pub use image::{
     },
     ImageSource, ModuleHash, RestoredImage,
 };
-use image::{state::CapturedState, BackingFault, MemoryLayer, TemplateImage};
 
 // Host policies and opaque handles for engine callbacks.
 pub use api::{
@@ -82,20 +81,6 @@ pub use streams::{
     ReplyDelivery, ReplyEnd, ReplyOutput, ReplySettlement, ReplyStream, RequestStreams,
     ResponseHandle,
 };
-
-#[cfg(test)]
-use platform::GuestImport;
-#[cfg(any(test, feature = "test-util"))]
-use platform::PlatformServices;
-#[cfg(any(test, feature = "test-util"))]
-use store::reservation::ReservedMapping;
-use store::PrivateStore;
-#[cfg(any(test, feature = "test-util"))]
-use store::StoreBackend;
-
-use store::context::StoreState;
-
-use anyhow::Result;
 
 /// Engine-wide configuration.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -168,7 +153,7 @@ impl WasmSandbox {
         input: &api::ModuleInput,
         runtime: &isoplane_contracts::identity::RuntimeVersion,
         policy: &isoplane_contracts::config::AppManifest,
-    ) -> std::result::Result<admission::ValidationReport, admission::AdmissionError> {
+    ) -> Result<admission::ValidationReport, admission::AdmissionError> {
         admission::ModuleAdmission::screen(input, runtime, policy)
     }
 
@@ -178,14 +163,14 @@ impl WasmSandbox {
         &self,
         input: api::ModuleInput,
         profile: &api::ModuleProfile,
-    ) -> std::result::Result<api::AdmittedModule, api::AdmissionFault> {
+    ) -> Result<api::AdmittedModule, api::AdmissionFault> {
         self.admission().admit_module(input, profile)
     }
 }
 
 impl WasmSandbox {
     /// Reserve before accepting an entry or removing an operation result.
-    pub fn claim(store: &InstanceStore) -> std::result::Result<SlicePermit<'_>, EntryError> {
+    pub fn claim(store: &InstanceStore) -> Result<SlicePermit<'_>, EntryError> {
         entry::SliceExecutor::claim(store)
     }
 
@@ -211,7 +196,7 @@ impl WasmSandbox {
         input: api::ApplicationInitialization,
         owner: api::PreparationId,
         io: Option<std::sync::Arc<PreparationOperations>>,
-    ) -> std::result::Result<InstanceStore<Initializing>, api::CaptureError> {
+    ) -> Result<InstanceStore<Initializing>, api::CaptureError> {
         InstanceStore::begin(self.stores(), input, owner, io)
     }
 
@@ -221,7 +206,7 @@ impl WasmSandbox {
         store: &mut InstanceStore<Initializing>,
         step: api::InitializationStep<'_>,
         budget: RemainingBudget,
-    ) -> std::result::Result<SliceReport, api::CaptureError> {
+    ) -> Result<SliceReport, api::CaptureError> {
         entry::SliceExecutor::initialize(self.stores(), store, step, budget)
     }
 
@@ -230,9 +215,9 @@ impl WasmSandbox {
         &self,
         store: InstanceStore<Initializing>,
         storage: &std::path::Path,
-    ) -> std::result::Result<image::capture::VerifiedCapture, api::CaptureError> {
+    ) -> Result<image::capture::VerifiedCapture, api::CaptureError> {
         let state = store.into_capture_state(self.stores())?;
-        TemplateImage::capture(state, self.image_reader(), storage, |image, limit| {
+        image::TemplateImage::capture(state, self.image_reader(), storage, |image, limit| {
             let mapping = image.map(self.stores(), |runtime, _| Ok(runtime.verification(limit)))?;
             Ok(mapping.into_memory())
         })

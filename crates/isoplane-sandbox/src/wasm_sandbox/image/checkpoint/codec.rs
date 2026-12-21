@@ -4,7 +4,7 @@ use std::ops::Range;
 use anyhow::{ensure, Context};
 use serde::{Deserialize, Serialize};
 
-use crate::wasm_sandbox::{CapturedState, MemoryLayer};
+use crate::wasm_sandbox::image::{state::CapturedState, MemoryLayer};
 
 use crate::wasm_sandbox::image::checkpoint::backing::{SnapshotError, SnapshotReservation};
 use crate::wasm_sandbox::image::checkpoint::{wake_error, Result, WakeFallback};

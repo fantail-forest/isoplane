@@ -2,14 +2,17 @@ use super::{
     files, state::State, Manifest, PreparedError, PreparedIdentity, PreparedPayload,
     PreparedTemplate, PreparedTemplateData, ReadAhead, Result, FORMAT, MAGIC,
 };
-use crate::wasm_sandbox::{store::MappedMemory, CapturedState, TemplateImage};
+use crate::wasm_sandbox::{
+    image::{state::CapturedState, MemoryLayer, TemplateImage},
+    store::MappedMemory,
+};
 #[cfg(any(test, feature = "test-util"))]
-use crate::wasm_sandbox::{PrivateStore, WasmSandbox};
+use crate::wasm_sandbox::{store::PrivateStore, WasmSandbox};
 
 #[cfg(any(test, feature = "test-util"))]
 impl WasmSandbox {
     /// Compile once, then map the unchanged code before observing initialization's working set.
-    pub fn load_layer_source(&self, wasm: &[u8]) -> crate::wasm_sandbox::Result<TemplateImage> {
+    pub fn load_layer_source(&self, wasm: &[u8]) -> anyhow::Result<TemplateImage> {
         use std::io::Write as _;
         let input = self.fixture_compilation(wasm)?;
         let compiled = input.precompile()?;
@@ -134,20 +137,15 @@ impl TemplateImage {
         for (global, &captured_value) in state.mut_globals.iter_mut().zip(&captured.globals) {
             global.value = captured_value;
         }
-        let image = match capture {
-            LayerKind::Over => crate::wasm_sandbox::MemoryLayer::from_overlay(
+        let image = if base.is_some() {
+            MemoryLayer::from_overlay(
                 instance.memory(),
                 &self.inner.image,
                 &memory_ranges,
                 target.memory_limit as usize,
-            ),
-            #[cfg(feature = "rust-guests")]
-            LayerKind::Application => {
-                crate::wasm_sandbox::MemoryLayer::from_layer(instance.memory(), &memory_ranges)
-            }
-            LayerKind::RuntimeBaseline => {
-                crate::wasm_sandbox::MemoryLayer::from_layer(instance.memory(), &memory_ranges)
-            }
+            )
+        } else {
+            MemoryLayer::from_layer(instance.memory(), &memory_ranges)
         }
         .map_err(PreparedError::Invalid)?;
         let selected = image.layer_prefetch();
@@ -218,7 +216,7 @@ pub(in crate::wasm_sandbox::image) enum LayerKind {
 #[cfg(target_os = "linux")]
 pub(super) fn from_file(
     file: std::fs::File,
-    image: &crate::wasm_sandbox::MemoryLayer,
+    image: &MemoryLayer,
     base: Option<&wasmtime::CowMemorySource>,
 ) -> Result<(wasmtime::CowMemorySource, wasmtime::CowMemoryImage)> {
     // SAFETY: callers provide the same verified immutable descriptor used for admission;

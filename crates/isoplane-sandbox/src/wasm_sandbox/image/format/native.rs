@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Weak};
 
-use crate::wasm_sandbox::StoreState;
+use crate::wasm_sandbox::store::context::StoreState;
 
 /// Imports are functions defined for every store. Link once per verified
 /// module. Every activation supplies fresh store data and guest memory.

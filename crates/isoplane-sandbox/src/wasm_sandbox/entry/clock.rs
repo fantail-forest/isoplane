@@ -89,7 +89,9 @@ pub(crate) fn occupancy_nanos() -> Result<u64, OccupancyClockUnavailable> {
 mod tests {
     use super::*;
     use crate::wasm_sandbox::{
-        GuestImport, PlatformServices, RemainingBudget, SandboxProfile, WasmSandbox,
+        platform::{GuestImport, PlatformServices},
+        store::PrivateStore,
+        RemainingBudget, SandboxProfile, WasmSandbox,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -131,7 +133,7 @@ mod tests {
         }
     }
 
-    fn instance(imports: &str, initialize: &str) -> crate::wasm_sandbox::PrivateStore {
+    fn instance(imports: &str, initialize: &str) -> PrivateStore {
         instance_with_bindings(imports, initialize, Box::new(DenyImports))
     }
 
@@ -139,7 +141,7 @@ mod tests {
         imports: &str,
         initialize: &str,
         bindings: Box<dyn PlatformServices>,
-    ) -> crate::wasm_sandbox::PrivateStore {
+    ) -> PrivateStore {
         let engine = WasmSandbox::new(SandboxProfile {
             max_instances: 2,
             max_memory_bytes: 65536,

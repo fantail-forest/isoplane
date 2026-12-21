@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Manifest, PreparedError, Result};
 use crate::wasm_sandbox::image::{ImageBacking, TemplateGlobal, TemplateTable};
-use crate::wasm_sandbox::{GuestFiles, MemoryLayer, ModuleHash, RestoredImage, TemplateImage};
+use crate::wasm_sandbox::{
+    image::{MemoryLayer, TemplateImage},
+    GuestFiles, ModuleHash, RestoredImage,
+};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct State {

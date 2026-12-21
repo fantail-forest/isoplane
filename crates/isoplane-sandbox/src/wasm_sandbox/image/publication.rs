@@ -1,6 +1,6 @@
 //! Immutable image selection. A reader retains its acquired backing while
 //! a later restore can obtain a fresh mapping of the same publication.
-use super::{RestoredImage, TemplateImage};
+use super::{BackingFault, RestoredImage, TemplateImage};
 use crate::wasm_sandbox::{api::ActivationError, runtime::StoreRuntime};
 use isoplane_contracts::identity::Revision;
 use isoplane_providers::artifact_manager::{ArtifactError, TemplateLease};
@@ -143,7 +143,7 @@ impl PublishedImage {
         }
         reloaded.check_engine(runtime)?;
         if reloaded.storage_failed() {
-            return Err(crate::wasm_sandbox::BackingFault.into());
+            return Err(BackingFault.into());
         }
         tracing::info!(module = %self.revision, "template reloaded after its storage failed");
         *current = reloaded.clone();

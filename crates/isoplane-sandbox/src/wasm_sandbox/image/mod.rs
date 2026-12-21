@@ -208,6 +208,13 @@ impl ImageBacking {
 #[error("the template's mapped storage failed a read; load it again before activating it")]
 pub struct BackingFault;
 
+impl BackingFault {
+    /// A mapped read fault or a failed backing operation requires a fresh image.
+    pub(super) fn matches(error: &anyhow::Error) -> bool {
+        error.is::<Self>() || error.chain().any(|cause| cause.is::<std::io::Error>())
+    }
+}
+
 impl TemplateImage {
     pub(in crate::wasm_sandbox) fn is_raw_for(
         &self,

@@ -9,10 +9,11 @@ use crate::wasm_sandbox::{
     image::{
         capture::{CaptureBasis, CaptureState},
         format::PreparedIdentity,
+        TemplateImage,
     },
     platform::{InitializationPlatform, Services},
     runtime::StoreRuntime,
-    Completion, ExecutionLimit, GuestTrap, SliceReport, TemplateImage,
+    Completion, ExecutionLimit, GuestTrap, SliceReport,
 };
 use std::sync::Arc;
 

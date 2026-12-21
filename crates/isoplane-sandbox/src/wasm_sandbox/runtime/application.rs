@@ -112,7 +112,7 @@ pub struct WholeApplication {
     sandbox: Arc<WasmSandbox>,
     source: crate::wasm_sandbox::ModuleHash,
     policy: ModuleProfile,
-    template: crate::wasm_sandbox::TemplateImage,
+    template: crate::wasm_sandbox::image::TemplateImage,
     compiled: bool,
 }
 
@@ -158,7 +158,7 @@ impl ApplicationInitialization {
 
     #[cfg(all(feature = "rust-guests", any(test, feature = "test-util")))]
     pub fn fixture(
-        code: crate::wasm_sandbox::TemplateImage,
+        code: crate::wasm_sandbox::image::TemplateImage,
         identity: PreparedIdentity,
         memory_limit: u64,
     ) -> Self {

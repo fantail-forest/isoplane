@@ -10,7 +10,7 @@ use super::{
 };
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::WasmSandbox;
-use crate::wasm_sandbox::{GuestFiles, RestoredImage, TemplateImage};
+use crate::wasm_sandbox::{image::TemplateImage, GuestFiles, RestoredImage};
 use std::path::Path;
 
 /// The evidence supplied by the provider holding this directory. Only an

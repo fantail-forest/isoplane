@@ -289,7 +289,10 @@ mod resource_limit_tests {
 #[cfg(test)]
 mod occupancy_tests {
     use super::*;
-    use crate::wasm_sandbox::{filesystem::GuestFileSystem, GuestImport, PlatformServices};
+    use crate::wasm_sandbox::{
+        filesystem::GuestFileSystem,
+        platform::{GuestImport, PlatformServices},
+    };
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
