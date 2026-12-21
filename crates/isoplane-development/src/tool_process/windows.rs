@@ -1,10 +1,10 @@
+use super::{cleanup_deadline, Descendants};
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
 use win32job::{ExtendedLimitInfo, Job};
 use windows_sys::Win32::Foundation::{
     ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
@@ -21,11 +21,9 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus};
 
-pub(crate) struct ProcessTree {
-    child: Mutex<Child>,
+pub(super) struct Group {
     job: Job,
     port: OwnedHandle,
-    cleanup_grace: Duration,
 }
 
 fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
@@ -98,8 +96,8 @@ fn resume(pid: u32) -> io::Result<()> {
     }
 }
 
-impl ProcessTree {
-    pub(super) fn spawn(mut command: Command, cleanup_grace: Duration) -> io::Result<Self> {
+impl Group {
+    pub(super) fn spawn(mut command: Command) -> io::Result<(Child, Self)> {
         let (job, port) = create_job()?;
         let mut child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
         if let Err(error) = job
@@ -111,21 +109,10 @@ impl ProcessTree {
             child.wait()?;
             return Err(error);
         }
-        Ok(Self {
-            child: Mutex::new(child),
-            job,
-            port,
-            cleanup_grace,
-        })
+        Ok((child, Self { job, port }))
     }
 
-    pub(super) fn leader(&mut self) -> &mut Child {
-        self.child.get_mut()
-    }
-}
-
-impl ProcessTree {
-    pub(crate) fn terminate(&self) -> io::Result<()> {
+    pub(super) fn terminate(&self) -> io::Result<()> {
         // SAFETY: the owned job is alive, identifies only this process tree, and can be cancelled concurrently with wait.
         if unsafe { TerminateJobObject(self.job.handle() as HANDLE, 1) } == 0 {
             return Err(io::Error::last_os_error());
@@ -133,13 +120,8 @@ impl ProcessTree {
         Ok(())
     }
 
-    fn wait_for_descendants(&self, grace: Duration) -> io::Result<bool> {
-        let deadline = Instant::now().checked_add(grace).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "process cleanup grace is too large",
-            )
-        })?;
+    fn wait_for_descendants(&self, grace: Duration) -> io::Result<Descendants> {
+        let deadline = cleanup_deadline(grace)?;
         while !self
             .job
             .query_process_id_list()
@@ -148,7 +130,7 @@ impl ProcessTree {
         {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Ok(false);
+                return Ok(Descendants::Survived);
             }
             let mut code = 0;
             let mut key = 0;
@@ -171,36 +153,28 @@ impl ProcessTree {
                 }
             }
         }
-        Ok(true)
+        Ok(Descendants::Exited)
     }
 
-    pub(crate) fn wait(&self) -> io::Result<i32> {
-        let status = self.child.lock().wait()?;
-        let finished = self.wait_for_descendants(self.cleanup_grace)?;
-        if !finished {
+    pub(super) fn reap(
+        &self,
+        child: &mut Child,
+        grace: Duration,
+    ) -> io::Result<(ExitStatus, Descendants)> {
+        let status = child.wait()?;
+        let descendants = self.wait_for_descendants(grace)?;
+        if matches!(descendants, Descendants::Survived) {
             self.terminate()?;
-            if !self.wait_for_descendants(Duration::from_secs(30))? {
+            if matches!(
+                self.wait_for_descendants(Duration::from_secs(30))?,
+                Descendants::Survived
+            ) {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "owned Windows processes did not terminate",
                 ));
             }
         }
-        Ok(if !finished && status.success() {
-            125
-        } else {
-            status.code().unwrap_or(1)
-        })
-    }
-}
-
-impl Drop for ProcessTree {
-    fn drop(&mut self) {
-        if let Err(error) = self
-            .terminate()
-            .and_then(|()| self.child.get_mut().wait().map(|_| ()))
-        {
-            tracing::error!(%error, "owned Windows process cleanup failed");
-        }
+        Ok((status, descendants))
     }
 }

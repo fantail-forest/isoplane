@@ -1,6 +1,7 @@
+use super::{cleanup_deadline, Descendants};
 use std::io;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Child, Command};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -12,32 +13,25 @@ use rustix::process::{getpgid, pidfd_open, Pid, PidfdFlags};
 #[cfg(target_os = "macos")]
 mod macos;
 
-pub(crate) struct ProcessTree {
-    child: Mutex<Child>,
+pub(super) struct Group {
     pid: libc::pid_t,
     reaped: Mutex<bool>,
-    cleanup_grace: Duration,
 }
 
-impl ProcessTree {
-    pub(super) fn spawn(mut command: Command, cleanup_grace: Duration) -> io::Result<Self> {
+impl Group {
+    pub(super) fn spawn(mut command: Command) -> io::Result<(Child, Self)> {
         let child = command.process_group(0).spawn()?;
         let pid = child.id() as libc::pid_t;
-        Ok(Self {
-            child: Mutex::new(child),
-            pid,
-            reaped: Mutex::new(false),
-            cleanup_grace,
-        })
+        Ok((
+            child,
+            Self {
+                pid,
+                reaped: Mutex::new(false),
+            },
+        ))
     }
 
-    pub(super) fn leader(&mut self) -> &mut Child {
-        self.child.get_mut()
-    }
-}
-
-impl ProcessTree {
-    pub(crate) fn terminate(&self) -> io::Result<()> {
+    pub(super) fn terminate(&self) -> io::Result<()> {
         let reaped = self.reaped.lock();
         if !*reaped {
             self.kill_group()?;
@@ -62,7 +56,11 @@ impl ProcessTree {
         Ok(())
     }
 
-    pub(crate) fn wait(&self) -> io::Result<i32> {
+    pub(super) fn reap(
+        &self,
+        child: &mut Child,
+        grace: Duration,
+    ) -> io::Result<(ExitStatus, Descendants)> {
         loop {
             let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
             // SAFETY: writable siginfo storage; WNOWAIT retains this owned PID
@@ -83,36 +81,24 @@ impl ProcessTree {
                 return Err(error);
             }
         }
-        let descendants = self.wait_for_descendants();
+        let descendants = self.wait_for_descendants(grace);
         let mut reaped = self.reaped.lock();
         self.kill_group()?;
-        let status = self.child.lock().wait()?;
+        let status = child.wait()?;
         *reaped = true;
-        if descendants? && status.success() {
-            return Ok(125);
-        }
-        Ok(status
-            .code()
-            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+        Ok((status, descendants?))
     }
 
-    fn wait_for_descendants(&self) -> io::Result<bool> {
-        let deadline = Instant::now()
-            .checked_add(self.cleanup_grace)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "process cleanup grace is too large",
-                )
-            })?;
+    fn wait_for_descendants(&self, grace: Duration) -> io::Result<Descendants> {
+        let deadline = cleanup_deadline(grace)?;
         loop {
             let members = self.live_members()?;
             if members.is_empty() {
-                return Ok(false);
+                return Ok(Descendants::Exited);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Ok(true);
+                return Ok(Descendants::Survived);
             }
             let timeout = Timespec::try_from(remaining).map_err(io::Error::other)?;
             let mut descriptors: Vec<_> = members
@@ -160,18 +146,5 @@ impl ProcessTree {
             }
         }
         Ok(members)
-    }
-}
-
-impl Drop for ProcessTree {
-    fn drop(&mut self) {
-        if !*self.reaped.get_mut() {
-            if let Err(error) = self
-                .kill_group()
-                .and_then(|()| self.child.get_mut().wait().map(|_| ()))
-            {
-                tracing::error!(pid = self.pid, %error, "owned process cleanup failed");
-            }
-        }
     }
 }
