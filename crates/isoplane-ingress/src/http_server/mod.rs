@@ -18,19 +18,34 @@ use admission::RequestAdmission;
 use bytes::Bytes;
 use delivery::{ClientReply, ResponseDelivery};
 use http_body_util::combinators::UnsyncBoxBody;
-use hyper::Response;
-use isoplane_contracts::dispatch::Cancellation;
-use isoplane_contracts::dispatch::InvocationDispatcher;
+use hyper::{Method, Response};
+use isoplane_contracts::dispatch::{Cancellation, InvocationDispatcher, MatchDeadline};
+use isoplane_contracts::identity::InvocationId;
 use isoplane_contracts::observation::ExecutionObserver;
-use isoplane_providers::application_metadata_source::RouteLookup;
+use isoplane_contracts::streams::{HttpHead, Upload};
+use isoplane_providers::application_metadata_source::{RouteKey, RouteLookup};
 use listener::RequestListener;
 pub use routes::RoutePublisher;
 use routes::Routing;
 use tokio::net::TcpListener;
-use trace::RequestReports;
-use transport::IncomingRequest;
+use trace::{RequestReports, RequestTrace};
+use transport::{IncomingRequest, PendingFlush};
 
 type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
+
+/// One owned exchange per validated head. The original method and selector
+/// stay at ingress when the head and upload move to the dispatcher.
+struct Exchange {
+    trace: RequestTrace,
+    selector: RouteKey,
+    method: Method,
+    id: InvocationId,
+    head: HttpHead,
+    upload: Upload,
+    flush: PendingFlush,
+    cancel: Cancellation,
+    deadline: MatchDeadline,
+}
 
 /// Default maximum wait for the next frame of an application upload.
 pub const fn default_body_idle_secs() -> NonZeroU32 {

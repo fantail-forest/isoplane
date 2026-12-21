@@ -1,11 +1,10 @@
 mod reply;
 use super::{
     admission::{DeliveryPermit, HttpAdmissionError, RequestAdmission},
-    listener::Exchange,
     routes::Routing,
     trace::RequestTrace,
     transport::PendingFlush,
-    Body, HttpError,
+    Body, Exchange, HttpError,
 };
 use crate::application_router::RouteError;
 use crate::metrics::IngressMetrics;

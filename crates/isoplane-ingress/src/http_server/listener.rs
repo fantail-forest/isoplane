@@ -1,14 +1,13 @@
 use super::headers::strip_connection_headers;
-use super::transport::{IncomingRequest, PendingFlush};
+use super::transport::IncomingRequest;
 use super::{
     delivery::{ClientReply, ResponseDelivery},
-    trace::{RequestReports, RequestTrace},
-    HttpError,
+    trace::RequestReports,
+    Exchange, HttpError,
 };
 use http_body_util::BodyExt;
 use hyper::body::{Body as HyperBody, Incoming};
-use hyper::Method;
-use isoplane_contracts::dispatch::{Cancellation, MatchDeadline};
+use isoplane_contracts::dispatch::Cancellation;
 use isoplane_contracts::identity::InvocationId;
 use isoplane_contracts::streams::BodyReader;
 use isoplane_contracts::streams::{HttpHead, StreamError, Upload};
@@ -21,20 +20,6 @@ pub(super) struct RequestListener {
     delivery: ResponseDelivery,
     reports: Arc<RequestReports>,
     stop: Cancellation,
-}
-
-/// One owned exchange per validated head. The original method and selector
-/// stay at ingress when the head and upload move to the dispatcher.
-pub(super) struct Exchange {
-    pub(super) trace: RequestTrace,
-    pub(super) selector: RouteKey,
-    pub(super) method: Method,
-    pub(super) id: InvocationId,
-    pub(super) head: HttpHead,
-    pub(super) upload: Upload,
-    pub(super) flush: PendingFlush,
-    pub(super) cancel: Cancellation,
-    pub(super) deadline: MatchDeadline,
 }
 
 impl RequestListener {

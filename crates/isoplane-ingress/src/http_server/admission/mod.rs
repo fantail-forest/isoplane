@@ -11,10 +11,7 @@ use isoplane_contracts::{
 };
 use queue::WorkQueue;
 use std::sync::Arc;
-use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore},
-    time::Instant,
-};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Listener-wide request budgets shared by applications with demand.
 #[derive(Debug, Clone, Copy)]
@@ -79,16 +76,16 @@ impl Interest {
         if self.cancel.is_cancelled() {
             return Err(HttpAdmissionError::Cancelled);
         }
-        if matches!(self.deadline, MatchDeadline::At(limit) if Instant::now().into_std() >= limit) {
+        if self.deadline.expired() {
             return Err(HttpAdmissionError::Expired);
         }
         Ok(())
     }
 
     async fn expiry(&self) {
-        match self.deadline {
-            MatchDeadline::None => std::future::pending().await,
-            MatchDeadline::At(limit) => tokio::time::sleep_until(limit.into()).await,
+        match self.deadline.instant() {
+            None => std::future::pending().await,
+            Some(limit) => tokio::time::sleep_until(limit).await,
         }
     }
 }

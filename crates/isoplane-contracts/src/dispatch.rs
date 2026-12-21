@@ -74,9 +74,18 @@ pub enum MatchDeadline {
 }
 
 impl MatchDeadline {
-    /// Compare the latest permitted start with the monotonic clock.
+    /// The same latest start applies at admission and while reserving capacity.
+    pub fn instant(self) -> Option<tokio::time::Instant> {
+        match self {
+            Self::None => None,
+            Self::At(at) => Some(at.into()),
+        }
+    }
+
+    /// Compare using the clock that drives the placement waits.
     pub fn expired(self) -> bool {
-        matches!(self,Self::At(limit) if Instant::now()>=limit)
+        self.instant()
+            .is_some_and(|at| tokio::time::Instant::now() >= at)
     }
 }
 

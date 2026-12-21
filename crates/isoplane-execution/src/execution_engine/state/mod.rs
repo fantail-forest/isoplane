@@ -285,10 +285,7 @@ impl PlacementRequest {
     }
 
     pub(super) fn expires(&self) -> Option<tokio::time::Instant> {
-        match self.deadline {
-            MatchDeadline::None => None,
-            MatchDeadline::At(at) => Some(at.into()),
-        }
+        self.deadline.instant()
     }
 }
 
