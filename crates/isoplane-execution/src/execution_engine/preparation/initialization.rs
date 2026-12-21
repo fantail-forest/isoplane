@@ -10,22 +10,19 @@ use crate::execution_engine::{
 };
 use isoplane_contracts::{
     capacity::{
-        CapacityError, CapacityLease, CapacityRequest, ExecutionCapacity, InitializationLimits,
-        ReservationPolicy, WorkClass,
+        CapacityError, CapacityLease, CapacityRequest, ExecutionCapacity, ReservationPolicy,
+        WorkClass,
     },
     config::memory_ceiling_bytes,
     identity::Revision,
 };
 use isoplane_providers::application_secret_source::GuestSettings;
 use isoplane_sandbox::wasm_sandbox::{
-    remaining_budget, ApplicationCapture, ApplicationInitialization, ApplicationPlan, CaptureError,
-    InitializationStep, InitializationTurn, Initializing, InstanceStore, PreparationConnections,
-    PreparationId, RemainingBudget, VerifiedCapture, WasmSandbox,
+    ApplicationCapture, ApplicationInitialization, ApplicationPlan, CaptureError,
+    InitializationBudget, InitializationStep, InitializationTurn, Initializing, InstanceStore,
+    PreparationConnections, PreparationId, RemainingBudget, VerifiedCapture, WasmSandbox,
 };
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 struct Initializer {
@@ -37,11 +34,9 @@ struct Attempt {
     sandbox: Arc<WasmSandbox>,
     capacity: Arc<dyn ExecutionCapacity>,
     revision: Revision,
-    limits: InitializationLimits,
+    budget: InitializationBudget,
     cancelled: CancellationToken,
     owner: PreparationId,
-    start: Instant,
-    deadline: tokio::time::Instant,
     guest_ns: u64,
     worker_ns: u64,
     reactor_ns: u64,
@@ -115,13 +110,10 @@ impl TemplatePreparation {
         })
         .await?;
         check(&cancelled)?;
-        let limits = plan.bundle.limits;
-        remaining_budget(&limits, 0, Duration::ZERO)?;
-        let deadline =
-            tokio::time::Instant::now() + Duration::from_millis(u64::from(limits.wall_ms));
+        let budget = InitializationBudget::start(&plan.bundle.limits)?;
         let lifetime = isoplane_sandbox::wasm_sandbox::NetworkLifetime::initialization(
             cancelled.clone(),
-            deadline,
+            budget.deadline(),
         );
         let (owner, mut waiter) = Arc::new(PendingOperations::new(
             plan.bundle.network.as_ref().map_or(0, |n| n.buffered_bytes),
@@ -131,11 +123,9 @@ impl TemplatePreparation {
             sandbox: plan.base.sandbox().clone(),
             capacity,
             revision,
-            limits,
+            budget,
             cancelled,
             owner,
-            start: Instant::now(),
-            deadline,
             guest_ns: 0,
             worker_ns: admission_ns,
             reactor_ns: 0,
@@ -153,7 +143,7 @@ impl TemplatePreparation {
         );
         let capture = result?;
         check(&attempt.cancelled)?;
-        attempt.check_occupancy()?;
+        attempt.budget.check_occupancy(attempt.spent_ns()?)?;
         let occupied = attempt.worker_ns.saturating_add(attempt.reactor_ns);
         let compiled = plan.base.compiled();
         Ok(Initialized {
@@ -171,43 +161,34 @@ impl Attempt {
         self.incomplete |= usage.incomplete;
     }
 
-    fn check_occupancy(&self) -> Result<(), CaptureError> {
+    fn spent_ns(&self) -> Result<u64, CaptureError> {
         if self.incomplete {
             return Err(CaptureError::InvalidRequest(
                 "preparation reactor occupancy clock is unavailable",
             ));
         }
-        remaining_budget(
-            &self.limits,
-            self.guest_ns.saturating_add(self.reactor_ns),
-            Duration::ZERO,
-        )
-        .map(drop)
+        Ok(self.guest_ns.saturating_add(self.reactor_ns))
     }
 
-    fn budget(&self) -> Result<RemainingBudget, CaptureError> {
+    fn remaining(&self) -> Result<RemainingBudget, CaptureError> {
         check(&self.cancelled)?;
-        if tokio::time::Instant::now() >= self.deadline {
-            return Err(CaptureError::Deadline);
-        }
-        self.check_occupancy()?;
-        remaining_budget(
-            &self.limits,
-            self.guest_ns.saturating_add(self.reactor_ns),
-            self.start.elapsed(),
-        )
+        self.budget.remaining(self.spent_ns()?)
     }
 
     async fn grant(&self, request: CapacityRequest) -> Result<CapacityLease, CaptureError> {
-        self.budget()?;
-        let policy = ReservationPolicy::Wait(Some(self.deadline));
+        self.remaining()?;
+        let deadline = self.budget.deadline();
+        let policy = ReservationPolicy::Wait(Some(deadline));
         tokio::select! {
             biased;
-            ()=self.cancelled.cancelled() => Err(CaptureError::Cancelled),
-            grant=tokio::time::timeout_at(self.deadline,self.capacity.reserve(request,policy)) => match grant {
-                Ok(Ok(lease))=>{self.budget()?;Ok(lease)}
-                Ok(Err(CapacityError::Expired))|Err(_)=> Err(CaptureError::Deadline),
-                Ok(Err(error))=>Err(error.into()),
+            () = self.cancelled.cancelled() => Err(CaptureError::Cancelled),
+            grant = tokio::time::timeout_at(deadline, self.capacity.reserve(request, policy)) => match grant {
+                Ok(Ok(lease)) => {
+                    self.remaining()?;
+                    Ok(lease)
+                }
+                Ok(Err(CapacityError::Expired)) | Err(_) => Err(CaptureError::Deadline),
+                Ok(Err(error)) => Err(error.into()),
             }
         }
     }
@@ -215,8 +196,8 @@ impl Attempt {
     async fn resume(&mut self, waiter: &mut PreparationWaiter) -> Result<Ready, CaptureError> {
         let event = tokio::select! {
             biased;
-            ()=self.cancelled.cancelled()=>return Err(CaptureError::Cancelled),
-            event=waiter.next(self.deadline)=>event,
+            () = self.cancelled.cancelled() => return Err(CaptureError::Cancelled),
+            event = waiter.next(self.budget.deadline()) => event,
         };
         let (ready, usage) = match event {
             PreparationEvent::Ready(ready, usage) => (Ok(ready), usage),
@@ -224,7 +205,7 @@ impl Attempt {
             PreparationEvent::Deadline(usage) => (Err(CaptureError::Deadline), usage),
         };
         self.charge(usage);
-        self.budget()?;
+        self.remaining()?;
         ready
     }
 
@@ -262,7 +243,7 @@ impl Attempt {
 
         loop {
             self.charge(waiter.take_usage());
-            self.budget()?;
+            self.remaining()?;
             let turn = current.store.turn()?;
             if turn == InitializationTurn::Complete {
                 break;
@@ -279,9 +260,8 @@ impl Attempt {
                 })
                 .await?;
             self.charge(waiter.take_usage());
-            let before = self.budget()?;
-            let limits = self.limits;
-            let start = self.start;
+            let before = self.remaining()?;
+            let allowance = self.budget;
             let sandbox = self.sandbox.clone();
             let token = self.cancelled.clone();
             let (returned, report, ns) = blocking(move || {
@@ -299,7 +279,7 @@ impl Attempt {
                     },
                     _ => return Err(CaptureError::NoWake),
                 };
-                let budget = remaining_budget(&limits, before.spent_ns, start.elapsed())?;
+                let budget = allowance.remaining(before.spent_ns)?;
                 let report = sandbox.initialize(&mut current.store, step, budget)?;
                 Ok((current, report, worker_ns(interval)?))
             })

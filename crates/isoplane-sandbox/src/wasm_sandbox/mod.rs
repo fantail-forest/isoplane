@@ -26,15 +26,15 @@ pub mod testing;
 // Shared inputs and results. Callers use the sandbox facade directly.
 pub use admission::{AdmissionError, ValidationReport, Violation, ViolationCode};
 pub use api::{
-    remaining_budget, task, ActivationDiagnostic, ActivationError, AdmissionFault, AdmittedModule,
+    task, ActivationDiagnostic, ActivationError, AdmissionFault, AdmittedModule,
     ApplicationInitialization, BudgetEnd, CaptureError, Completion, CompletionStatus,
     ControlSignal, EntryError, ExecutableLease, ExecutionLimit, GuestFailure, GuestTrap,
-    InitializationStep, InitializationTurn, Metering, ModuleInput, ModuleProfile, ModulePurpose,
-    OperationCompletion, OperationContext, OperationError, OperationGeneration, OperationId,
-    OperationKind, OperationOwner, OperationResult, OperationServices, OperationTicket,
-    OperationValue, PreparationCompletion, PreparationId, PreparationOperations, ReadReservation,
-    RemainingBudget, ResultDelivery, RuntimeCode, RuntimeInitialization, SignalResult, SliceEntry,
-    SlicePermit, SliceReport, StoreRequest,
+    InitializationBudget, InitializationStep, InitializationTurn, Metering, ModuleInput,
+    ModuleProfile, ModulePurpose, OperationCompletion, OperationContext, OperationError,
+    OperationGeneration, OperationId, OperationKind, OperationOwner, OperationResult,
+    OperationServices, OperationTicket, OperationValue, PreparationCompletion, PreparationId,
+    PreparationOperations, ReadReservation, RemainingBudget, ResultDelivery, RuntimeCode,
+    RuntimeInitialization, SignalResult, SliceEntry, SlicePermit, SliceReport, StoreRequest,
 };
 #[cfg(feature = "local-debug")]
 pub use api::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};

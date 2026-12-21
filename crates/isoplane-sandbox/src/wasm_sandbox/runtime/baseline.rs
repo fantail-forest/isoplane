@@ -3,18 +3,14 @@
 use crate::wasm_sandbox::store::{Initializing, InstanceStore};
 use crate::wasm_sandbox::{
     api::{
-        remaining_budget, AdmittedModule, CaptureError, InitializationStep, InitializationTurn,
+        AdmittedModule, CaptureError, InitializationBudget, InitializationStep, InitializationTurn,
         ModuleProfile, ModulePurpose,
     },
     image::runtime::{BaselineImage, BaselineRequest},
     ModuleHash, PreparedIdentity, TemplateImage, WasmSandbox,
 };
 use isoplane_contracts::capacity::{InitializationLimits, InitializationReservation};
-use std::{
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 /// Native code bound to one admission. There is no public constructor from
@@ -156,8 +152,7 @@ impl WasmSandbox {
         limits: &InitializationLimits,
         cancel: &CancellationToken,
     ) -> Result<(InstanceStore<Initializing>, u64), CaptureError> {
-        remaining_budget(limits, 0, Duration::ZERO)?;
-        let begin = Instant::now();
+        let allowance = InitializationBudget::start(limits)?;
         let mut store = InstanceStore::begin_runtime(
             self.stores(),
             code.template,
@@ -170,7 +165,7 @@ impl WasmSandbox {
             if cancel.is_cancelled() {
                 return Err(CaptureError::Cancelled);
             }
-            let budget = remaining_budget(limits, spent_ns, begin.elapsed())?;
+            let budget = allowance.remaining(spent_ns)?;
             let step = match store.turn()? {
                 InitializationTurn::Runtime => InitializationStep::Runtime,
                 InitializationTurn::Collect => InitializationStep::Collect,

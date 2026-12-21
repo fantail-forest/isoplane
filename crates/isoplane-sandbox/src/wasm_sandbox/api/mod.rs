@@ -185,7 +185,7 @@ pub use super::image::application::ApplicationInitialization;
 pub use super::runtime::{RuntimeCode, RuntimeInitialization};
 
 mod budget;
-pub use budget::remaining_budget;
+pub use budget::InitializationBudget;
 
 #[cfg(feature = "local-debug")]
 mod debug;
