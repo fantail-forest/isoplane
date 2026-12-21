@@ -1,8 +1,11 @@
 use std::collections::BTreeSet;
 
 use isoplane_contracts::guest::pal::{self, PalDef};
-use isoplane_contracts::{config::ValidationLimits, guest::imports};
-use wasmparser::{Export, ExternalKind, Import, TypeRef};
+use isoplane_contracts::{
+    config::ValidationLimits,
+    guest::{exports, imports},
+};
+use wasmparser::{ExternalKind, Import, TypeRef};
 
 use super::report::{Diagnostics, ValidationReport, Violation, ViolationCode};
 use super::scan::{
@@ -156,67 +159,61 @@ pub(super) fn check_exports(
     v: &mut Diagnostics,
     policy: &ValidationLimits,
 ) {
-    for name in imports::exports::REQUIRED
-        .iter()
-        .chain(imports::exports::OPTIONAL)
-    {
-        let want_kind = if *name == imports::exports::MEMORY {
-            ExternalKind::Memory
-        } else {
-            ExternalKind::Func
+    let required = exports::REQUIRED.iter().map(|&name| (name, false));
+    let optional = exports::OPTIONAL.iter().map(|&name| (name, true));
+    for (name, optional) in required.chain(optional) {
+        let Some(export) = s.exports.iter().find(|export| export.name == name) else {
+            if !optional {
+                v.push(Violation::about(
+                    ViolationCode::V1MissingExport,
+                    name,
+                    format!("required guest export `{name}` is missing — the host has no way to enter this module"),
+                ));
+            }
+            continue;
         };
-        match s.exports.iter().find(|export| export.name == *name) {
-            Some(Export { kind, index, .. }) if kind_matches(*kind, want_kind) => {
-                if want_kind == ExternalKind::Func {
-                    if let Some(want) = imports::exports::signature(name) {
-                        match s
-                            .func_type_of
-                            .get(*index as usize)
-                            .and_then(|t| s.func_types.get(*t as usize))
-                        {
-                            Some(Some(got)) if sig_matches(&want, got) => {}
-                            Some(Some(got)) => v.push(Violation::about(
-                                ViolationCode::V1SignatureMismatch,
-                                *name,
-                                format!(
-                                    "export `{name}` has signature {}, world declares {}",
-                                    render_sig(got),
-                                    render_want(&want)
-                                ),
-                            )),
-                            _ => v.push(Violation::new(
-                                ViolationCode::V1SignatureMismatch,
-                                format!("export `{name}` does not resolve to a function type"),
-                            )),
-                        }
-                    }
+        let signature = exports::signature(name);
+        let want_kind = if signature.is_some() {
+            ExternalKind::Func
+        } else {
+            ExternalKind::Memory
+        };
+        if !kind_matches(export.kind, want_kind) {
+            v.push(Violation::new(
+                ViolationCode::V1MissingExport,
+                format!(
+                    "export `{name}` is a {:?}, expected {want_kind:?}",
+                    export.kind
+                ),
+            ));
+            continue;
+        }
+        let Some(want) = signature else { continue };
+        match s
+            .func_type_of
+            .get(export.index as usize)
+            .and_then(|t| s.func_types.get(*t as usize))
+        {
+            Some(Some(got)) if sig_matches(&want, got) => {
+                if optional {
+                    report.record_optional(name);
                 }
             }
-            Some(Export { kind, .. }) => v.push(Violation::new(
-                ViolationCode::V1MissingExport,
-                format!("export `{name}` is a {kind:?}, expected {want_kind:?}"),
-            )),
-            None if imports::exports::OPTIONAL.contains(name) => {}
-            None => v.push(Violation::about(
-                ViolationCode::V1MissingExport,
-                *name,
+            Some(Some(got)) => v.push(Violation::about(
+                ViolationCode::V1SignatureMismatch,
+                name,
                 format!(
-                    "required guest export `{name}` is missing — the host has no way to \
-                     enter this module"
+                    "export `{name}` has signature {}, world declares {}",
+                    render_sig(got),
+                    render_want(&want)
                 ),
+            )),
+            _ => v.push(Violation::new(
+                ViolationCode::V1SignatureMismatch,
+                format!("export `{name}` does not resolve to a function type"),
             )),
         }
     }
-    report.optional_exports = imports::exports::OPTIONAL
-        .iter()
-        .copied()
-        .filter(|o| {
-            s.exports
-                .iter()
-                .any(|export| export.name == *o && kind_matches(export.kind, ExternalKind::Func))
-        })
-        .collect();
-
     if s.exports.len() as u32 > policy.max_exports {
         v.push(Violation::new(
             ViolationCode::V4ResourceBomb,

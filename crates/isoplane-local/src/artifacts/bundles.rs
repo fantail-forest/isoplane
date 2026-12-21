@@ -47,12 +47,7 @@ impl BundleInput {
             return Err(BundleError::Denied);
         }
         let report = WasmSandbox::check_application(&package.module, &package.runtime, manifest)?;
-        if shared
-            && (!report.has_initialize()
-                || !report
-                    .optional_exports
-                    .contains(&isoplane_contracts::guest::imports::exports::INITIALIZE_RUNTIME))
-        {
+        if shared && !report.supports_shared_initialization() {
             return Err(BundleError::Invalid);
         }
         Ok(BundleLease {

@@ -1,4 +1,4 @@
-use isoplane_contracts::guest::imports;
+use isoplane_contracts::guest::exports;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViolationCode {
@@ -64,15 +64,37 @@ impl std::fmt::Display for Violation {
     }
 }
 
+/// Capabilities established while checking guest entry points.
 #[derive(Debug, Clone, Default)]
 pub struct ValidationReport {
-    pub optional_exports: Vec<&'static str>,
+    optional_exports: Vec<&'static str>,
+    application: bool,
+    runtime: bool,
 }
 
 impl ValidationReport {
+    pub(super) fn record_optional(&mut self, name: &'static str) {
+        match name {
+            exports::INITIALIZE => self.application = true,
+            exports::INITIALIZE_RUNTIME => self.runtime = true,
+            _ => {}
+        }
+        self.optional_exports.push(name);
+    }
+
+    /// Optional ABI names for diagnostics, in registry order.
+    pub fn optional_exports(&self) -> &[&'static str] {
+        &self.optional_exports
+    }
+
+    /// Whether the application has an explicit initializer.
     pub fn has_initialize(&self) -> bool {
-        self.optional_exports
-            .contains(&imports::exports::INITIALIZE)
+        self.application
+    }
+
+    /// Shared runtimes require separate runtime and application stages.
+    pub fn supports_shared_initialization(&self) -> bool {
+        self.runtime && self.application
     }
 }
 

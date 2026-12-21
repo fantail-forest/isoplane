@@ -373,11 +373,7 @@ impl ModuleAdmission {
             return Err(AdmissionFault::Capacity);
         }
         if profile.purpose == ModulePurpose::Baseline
-            && (!inspection.report.has_initialize()
-                || !inspection
-                    .report
-                    .optional_exports
-                    .contains(&isoplane_contracts::guest::imports::exports::INITIALIZE_RUNTIME))
+            && !inspection.report.supports_shared_initialization()
         {
             return Err(AdmissionFault::MissingStage);
         }

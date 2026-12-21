@@ -4,8 +4,6 @@ pub const HOST_MODULE: &str = "isoplane";
 /// Names available to the guest SDK during runtime initialization.
 pub const RUNTIME_INIT_CAPABILITIES: &[&str] = &[HostImport::ClockNowCoarse.name()];
 
-pub use crate::guest::exports;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
     I32,

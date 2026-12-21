@@ -31,7 +31,7 @@ fn a_clean_module_validates_and_reports_its_optional_exports() {
     )
     .expect("clean module must validate");
 
-    assert_eq!(report.optional_exports, vec!["isoplane_gc_hint"]);
+    assert_eq!(report.optional_exports(), &["isoplane_gc_hint"]);
     assert!(!report.has_initialize());
 }
 

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 
-use isoplane_contracts::guest::imports::exports as guest_exports;
+use isoplane_contracts::guest::exports as guest_exports;
 
 use crate::wasm_sandbox::image::state;
 use crate::wasm_sandbox::image::{ImageBacking, ModuleHash, TemplateImage};
