@@ -6,15 +6,16 @@ async fn a_live_diagnostics_port_needs_no_routes_and_joins_idle_scrapers() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let observer = Arc::new(LocalExecutionObserver::new(Default::default()).unwrap());
-    let server = DiagnosticsServer::new(
+    let server = Arc::new(DiagnosticsServer::new(
         listener,
         &Default::default(),
         "trusted-node",
         observer.clone(),
-    );
-    let active = server.connections();
+    ));
     let stop = CancellationToken::new();
-    let serving = tokio::spawn(server.run(stop.clone()));
+    let task = server.clone();
+    let cancel = stop.clone();
+    let serving = tokio::spawn(async move { task.run(cancel).await });
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     for (method, path, status, body) in [
         (
@@ -76,15 +77,15 @@ async fn a_live_diagnostics_port_needs_no_routes_and_joins_idle_scrapers() {
             assert_eq!(text, prior);
         }
     }
-    assert!(!active.is_empty());
+    assert!(!server.active.is_empty());
     stop.cancel();
     tokio::time::timeout(Duration::from_secs(10), serving)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    assert!(active.is_empty());
-    assert!(active.is_closed());
+    assert!(server.active.is_empty());
+    assert!(server.active.is_closed());
     observer
         .flush(Instant::now() + Duration::from_secs(10))
         .await

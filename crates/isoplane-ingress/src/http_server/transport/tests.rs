@@ -3,7 +3,8 @@ use std::convert::Infallible;
 use bytes::Bytes;
 use http_body_util::Full;
 use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
+use tokio_util::task::TaskTracker;
 
 use super::*;
 
@@ -195,7 +196,14 @@ async fn a_full_listener_waits_for_a_socket_to_close_before_admitting_another() 
     };
     let first = TcpStream::connect(address).await.unwrap();
     let mut second = TcpStream::connect(address).await.unwrap();
-    let serving = serve_http(listener, limits, stop.clone(), connections.clone(), reply);
+    let incoming = IncomingConnections::new(ListenerSettings {
+        socket: listener,
+        limits,
+        body_idle_secs: super::super::default_body_idle_secs(),
+    });
+    let serving = incoming.listen(&stop, |connection| {
+        connections.spawn(connection.respond(stop.clone(), reply));
+    });
     tokio::pin!(serving);
     assert!(futures::poll!(&mut serving).is_pending());
     assert_eq!(connections.len(), 1);

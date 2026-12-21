@@ -15,7 +15,9 @@ use tokio::net::TcpListener;
 
 use crate::configuration::DiagnosticListener;
 use crate::observation::LocalExecutionObserver;
-use isoplane_ingress::http_server::{serve_http, ListenerLimits};
+use isoplane_ingress::http_server::{
+    default_body_idle_secs, IncomingConnections, ListenerSettings,
+};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -50,8 +52,7 @@ pub(crate) enum DiagnosticsError {
 
 /// The diagnostic port owns its connection budget separately from application traffic.
 pub(crate) struct DiagnosticsServer {
-    listener: TcpListener,
-    limits: ListenerLimits,
+    listener: IncomingConnections,
     endpoint: Arc<Endpoint>,
     active: TaskTracker,
 }
@@ -69,8 +70,11 @@ impl DiagnosticsServer {
         observer: Arc<LocalExecutionObserver>,
     ) -> Self {
         Self {
-            listener,
-            limits: config.limits,
+            listener: IncomingConnections::new(ListenerSettings {
+                socket: listener,
+                limits: config.limits,
+                body_idle_secs: default_body_idle_secs(),
+            }),
             active: TaskTracker::new(),
             endpoint: Arc::new(Endpoint {
                 node: node.to_owned(),
@@ -79,31 +83,35 @@ impl DiagnosticsServer {
         }
     }
 
-    /// Lets the supervisor join transports even if the accept task unwinds.
-    pub(crate) fn connections(&self) -> TaskTracker {
-        self.active.clone()
-    }
-
     /// Serve until cancelled, then join accepted connections.
-    pub(crate) async fn run(self, stop: CancellationToken) -> Result<(), DiagnosticsError> {
+    pub(crate) async fn run(&self, stop: CancellationToken) -> Result<(), DiagnosticsError> {
         let _cancel = stop.clone().drop_guard();
         let addr = self.listener.local_addr()?;
         tracing::info!(%addr, "admin/metrics listening");
-        let endpoint = self.endpoint;
-        serve_http(
-            self.listener,
-            self.limits,
-            stop,
-            self.active.clone(),
-            move |request, _| {
-                let response = endpoint.respond(request);
-                std::future::ready(Ok::<_, Infallible>(response))
-            },
-        )
-        .await;
+        self.listener
+            .listen(&stop, |connection| {
+                let endpoint = self.endpoint.clone();
+                let stop = stop.clone();
+                self.active.spawn(async move {
+                    let result = connection
+                        .respond(stop, move |request, _| {
+                            std::future::ready(Ok::<_, Infallible>(endpoint.respond(request)))
+                        })
+                        .await;
+                    if let Err(error) = result {
+                        tracing::debug!(%error, "diagnostic connection closed");
+                    }
+                });
+            })
+            .await;
+        self.wait_for_shutdown().await;
+        Ok(())
+    }
+
+    /// The supervisor can also join cleanup after a lost accept task.
+    pub(crate) async fn wait_for_shutdown(&self) {
         self.active.close();
         self.active.wait().await;
-        Ok(())
     }
 }
 

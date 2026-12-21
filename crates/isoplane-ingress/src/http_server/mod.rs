@@ -9,9 +9,7 @@ mod trace;
 mod transport;
 
 pub use admission::AdmissionLimits;
-pub use transport::{
-    retry_accept, serve_http, Connection, HttpTimeouts, IncomingConnections, ListenerLimits,
-};
+pub use transport::{retry_accept, Connection, HttpTimeouts, IncomingConnections, ListenerLimits};
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -147,16 +145,17 @@ impl HTTPServer {
             return Err(HttpError::Shutdown);
         }
         let _http_stop = self.stop.clone().drop_guard();
-        let local = settings.socket.local_addr()?;
+        let listener = IncomingConnections::new(settings);
+        let local = listener.local_addr()?;
         tracing::info!(addr = %local, "serving HTTP");
-        let serving = IncomingConnections::new(settings).listen(
-            self.stop.clone(),
-            self.connections.clone(),
-            move |connection| {
-                let server = self.clone();
-                async move { server.process(connection).await }
-            },
-        );
+        let serving = listener.listen(&self.stop, |connection| {
+            let server = self.clone();
+            self.connections.spawn(async move {
+                if let Err(error) = server.process(connection).await {
+                    tracing::debug!(%error, "HTTP connection closed");
+                }
+            });
+        });
         tokio::pin!(serving);
         tokio::select! {
             biased;

@@ -15,12 +15,11 @@ use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep_until, Instant};
 use tokio_io_timeout::TimeoutWriter;
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
 
 /// Resource limits for one plaintext HTTP listener.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -159,6 +158,27 @@ pub(super) struct IncomingRequest {
 }
 
 impl Connection {
+    /// Serve a host endpoint outside application routing under the
+    /// accepted socket's original deadlines and connection budget.
+    pub async fn respond<F, Fut, B, E>(
+        self,
+        stop: CancellationToken,
+        handle: F,
+    ) -> Result<(), HttpError>
+    where
+        F: Fn(Request<Incoming>, CancellationToken) -> Fut,
+        Fut: Future<Output = Result<Response<B>, E>>,
+        B: Body + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+        E: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
+    {
+        self.transport
+            .serve(self.stream, stop, move |incoming| {
+                handle(incoming.request, incoming.expired)
+            })
+            .await
+    }
+
     /// Stop after the first request, for an exclusive debug attachment.
     pub fn single_request(mut self, deadline: MatchDeadline) -> Self {
         self.transport.deadline = deadline;
@@ -200,6 +220,11 @@ impl IncomingConnections {
         }
     }
 
+    /// The actual address of this listener, including an OS-selected port.
+    pub fn local_addr(&self) -> io::Result<std::net::SocketAddr> {
+        self.settings.socket.local_addr()
+    }
+
     /// Dropping this future returns any reserved place, including during backoff.
     pub async fn accept(&self) -> Connection {
         let slot = self
@@ -219,62 +244,17 @@ impl IncomingConnections {
         }
     }
 
-    pub(super) async fn listen<F, Fut>(
-        self,
-        shutdown: CancellationToken,
-        connections: TaskTracker,
-        serve: F,
-    ) where
-        F: Fn(Connection) -> Fut,
-        Fut: Future<Output = Result<(), HttpError>> + Send + 'static,
-    {
+    /// Hand each accepted connection to its owning server. Cancellation
+    /// interrupts both a pending permit and accept backoff.
+    pub async fn listen(&self, stop: &CancellationToken, mut accepted: impl FnMut(Connection)) {
         loop {
-            let connection = tokio::select! {
+            tokio::select! {
                 biased;
-                () = shutdown.cancelled() => return,
-                connection = self.accept() => connection,
-            };
-            let task = serve(connection);
-            connections.spawn(async move {
-                if let Err(error) = task.await {
-                    tracing::debug!(%error, "HTTP connection closed");
-                }
-            });
+                () = stop.cancelled() => return,
+                connection = self.accept() => accepted(connection),
+            }
         }
     }
-}
-
-/// Serves within the socket budget until shutdown. The handler may cancel its connection's
-/// token to terminate the transport when an upload stalls.
-pub async fn serve_http<F, Fut, B, E>(
-    listener: TcpListener,
-    limits: ListenerLimits,
-    shutdown: CancellationToken,
-    connections: TaskTracker,
-    handle: F,
-) where
-    F: Fn(Request<Incoming>, CancellationToken) -> Fut + Clone + Send + 'static,
-    Fut: Future<Output = Result<Response<B>, E>> + Send + 'static,
-    B: Body + Send + 'static,
-    B::Data: Send,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    E: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
-{
-    let transport = IncomingConnections::new(ListenerSettings {
-        socket: listener,
-        limits,
-        body_idle_secs: super::default_body_idle_secs(),
-    });
-    transport
-        .listen(shutdown.clone(), connections, move |connection| {
-            let handle = handle.clone();
-            connection
-                .transport
-                .serve(connection.stream, shutdown.clone(), move |incoming| {
-                    handle(incoming.request, incoming.expired)
-                })
-        })
-        .await;
 }
 
 /// Retries failed accepts with bounded backoff. Dropping the future cancels the wait.

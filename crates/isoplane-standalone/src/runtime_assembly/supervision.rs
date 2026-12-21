@@ -5,19 +5,16 @@ use crate::{
 };
 use anyhow::Context;
 use isoplane_ingress::http_server::ListenerSettings;
-use std::{future::Future, io};
+use std::{future::Future, io, sync::Arc};
 use tokio::{
     net::TcpListener,
     task::{JoinHandle, JoinSet},
 };
-use tokio_util::{
-    sync::CancellationToken,
-    task::{task_tracker::TaskTrackerToken, TaskTracker},
-};
+use tokio_util::{sync::CancellationToken, task::task_tracker::TaskTrackerToken};
 
 pub(super) struct Listeners {
     tasks: JoinSet<anyhow::Result<&'static str>>,
-    diagnostics: TaskTracker,
+    diagnostics: Arc<DiagnosticsServer>,
     pressure: JoinHandle<()>,
     _active: TaskTrackerToken,
 }
@@ -58,8 +55,7 @@ impl Listeners {
             }
             primary = primary.and(result);
         }
-        self.diagnostics.close();
-        self.diagnostics.wait().await;
+        self.diagnostics.wait_for_shutdown().await;
         let sampling = self.pressure.await.context("memory pressure sampler lost");
         primary.and(sampling)
     }
@@ -74,13 +70,13 @@ impl RuntimeAssembly {
         startup: &mut Startup,
     ) -> Listeners {
         let ready = CancellationToken::new();
-        let diagnostics = DiagnosticsServer::new(
+        let diagnostics = Arc::new(DiagnosticsServer::new(
             diagnostic,
             &self.settings.admin,
             &self.settings.node,
             self.observer.clone(),
-        );
-        let engine = std::sync::Arc::downgrade(&self.engine);
+        ));
+        let engine = Arc::downgrade(&self.engine);
         let monitor =
             MemoryPressureMonitor::new(engine, self.capacity.clone(), &self.settings.host);
         let stopping = self.stop.child_token();
@@ -94,7 +90,7 @@ impl RuntimeAssembly {
         });
         let mut listeners = Listeners {
             tasks: JoinSet::new(),
-            diagnostics: diagnostics.connections(),
+            diagnostics: diagnostics.clone(),
             pressure,
             _active: self.accepting.token(),
         };
@@ -108,11 +104,10 @@ impl RuntimeAssembly {
         listeners.spawn(ready.clone(), "application", async move {
             http.run(endpoint, stop).await
         });
-        listeners.spawn(
-            ready.clone(),
-            "diagnostic",
-            diagnostics.run(self.stop.child_token()),
-        );
+        let stop = self.stop.child_token();
+        listeners.spawn(ready.clone(), "diagnostic", async move {
+            diagnostics.run(stop).await
+        });
         let LiveControl { socket, channel } = operator;
         let stop = self.stop.child_token();
         listeners.spawn(ready.clone(), "operator", async move {
