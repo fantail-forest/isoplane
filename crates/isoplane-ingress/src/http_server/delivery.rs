@@ -1,7 +1,7 @@
+mod reply;
 use super::{
     admission::{DeliveryPermit, HttpAdmissionError, RequestAdmission},
     listener::Exchange,
-    reply::{guest_stream_response, hold_until_body_end, host_response},
     routes::Routing,
     trace::RequestTrace,
     transport::PendingFlush,
@@ -15,6 +15,7 @@ use hyper::{Response, StatusCode};
 use isoplane_contracts::dispatch::{Invocation, Refusal};
 use isoplane_contracts::identity::DeliveryLease;
 use isoplane_providers::application_metadata_source::LookupError;
+use reply::{guest_stream_response, host_response, ReplyBody};
 use std::sync::Arc;
 
 /// The work permit has left ingress. The remaining hold covers only
@@ -35,25 +36,23 @@ impl Drop for DeliveryHold {
 
 pub(super) struct ClientReply {
     trace: RequestTrace,
-    response: Response<Body>,
-    hold: Option<DeliveryHold>,
+    response: Response<ReplyBody>,
 }
 
 impl ClientReply {
-    pub(super) fn local(trace: RequestTrace, response: Response<Body>) -> Self {
-        Self {
-            trace,
-            response,
-            hold: None,
-        }
+    pub(super) fn attempts_exhausted(trace: RequestTrace) -> Self {
+        trace.attempts_exhausted();
+        Self::local(trace, host_response(StatusCode::SERVICE_UNAVAILABLE, &[]))
+    }
+
+    fn local(trace: RequestTrace, response: Response<ReplyBody>) -> Self {
+        Self { trace, response }
     }
 
     pub(super) fn commit(self) -> Response<Body> {
-        let response = match self.hold {
-            Some(hold) => self.response.map(|body| hold_until_body_end(body, hold)),
-            None => self.response,
-        };
-        self.trace.response(response).map(BodyExt::boxed_unsync)
+        self.trace
+            .response(self.response)
+            .map(BodyExt::boxed_unsync)
     }
 }
 
@@ -95,14 +94,13 @@ impl ResponseDelivery {
         // A reload can occur during lookup or the capacity wait. Snapshot
         // the pair once, then keep all locks out of those waits.
         let router = self.routing.snapshot();
-        self.metrics
-            .received(router.as_ref().map_or(0, |r| r.generation()));
         let Some(router) = router else {
             return Ok(ClientReply::local(
                 trace,
                 self.failure(LookupError::Unavailable.into()),
             ));
         };
+        self.metrics.saw_generation(router.generation());
         let target = match router.resolve(&selector).await {
             Ok(target) => target,
             Err(error) => return Ok(ClientReply::local(trace, self.failure(error))),
@@ -154,12 +152,11 @@ impl ResponseDelivery {
         waiting.disarm();
         Ok(ClientReply {
             trace,
-            response,
-            hold: Some(hold),
+            response: response.map(|body| body.hold(hold)),
         })
     }
 
-    fn failure(&self, error: RouteError) -> Response<Body> {
+    fn failure(&self, error: RouteError) -> Response<ReplyBody> {
         use RouteError::{Lookup, Refused};
         tracing::Span::current().record("refusal", tracing::field::debug(&error));
         match error {
@@ -187,7 +184,7 @@ impl ResponseDelivery {
     }
 }
 
-fn overloaded() -> Response<Body> {
+fn overloaded() -> Response<ReplyBody> {
     host_response(
         StatusCode::SERVICE_UNAVAILABLE,
         &[(

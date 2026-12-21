@@ -1,7 +1,6 @@
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use bytes::Buf;
 use hyper::body::{Body, Frame, SizeHint};
 use hyper::{Method, Response, StatusCode};
 use isoplane_contracts::identity::{InvocationId, RequestId, TargetIdentity};
@@ -44,6 +43,7 @@ impl RequestReports {
         method: &Method,
         invocation: Option<InvocationId>,
     ) -> RequestTrace {
+        self.metrics.received();
         let id = RequestId::issue();
         let trace = RequestTrace {
             reports: self.clone(),
@@ -68,7 +68,6 @@ impl RequestReports {
 
 impl RequestTrace {
     pub(super) fn attempts_exhausted(&self) {
-        self.reports.metrics.received(0);
         self.span.record("refusal", "attempts_exhausted");
         self.reports.metrics.failed();
     }
@@ -140,11 +139,7 @@ impl RequestTrace {
                 StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
             );
         response.map(|inner| TracedBody {
-            remaining_bytes: if bodyless {
-                Some(0)
-            } else {
-                inner.size_hint().exact()
-            },
+            bodyless,
             inner,
             trace: self,
         })
@@ -176,7 +171,13 @@ impl Drop for RequestTrace {
 pub(super) struct TracedBody<B: Body + Unpin> {
     inner: B,
     trace: RequestTrace,
-    remaining_bytes: Option<u64>,
+    bodyless: bool,
+}
+
+impl<B: Body + Unpin> TracedBody<B> {
+    fn complete(&self) -> bool {
+        self.bodyless || self.inner.is_end_stream() || self.inner.size_hint().exact() == Some(0)
+    }
 }
 
 impl<B: Body + Unpin> Body for TracedBody<B> {
@@ -195,12 +196,8 @@ impl<B: Body + Unpin> Body for TracedBody<B> {
         match &result {
             Poll::Ready(Some(Err(_))) => this.trace.finish(DeliveryOutcome::BodyError),
             Poll::Ready(None) => this.trace.finish(DeliveryOutcome::Complete),
-            Poll::Ready(Some(Ok(frame))) => {
-                if let (Some(remaining), Some(data)) = (&mut this.remaining_bytes, frame.data_ref())
-                {
-                    *remaining = remaining.saturating_sub(data.remaining() as u64);
-                }
-                if this.remaining_bytes == Some(0) || this.inner.is_end_stream() {
+            Poll::Ready(Some(Ok(_))) => {
+                if this.complete() {
                     this.trace.finish(DeliveryOutcome::Complete);
                 }
             }
@@ -220,7 +217,7 @@ impl<B: Body + Unpin> Body for TracedBody<B> {
 
 impl<B: Body + Unpin> Drop for TracedBody<B> {
     fn drop(&mut self) {
-        if self.remaining_bytes == Some(0) || self.inner.is_end_stream() {
+        if self.complete() {
             self.trace.finish(DeliveryOutcome::Complete);
         }
     }

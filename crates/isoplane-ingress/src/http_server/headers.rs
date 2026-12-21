@@ -1,7 +1,7 @@
 use hyper::header::{HeaderName, CONNECTION};
 use hyper::HeaderMap;
 
-pub(crate) fn strip_connection_headers(headers: &mut HeaderMap) {
+pub(super) fn strip_connection_headers(headers: &mut HeaderMap) {
     let nominated: Vec<_> = headers
         .get_all(CONNECTION)
         .iter()

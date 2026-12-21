@@ -8,13 +8,13 @@ use hyper::header::{HeaderName, HeaderValue, CONTENT_LENGTH};
 use hyper::{Method, Response, StatusCode};
 use isoplane_contracts::streams::{Disposition, Reply, StreamError};
 
-use super::headers::strip_connection_headers;
+use super::super::headers::strip_connection_headers;
 use super::Body;
 
-pub(crate) fn host_response(
+pub(super) fn host_response(
     status: StatusCode,
     headers: &[(HeaderName, HeaderValue)],
-) -> Response<Body> {
+) -> Response<ReplyBody> {
     let mut resp = Response::new(full(Vec::new()));
     *resp.status_mut() = status;
     for (k, v) in headers {
@@ -23,13 +23,17 @@ pub(crate) fn host_response(
     resp
 }
 
-pub(crate) fn full(body: Vec<u8>) -> Body {
-    Full::new(Bytes::from(body))
-        .map_err(|never| match never {})
-        .boxed_unsync()
+fn full<G>(body: Vec<u8>) -> GuardedBody<G> {
+    GuardedBody {
+        remaining_bytes: Some(body.len() as u64),
+        body: Full::new(Bytes::from(body))
+            .map_err(|never| match never {})
+            .boxed_unsync(),
+        guard: None,
+    }
 }
 
-fn streaming(body: Reply) -> Body {
+fn streaming(body: Reply) -> ReplyBody {
     let remaining_bytes = body.remaining();
     let stream = futures::stream::unfold(Some(body), |body| async move {
         let mut body = body?;
@@ -44,26 +48,26 @@ fn streaming(body: Reply) -> Body {
     });
     GuardedBody {
         body: StreamBody::new(stream).boxed_unsync(),
-        guard: None::<()>,
+        guard: None,
         remaining_bytes,
     }
-    .boxed_unsync()
 }
 
-pub(crate) fn hold_until_body_end<G: Send + Unpin + 'static>(body: Body, guard: G) -> Body {
-    let remaining_bytes = body.size_hint().exact();
-    GuardedBody {
-        body,
-        guard: Some(guard),
-        remaining_bytes,
-    }
-    .boxed_unsync()
-}
+pub(super) type ReplyBody = GuardedBody<super::DeliveryHold>;
 
-struct GuardedBody<G> {
+/// The transport uses this exact length for framing. Tracing observes
+/// the same length and leaves ownership of the delivery permit here.
+pub(super) struct GuardedBody<G> {
     body: Body,
     guard: Option<G>,
     remaining_bytes: Option<u64>,
+}
+
+impl<G> GuardedBody<G> {
+    pub(super) fn hold(mut self, guard: G) -> Self {
+        self.guard = Some(guard);
+        self
+    }
 }
 
 impl<G: Unpin> HttpBodyTrait for GuardedBody<G> {
@@ -81,6 +85,9 @@ impl<G: Unpin> HttpBodyTrait for GuardedBody<G> {
                 if let (Some(remaining), Some(data)) = (&mut this.remaining_bytes, frame.data_ref())
                 {
                     *remaining = remaining.saturating_sub(data.len() as u64);
+                    if *remaining == 0 {
+                        this.guard.take();
+                    }
                 }
             }
             Poll::Ready(None | Some(Err(_))) => {
@@ -101,7 +108,7 @@ impl<G: Unpin> HttpBodyTrait for GuardedBody<G> {
     }
 }
 
-pub(crate) async fn guest_stream_response(method: &Method, reply: Reply) -> Response<Body> {
+pub(super) async fn guest_stream_response(method: &Method, reply: Reply) -> Response<ReplyBody> {
     let response = match guest_head(reply.head().status, &reply.head().headers) {
         Ok(response) => response,
         Err(_) => return host_response(StatusCode::BAD_GATEWAY, &[]),
@@ -182,7 +189,7 @@ mod tests {
         status: u16,
         headers: &[(String, String)],
         body: Vec<u8>,
-    ) -> Response<Body> {
+    ) -> Response<ReplyBody> {
         guest_stream_response(
             method,
             Reply::new(
@@ -381,7 +388,7 @@ mod tests {
             }
         }
         let released = Arc::new(AtomicBool::new(false));
-        let mut body = hold_until_body_end(full(b"AB".to_vec()), Guard(released.clone()));
+        let mut body = full(b"AB".to_vec()).hold(Guard(released.clone()));
         assert_eq!(
             body.size_hint().exact(),
             Some(2),

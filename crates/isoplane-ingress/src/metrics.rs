@@ -167,9 +167,12 @@ impl IngressMetrics {
         }
     }
 
-    pub(crate) fn received(&self, generation: u64) {
-        self.route_generation.fetch_max(generation, Relaxed);
+    pub(crate) fn received(&self) {
         count(&self.requests_total);
+    }
+
+    pub(crate) fn saw_generation(&self, generation: u64) {
+        self.route_generation.fetch_max(generation, Relaxed);
     }
 
     pub(crate) fn committed(&self, status: hyper::StatusCode) {
@@ -216,12 +219,14 @@ mod tests {
     fn scrapes_freeze_their_values_and_lifetime_counters_saturate() {
         let metrics = IngressMetrics::new();
         metrics.requests_total.store(u64::MAX - 1, Relaxed);
-        metrics.received(7);
+        metrics.received();
+        metrics.saw_generation(7);
         metrics.committed(hyper::StatusCode::OK);
         metrics.finished(std::time::Duration::from_micros(1));
         let frozen = metrics.snapshot();
         assert_eq!(metrics.snapshot(), frozen);
-        metrics.received(6);
+        metrics.received();
+        metrics.saw_generation(6);
         metrics.committed(hyper::StatusCode::OK);
         metrics.finished(std::time::Duration::from_micros(3));
         assert_eq!(frozen.committed[2], 1);

@@ -3,7 +3,6 @@ mod admission;
 mod delivery;
 mod headers;
 mod listener;
-mod reply;
 mod routes;
 mod trace;
 mod transport;
@@ -17,7 +16,7 @@ use std::sync::Arc;
 use crate::metrics::IngressMetrics;
 use admission::RequestAdmission;
 use bytes::Bytes;
-use delivery::ResponseDelivery;
+use delivery::{ClientReply, ResponseDelivery};
 use http_body_util::combinators::UnsyncBoxBody;
 use hyper::Response;
 use isoplane_contracts::dispatch::Cancellation;
@@ -71,8 +70,7 @@ pub struct ListenerSettings {
 /// HTTP entry point for a pre-bound listener or a host-supplied connection.
 #[derive(Clone)]
 pub struct HTTPServer {
-    delivery: Arc<ResponseDelivery>,
-    reports: Arc<RequestReports>,
+    listener: Arc<RequestListener>,
     stop: Cancellation,
     connections: tokio_util::task::TaskTracker,
 }
@@ -111,11 +109,11 @@ impl HTTPServer {
         observer: Arc<dyn ExecutionObserver>,
     ) -> Self {
         let stop = Cancellation::new();
-        let admission = RequestAdmission::new(limits, metrics.clone(), stop.clone());
+        let admission = RequestAdmission::new(limits, metrics.clone(), stop.child_token());
         let delivery = ResponseDelivery::new(routing, admission, metrics.clone());
+        let reports = Arc::new(RequestReports::new(observer, metrics));
         Self {
-            delivery: Arc::new(delivery),
-            reports: Arc::new(RequestReports::new(observer, metrics)),
+            listener: Arc::new(RequestListener::new(delivery, reports, stop.clone())),
             stop,
             connections: tokio_util::task::TaskTracker::new(),
         }
@@ -125,7 +123,7 @@ impl HTTPServer {
     /// This does not wait for guest activation or other host work to settle.
     pub fn shutdown(&self) {
         self.stop.cancel();
-        self.delivery.close();
+        self.listener.close();
     }
 
     /// Joins tracked transport cleanup after the listener's serve future has ended.
@@ -182,9 +180,7 @@ impl HTTPServer {
             .await
     }
 
-    async fn respond(&self, req: IncomingRequest) -> Result<Response<Body>, HttpError> {
-        let (listener, head, upload) =
-            RequestListener::receive(&self.delivery, &self.reports, &self.stop, req)?;
-        Ok(listener.handle(head, upload).await?.commit())
+    async fn respond(&self, request: IncomingRequest) -> Result<Response<Body>, HttpError> {
+        self.listener.handle(request).await.map(ClientReply::commit)
     }
 }
