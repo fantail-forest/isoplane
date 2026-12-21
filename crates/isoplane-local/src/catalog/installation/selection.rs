@@ -7,7 +7,7 @@ use super::{
 use crate::{
     artifacts::{
         BundleStaging, DeploymentReceipt, InstallationPreparation, InstallationRequest,
-        InstallationTarget, LocalArtifactStore, PreparationArtifacts,
+        LocalArtifactStore, PreparationArtifacts,
     },
     catalog::{DeploymentPin, DeploymentRecords, RecordError},
 };
@@ -16,15 +16,13 @@ use isoplane_contracts::{
     lifecycle::{TemplateReference, TemplateScope},
 };
 use isoplane_providers::{
-    application_metadata_source::Descriptor,
-    application_secret_source::{ApplicationSecretSource, SettingsSnapshot},
-    artifact_manager::ArtifactError,
+    application_metadata_source::Descriptor, application_secret_source::SettingsSnapshot,
 };
 use std::{path::Path, sync::Arc};
 
 /// The command keeps this lease through its last handoff attempt.
 pub struct InstallationLease {
-    authority: Arc<()>,
+    authority: Arc<super::SettingsCapture>,
     active: Arc<ActiveInstallation>,
 }
 
@@ -131,13 +129,13 @@ impl DeploymentInstallation {
         .await
         .map_err(|_| InstallationStorage::Worker)??;
         Ok(InstallationLease {
-            authority: self.authority.clone(),
+            authority: self.capture.clone(),
             active: Arc::new(active),
         })
     }
 
     fn check(&self, lease: &InstallationLease) -> Result<(), InstallationError> {
-        if !Arc::ptr_eq(&self.authority, &lease.authority) {
+        if !Arc::ptr_eq(&self.capture, &lease.authority) {
             return Err(InstallationError::Denied);
         }
         Ok(())
@@ -150,21 +148,12 @@ impl DeploymentInstallation {
         package: AdmittedPackage,
         request: InstallationRequest,
     ) -> Result<StagedRevision, InstallationError> {
-        self.check(lease)?;
         let capture = self.capture.clone();
-        let (target, revision, source) = lease
-            .stage_work(move |active| {
-                let target = request.open(&active.producer, package)?;
-                let revision = active.records.reserve(target.application())?;
-                let source = capture.freeze(&revision)?;
-                Ok((target, revision, source))
-            })
-            .await?;
-        let settings = source
-            .snapshot(&revision)
-            .await
-            .map_err(ArtifactError::from)?;
-        self.stage_bound(lease, target, settings).await
+        self.stage_with(lease, package, request, move |records, app| {
+            let revision = records.reserve(app)?;
+            Ok(capture.freeze(&revision)?)
+        })
+        .await
     }
 
     /// Tests control the version and configuration bytes. All admission,
@@ -177,46 +166,49 @@ impl DeploymentInstallation {
         request: InstallationRequest,
         settings: SettingsSnapshot,
     ) -> Result<StagedRevision, InstallationError> {
-        self.check(lease)?;
-        let target = lease
-            .stage_work(move |active| request.open(&active.producer, package))
-            .await?;
-        self.stage_bound(lease, target, settings).await
+        self.stage_with(lease, package, request, |_, _| Ok(settings))
+            .await
     }
 
-    async fn stage_bound(
+    /// Keep source capture, package admission and record creation in a
+    /// single filesystem job. It retains exclusion if the caller leaves.
+    async fn stage_with(
         &self,
         lease: &InstallationLease,
-        target: InstallationTarget,
-        settings: SettingsSnapshot,
+        package: AdmittedPackage,
+        request: InstallationRequest,
+        freeze: impl FnOnce(&DeploymentRecords, &str) -> Result<SettingsSnapshot, InstallationError>
+            + Send
+            + 'static,
     ) -> Result<StagedRevision, InstallationError> {
-        let (input, target) = target.authorize(&self.owner, settings)?;
-        let revision = target.revision().clone();
-        let owner = self.owner.clone();
-        let runtime = input.runtime().clone();
-        let inputs = lease
-            .stage_work(move |active| {
-                let bundle = active.packages.stage(target.revision(), input)?;
-                target.bind(bundle, |policy, condition| {
-                    let descriptor = Descriptor {
-                        owner,
-                        policy,
-                        condition,
-                        template: None,
-                    };
-                    active
-                        .records
-                        .create(active.producer.clone(), descriptor)
-                        .map_err(InstallationError::from)
-                })
+        self.check(lease)?;
+        let active = lease.active.clone();
+        let owner = self.capture.owner().to_owned();
+        tokio::task::spawn_blocking(move || {
+            let target = request.open(&active.producer, package)?;
+            let settings = freeze(&active.records, target.application())?;
+            let (input, target) = target.authorize(&owner, settings)?;
+            let revision = target.revision().clone();
+            let runtime = input.runtime().clone();
+            let bundle = active.packages.stage(&revision, input)?;
+            let inputs = target.bind(bundle, |policy, condition| {
+                let descriptor = Descriptor {
+                    owner,
+                    policy,
+                    condition,
+                    template: None,
+                };
+                Ok(active.records.create(active.producer.clone(), descriptor)?)
+            })?;
+            Ok(StagedRevision {
+                revision,
+                runtime,
+                provider: InstallationPreparation::new(inputs),
+                producer: active.producer.clone(),
             })
-            .await?;
-        Ok(StagedRevision {
-            revision,
-            runtime,
-            provider: InstallationPreparation::new(inputs),
-            producer: lease.active.producer.clone(),
         })
+        .await
+        .map_err(|_| InstallationStorage::Worker)?
     }
 
     /// A busy daemon lock is the only live path. Release this publication
@@ -231,7 +223,7 @@ impl DeploymentInstallation {
         self.check(lease)?;
         let pin = staged.verify(lease, reference).await?;
         let active = lease.active.clone();
-        let owner = self.owner.clone();
+        let owner = self.capture.owner().to_owned();
         let reference = reference.clone();
         let cancel = cancel.clone();
         // Once selection has started, wait for the actual outcome. Losing
@@ -274,16 +266,6 @@ impl ActiveInstallation {
 }
 
 impl InstallationLease {
-    async fn stage_work<T: Send + 'static>(
-        &self,
-        run: impl FnOnce(&ActiveInstallation) -> Result<T, InstallationError> + Send + 'static,
-    ) -> Result<T, InstallationError> {
-        let active = self.active.clone();
-        tokio::task::spawn_blocking(move || run(&active))
-            .await
-            .map_err(|_| InstallationStorage::Worker)?
-    }
-
     /// Finish normal cleanup off the command task. A cancelled caller
     /// still releases the lease when the last storage operation finishes.
     pub async fn close(self) {

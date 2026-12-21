@@ -1,31 +1,34 @@
 use crate::settings::{ApplicationSettings, SettingsCapture, SourceError};
-use isoplane_contracts::identity::Revision;
-use isoplane_providers::application_secret_source::ApplicationSecretSource;
+use std::sync::Arc;
 
 /// The producer freezes only the deployment being installed, before initialization.
 pub struct DeploymentInstallation {
-    capture: std::sync::Arc<SettingsCapture>,
-    #[cfg(unix)]
-    authority: std::sync::Arc<()>,
-    #[cfg(unix)]
-    owner: String,
+    capture: Arc<SettingsCapture>,
 }
+
 impl DeploymentInstallation {
-    /// Bind a producer to the owner and validated application settings. A later stage
-    /// freezes values for one revision.
+    /// Bind the installation to the owner and source declarations. No file
+    /// is read until a producer holds the installation lock.
     pub fn configured(owner: &str, entries: Vec<ApplicationSettings>) -> Result<Self, SourceError> {
         Ok(Self {
-            #[cfg(unix)]
-            authority: std::sync::Arc::new(()),
-            #[cfg(unix)]
-            owner: owner.to_owned(),
-            capture: std::sync::Arc::new(SettingsCapture::new(owner, entries)?),
+            capture: Arc::new(SettingsCapture::new(owner, entries)?),
         })
     }
 
-    /// Every new deployment gets an independent, revision-scoped reader.
-    pub fn freeze(&self, revision: &Revision) -> Result<impl ApplicationSecretSource, SourceError> {
-        self.capture.freeze(revision)
+    /// Supply a fixed revision to fixtures that prepare without a real installation.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn freeze(
+        &self,
+        revision: &isoplane_contracts::identity::Revision,
+    ) -> Result<
+        impl isoplane_providers::application_secret_source::ApplicationSecretSource,
+        SourceError,
+    > {
+        Ok(crate::settings::LocalSecretStore::frozen(
+            self.capture.owner(),
+            self.capture.freeze(revision)?,
+            isoplane_contracts::lifecycle::TemplateScope::Installation,
+        ))
     }
 }
 
@@ -39,11 +42,7 @@ pub struct AdmittedPackage {
     pub files: isoplane_sandbox::wasm_sandbox::GuestFiles,
 }
 
-#[cfg(unix)]
 mod failure;
-#[cfg(unix)]
 pub use failure::{InputError, InstallationError, InstallationStorage, UnconfirmedWrite};
-#[cfg(unix)]
 mod selection;
-#[cfg(unix)]
 pub use selection::{InstallationLease, OfflineSelection, StagedRevision};

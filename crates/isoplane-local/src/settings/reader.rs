@@ -1,7 +1,7 @@
 use super::{Binding, HostGrant, Revision, SettingsError, SettingsSnapshot, TemplateReference};
-use isoplane_providers::application_secret_source::{
-    valid_destination, GuestSettings, InvalidSettings,
-};
+#[cfg(unix)]
+use isoplane_providers::application_secret_source::GuestSettings;
+use isoplane_providers::application_secret_source::{valid_destination, InvalidSettings};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -62,12 +62,14 @@ pub fn validate(entries: &[ApplicationSettings]) -> Result<(), SourceError> {
 }
 
 /// An empty declaration still has an explicit application owner.
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 pub(super) struct PrivateSource<'a> {
     pub(super) tenant: &'a str,
     pub(super) application: &'a str,
 }
 
+#[cfg(unix)]
 pub(super) struct Input {
     pub(super) configuration: GuestSettings,
     pub(super) allowed_destinations: Vec<SocketAddr>,
@@ -76,7 +78,9 @@ pub(super) struct Input {
 /// Only a deployment producer holds source paths. Opening the store does
 /// not read siblings or access an existing deployment's source again.
 pub(super) struct SettingsReader {
+    #[cfg(unix)]
     owner: String,
+    #[cfg(unix)]
     entries: Vec<ApplicationSettings>,
 }
 
@@ -115,7 +119,10 @@ impl SettingsReader {
             Binding::Frozen { .. } => Err(SettingsError::Denied),
         }
     }
+}
 
+#[cfg(unix)]
+impl SettingsReader {
     pub(super) fn configured(
         owner: String,
         entries: Vec<ApplicationSettings>,

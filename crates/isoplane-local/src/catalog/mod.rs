@@ -88,7 +88,9 @@ impl ApplicationMetadataSource for LocalApplicationCatalog {
     }
 }
 
+#[cfg(unix)]
 mod installation;
+#[cfg(unix)]
 pub use installation::{AdmittedPackage, DeploymentInstallation};
 
 #[cfg(unix)]

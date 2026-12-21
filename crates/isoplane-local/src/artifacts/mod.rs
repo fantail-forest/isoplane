@@ -56,8 +56,6 @@ pub use store::production::{project, ProjectPreparation, ProjectPublication};
 
 #[cfg(unix)]
 pub use store::production::InstallationRequest;
-#[cfg(unix)]
-pub(crate) use store::production::InstallationTarget;
 
 #[cfg(unix)]
 mod bundles;

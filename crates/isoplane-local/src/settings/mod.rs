@@ -9,8 +9,10 @@ mod reader;
 use crate::artifacts::DeploymentReceipt;
 use isoplane_contracts::identity::Revision;
 use isoplane_contracts::lifecycle::{TemplateReference, TemplateScope};
+#[cfg(unix)]
+use reader::PrivateSource;
+use reader::SettingsReader;
 pub use reader::{validate, ApplicationSettings, SourceError};
-use reader::{PrivateSource, SettingsReader};
 use std::path::Path;
 use {
     isoplane_contracts::identity::HostGrant,
@@ -20,11 +22,13 @@ use {
 };
 
 /// Held only by the installation path.
+#[cfg(unix)]
 pub(crate) struct SettingsCapture {
     owner: String,
     reader: SettingsReader,
 }
 
+#[cfg(unix)]
 impl SettingsCapture {
     pub(crate) fn new(owner: &str, entries: Vec<ApplicationSettings>) -> Result<Self, SourceError> {
         Ok(Self {
@@ -33,23 +37,22 @@ impl SettingsCapture {
         })
     }
 
-    pub(crate) fn freeze(&self, revision: &Revision) -> Result<LocalSecretStore, SourceError> {
+    pub(crate) fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    pub(crate) fn freeze(&self, revision: &Revision) -> Result<SettingsSnapshot, SourceError> {
         let input = self.reader.source(PrivateSource {
             tenant: &self.owner,
             application: &revision.app,
         })?;
-        let frozen = SettingsSnapshot::freeze(
+        SettingsSnapshot::freeze(
             &self.owner,
             revision.clone(),
             input.configuration,
             input.allowed_destinations,
         )
-        .map_err(|_| SourceError::Owner)?;
-        Ok(LocalSecretStore::frozen(
-            &self.owner,
-            frozen,
-            TemplateScope::Installation,
-        ))
+        .map_err(|_| SourceError::Owner)
     }
 }
 

@@ -21,7 +21,6 @@ use std::sync::Arc;
 
 mod target;
 pub use target::InstallationRequest;
-pub(crate) use target::InstallationTarget;
 
 pub(crate) struct InstallationInput {
     record: StagedRecord,
