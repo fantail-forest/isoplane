@@ -1210,7 +1210,10 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
     assert_eq!(records[0]["slice_occupancy_ns"], 0);
     assert_eq!(meters.occupancy_ns(), 50);
     assert_eq!(
-        executor.metrics().tenant_occupancy_ns["acme"],
+        executor
+            .counters()
+            .tenant_occupancy_ns("acme")
+            .expect("tenant meter"),
         50,
         "tenant aggregates include the final reactor poll"
     );
@@ -1236,7 +1239,10 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
         "later polls remain charged to the application"
     );
     assert_eq!(
-        executor.metrics().tenant_occupancy_ns["acme"],
+        executor
+            .counters()
+            .tenant_occupancy_ns("acme")
+            .expect("tenant meter"),
         100,
         "polls after dispatch completion remain visible in tenant aggregates"
     );

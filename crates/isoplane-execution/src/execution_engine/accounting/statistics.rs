@@ -221,12 +221,12 @@ impl ExecutionMetrics {
             activation_sum_us: activation.sum,
             activation_p50_us: activation.p50,
             activation_p99_us: activation.p99,
-            tenant_occupancy_ns: self
+            occupancy_ns: self
                 .by_tenant
                 .lock()
-                .iter()
-                .map(|(tenant, metrics)| (tenant.clone(), metrics.occupancy_ns()))
-                .collect(),
+                .values()
+                .map(|metrics| metrics.occupancy_ns())
+                .fold(0, u64::saturating_add),
             #[cfg(any(test, feature = "test-util"))]
             wakes: read(Count::Wake),
             #[cfg(any(test, feature = "test-util"))]
@@ -286,9 +286,9 @@ pub struct ExecutionSnapshot {
     pub activation_p50_us: u64,
     /// 99th percentile restore duration in microseconds, or zero before any restore.
     pub activation_p99_us: u64,
-    /// Each tenant's measured slice and reactor occupancy, including work
-    /// after a dispatch ends.
-    pub tenant_occupancy_ns: BTreeMap<String, u64>,
+    /// Measured slice and reactor occupancy across all tenants, including
+    /// work completed after retirement. A scrape never needs tenant labels.
+    pub occupancy_ns: u64,
     #[cfg(any(test, feature = "test-util"))]
     pub wakes: u64,
     #[cfg(any(test, feature = "test-util"))]
@@ -335,6 +335,16 @@ impl ExecutionCounters {
     #[cfg(any(test, feature = "test-util"))]
     pub fn dispatch_outcomes(&self) -> BTreeMap<(&'static str, u16), u64> {
         self.0.dispatch_outcomes.lock().clone()
+    }
+
+    /// Lifetime occupancy for a single tenant, including its late reactor polls.
+    /// Reading a missing tenant never creates a counter for it.
+    pub fn tenant_occupancy_ns(&self, tenant: &str) -> Option<u64> {
+        self.0
+            .by_tenant
+            .lock()
+            .get(tenant)
+            .map(|metrics| metrics.occupancy_ns())
     }
 
     /// Read the latest totals even after the engine has shut down.

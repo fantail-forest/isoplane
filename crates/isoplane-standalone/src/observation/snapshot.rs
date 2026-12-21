@@ -1,12 +1,11 @@
 use super::{EventTotals, LocalExecutionObserver, TelemetryError};
 use crate::capacity::StartGauge;
 use isoplane_execution::execution_engine::ExecutionCounters;
-use isoplane_ingress::{IngressMetrics, IngressSnapshot, LatencySnapshot};
-use std::sync::Arc;
+use isoplane_ingress::{IngressSnapshot, LatencySnapshot};
 
 pub(super) struct Sources {
     engine: ExecutionCounters,
-    ingress: Arc<IngressMetrics>,
+    ingress: Box<dyn Fn() -> IngressSnapshot + Send + Sync>,
     starts: StartGauge,
 }
 
@@ -37,13 +36,13 @@ impl LocalExecutionObserver {
     pub(crate) fn attach(
         &self,
         engine: ExecutionCounters,
-        ingress: Arc<IngressMetrics>,
+        ingress: impl Fn() -> IngressSnapshot + Send + Sync + 'static,
         starts: StartGauge,
     ) -> Result<(), TelemetryError> {
         self.sources
             .set(Sources {
                 engine,
-                ingress,
+                ingress: Box::new(ingress),
                 starts,
             })
             .map_err(|_| TelemetryError::AlreadyAttached)
@@ -61,14 +60,9 @@ impl LocalExecutionObserver {
         let engine = sources.engine.snapshot();
         MetricsSnapshot {
             execution,
-            ingress: sources.ingress.snapshot(),
+            ingress: (sources.ingress)(),
             dispatches_total: engine.dispatches,
-            occupancy_ms_total: engine
-                .tenant_occupancy_ns
-                .values()
-                .copied()
-                .fold(0, u64::saturating_add) as f64
-                / 1e6,
+            occupancy_ms_total: engine.occupancy_ns as f64 / 1e6,
             activation: LatencySnapshot {
                 p50_us: engine.activation_p50_us,
                 p99_us: engine.activation_p99_us,

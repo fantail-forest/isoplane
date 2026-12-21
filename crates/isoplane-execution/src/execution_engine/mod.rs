@@ -481,6 +481,7 @@ impl ExecutionEngine {
     }
 
     /// Take one sample of the execution counters and resident population.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn metrics(&self) -> ExecutionSnapshot {
         self.metrics.snapshot()
     }

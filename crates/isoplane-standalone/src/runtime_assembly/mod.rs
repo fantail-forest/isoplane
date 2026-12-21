@@ -377,7 +377,12 @@ impl RuntimeAssembly {
         let commands = ControlChannel::server(inputs, lifecycle, routes.clone());
         let dispatch: Arc<dyn InvocationDispatcher> = engine.clone();
         let ingress = Arc::new(IngressMetrics::new());
-        observer.attach(engine.counters(), ingress.clone(), capacity.start_gauge())?;
+        let observed = ingress.clone();
+        observer.attach(
+            engine.counters(),
+            move || observed.snapshot(),
+            capacity.start_gauge(),
+        )?;
         let http = HTTPServer::new(
             routes.catalog(ingress.route_observer()),
             dispatch,
