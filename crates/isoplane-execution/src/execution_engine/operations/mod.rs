@@ -9,18 +9,20 @@ use std::sync::{
 use isoplane_contracts::identity::{DispatchId, InstanceId};
 use isoplane_sandbox::wasm_sandbox::{OperationId, OperationOwner};
 
-use super::state::index::ShardedMap;
+use super::state::{
+    index::ShardedMap,
+    scope::{ReadySignal, RequestBackgroundTurn},
+};
 
 mod account;
 pub(super) mod preparation;
 
-use account::OperationAccount;
 pub(super) use account::OperationNotice;
 pub use account::Ready;
 pub(super) use account::{
-    OperationAuthority, OperationRead, OperationReadiness, RetainedOperations, RetainedWork,
-    Selection,
+    CompletionPort, OperationRead, RetainedOperations, RetainedWork, Selection,
 };
+use account::{Destination, OperationAccount};
 #[cfg(any(test, feature = "test-util"))]
 pub use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 #[cfg(any(test, feature = "test-util"))]
@@ -103,10 +105,12 @@ impl PendingOperations {
         native_handles: usize,
         pending_per_request: u32,
         requests: std::num::NonZeroU16,
+        queue: Arc<dyn ReadySignal>,
     ) -> InstanceOperations {
         let entries = retained_entry_limit(native_handles, pending_per_request, requests);
         InstanceOperations {
             account: self.open(instance, entries),
+            queue,
             request_limit: pending_per_request,
             retained_limit: native_handles.min(u32::MAX as usize) as u32,
         }
@@ -128,11 +132,8 @@ impl PendingOperations {
     }
 
     pub fn has_runnable(&self, instance: InstanceId) -> bool {
-        self.has_result(instance, Selection::Foreground)
-    }
-
-    pub(super) fn has_background_ready(&self, instance: InstanceId) -> bool {
-        self.has_result(instance, Selection::Background)
+        self.existing(instance)
+            .is_some_and(|a| a.has_result(Selection::Foreground))
     }
 
     pub fn pending_total(&self, instance: InstanceId) -> usize {
@@ -153,23 +154,58 @@ impl PendingOperations {
 /// stays closed even if a caller holds this handle past retirement.
 pub(super) struct InstanceOperations {
     account: Arc<OperationAccount>,
+    queue: Arc<dyn ReadySignal>,
     request_limit: u32,
     retained_limit: u32,
 }
 
+/// Observe a single resident without extending its lifetime.
+pub(super) struct RetainedReadiness(std::sync::Weak<OperationAccount>);
+
+impl RetainedReadiness {
+    pub(super) fn ready(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|a| a.has_result(Selection::Background))
+    }
+}
+
 impl InstanceOperations {
-    pub(super) fn request(&self, dispatch: DispatchId) -> Option<OperationAuthority> {
+    pub(super) fn readiness(&self) -> RetainedReadiness {
+        RetainedReadiness(Arc::downgrade(&self.account))
+    }
+
+    pub(super) fn has_runnable(&self) -> bool {
+        self.account.has_result(Selection::Foreground)
+    }
+
+    pub(super) fn has_retained(&self) -> bool {
+        self.account.has_retained()
+    }
+
+    pub(super) fn request(&self, dispatch: DispatchId) -> Option<Arc<CompletionPort>> {
         let instance = self.account.instance();
         self.account.authorize(
             OperationOwner::Dispatch { instance, dispatch },
             self.request_limit,
+            Destination::Serving {
+                queue: self.queue.clone(),
+                background: None,
+            },
         )
     }
 
-    pub(super) fn retained(&self) -> Option<OperationAuthority> {
+    pub(super) fn retained(
+        &self,
+        turn: std::sync::Weak<dyn RequestBackgroundTurn>,
+    ) -> Option<Arc<CompletionPort>> {
         self.account.authorize(
             OperationOwner::Retained(self.account.instance()),
             self.retained_limit,
+            Destination::Serving {
+                queue: self.queue.clone(),
+                background: Some(turn),
+            },
         )
     }
 }

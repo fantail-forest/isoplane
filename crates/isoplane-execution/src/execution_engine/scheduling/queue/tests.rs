@@ -224,12 +224,11 @@ fn a_signal_preserves_the_ready_record_and_distinguishes_closed_and_stale() {
     let signal = ScheduleNotification::for_host(
         &queue,
         lookup,
-        table.readiness(),
         Arc::new(crate::execution_engine::ExecutionMetrics::new()),
     );
     let id = table.alloc(slot.id(), 1, "timer", 1).unwrap();
     let notice = table.notice(id.into()).unwrap();
-    let ready = || ReadyWork::Operation(notice);
+    let ready = || ReadyWork::Operation(notice.clone());
     assert_eq!(signal.wake(ready()), ScheduleResult::Stale);
     assert_eq!(queue.depth(), 0);
     table.complete(

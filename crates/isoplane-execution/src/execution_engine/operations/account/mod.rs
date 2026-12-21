@@ -23,7 +23,8 @@ mod retention;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::execution_engine) use callback::{OperationAuthority, OperationReadiness};
+pub(in crate::execution_engine) use callback::CompletionPort;
+pub(super) use callback::Destination;
 pub(in crate::execution_engine) use delivery::{OperationRead, Selection};
 pub(in crate::execution_engine) use retention::{RetainedOperations, RetainedWork};
 
@@ -89,13 +90,28 @@ impl From<OperationTicket> for OperationKey {
 
 /// The scheduler can route a wake without access to the producer ticket,
 /// buffered result, or task. The registry checks the original key.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct OperationNotice {
     instance: InstanceId,
+    account: std::sync::Weak<OperationAccount>,
     key: OperationKey,
 }
 
 impl OperationNotice {
+    fn new(account: &Arc<OperationAccount>, key: OperationKey) -> Self {
+        Self {
+            instance: account.instance,
+            account: Arc::downgrade(account),
+            key,
+        }
+    }
+
+    pub(in crate::execution_engine) fn deliverable(&self) -> bool {
+        self.account
+            .upgrade()
+            .is_some_and(|a| a.deliverable(self.key))
+    }
+
     pub(in crate::execution_engine) fn instance(&self) -> InstanceId {
         self.instance
     }
@@ -219,6 +235,10 @@ impl OperationSet {
         self.find(key).is_some_and(Operation::pending)
     }
 
+    fn pending_total(&self) -> usize {
+        self.entries.len() - self.ready.len()
+    }
+
     fn has_undelivered(&self) -> bool {
         self.entries.values().any(|entry| {
             !matches!(entry.receiver, OperationOwner::Retained(_)) && entry.is_guest_work()
@@ -307,8 +327,7 @@ impl OperationAccount {
     }
 
     pub(super) fn pending_total(&self) -> usize {
-        let state = self.inner.lock();
-        state.entries.len() - state.ready.len()
+        self.inner.lock().pending_total()
     }
 
     #[cfg(feature = "rust-guests")]

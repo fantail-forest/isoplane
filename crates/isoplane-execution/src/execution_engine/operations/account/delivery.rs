@@ -59,23 +59,24 @@ impl OperationSet {
             .iter()
             .find_map(|id| self.entries.get(id).filter(|op| accepts(op.receiver)))
     }
+
+    fn has_result(&self, selection: Selection) -> bool {
+        self.selected(|owner| selection.accepts(owner)).is_some()
+    }
+}
+
+impl OperationAccount {
+    pub(in crate::execution_engine::operations) fn has_result(&self, selection: Selection) -> bool {
+        self.inner.lock().has_result(selection)
+    }
+
+    pub(in crate::execution_engine::operations) fn has_retained(&self) -> bool {
+        let state = self.inner.lock();
+        state.pending_total() > 0 || state.has_result(Selection::Background)
+    }
 }
 
 impl PendingOperations {
-    pub(in crate::execution_engine::operations) fn has_result(
-        &self,
-        instance: InstanceId,
-        selection: Selection,
-    ) -> bool {
-        self.existing(instance).is_some_and(|account| {
-            account
-                .inner
-                .lock()
-                .selected(|owner| selection.accepts(owner))
-                .is_some()
-        })
-    }
-
     pub(in crate::execution_engine) fn next(
         &self,
         instance: InstanceId,

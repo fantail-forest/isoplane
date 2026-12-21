@@ -82,7 +82,6 @@ impl Drop for WakeReservation {
 pub(super) struct ScheduleNotification {
     queue: Weak<super::ReadyQueue>,
     lookup: instances::ResidentLookup,
-    operations: operations::OperationReadiness,
     #[cfg(any(test, feature = "test-util"))]
     metrics: Arc<ExecutionMetrics>,
 }
@@ -93,13 +92,11 @@ impl ScheduleNotification {
     pub(super) fn for_host(
         queue: &Arc<super::ReadyQueue>,
         lookup: instances::ResidentLookup,
-        operations: operations::OperationReadiness,
         #[cfg(any(test, feature = "test-util"))] metrics: Arc<ExecutionMetrics>,
     ) -> Arc<dyn ReadySignal> {
         Arc::new(Self {
             queue: Arc::downgrade(queue),
             lookup,
-            operations,
             #[cfg(any(test, feature = "test-util"))]
             metrics,
         })
@@ -118,7 +115,7 @@ impl ScheduleNotification {
             return ScheduleResult::Stale;
         };
         if let state::ReadyWork::Operation(notice) = work {
-            if !self.operations.deliverable(notice) {
+            if !notice.deliverable() {
                 return ScheduleResult::Stale;
             }
         }

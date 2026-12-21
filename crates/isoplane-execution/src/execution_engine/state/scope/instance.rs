@@ -179,14 +179,16 @@ impl InstanceExecution {
         idle: Arc<crate::execution_engine::instances::IdleDeadline>,
     ) -> Self {
         let instance = platform.instance();
-        let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
-            instance,
-            runtime.as_ref().map(|host| host.background_signals()),
-            idle,
-        ));
         let operations = runtime
             .as_ref()
             .map(|host| host.open(&platform, requests_per_instance, meters));
+        let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
+            instance,
+            operations
+                .as_ref()
+                .map(ResidentOperations::background_signals),
+            idle,
+        ));
         let retained = operations.as_ref().and_then(|account| {
             let attribution = Attribution::default();
             attribution.set(background.clone());

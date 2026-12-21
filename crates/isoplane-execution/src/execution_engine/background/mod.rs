@@ -77,14 +77,14 @@ impl Credit {
 pub(in crate::execution_engine) struct BackgroundSignals {
     wake: Arc<dyn ReadySignal>,
     reactor: tokio::runtime::Handle,
-    pending: crate::execution_engine::operations::OperationReadiness,
+    pending: crate::execution_engine::operations::RetainedReadiness,
 }
 
 impl BackgroundSignals {
     pub(in crate::execution_engine) fn new(
         wake: Arc<dyn ReadySignal>,
         reactor: tokio::runtime::Handle,
-        pending: crate::execution_engine::operations::OperationReadiness,
+        pending: crate::execution_engine::operations::RetainedReadiness,
     ) -> Self {
         Self {
             wake,
@@ -182,7 +182,7 @@ impl BackgroundWork {
             || self
                 .signals
                 .as_ref()
-                .is_some_and(|host| host.pending.background(self.instance))
+                .is_some_and(|host| host.pending.ready())
     }
 
     /// Report the currently spendable grant without consuming demand.

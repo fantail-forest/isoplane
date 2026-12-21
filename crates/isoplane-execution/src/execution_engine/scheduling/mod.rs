@@ -121,7 +121,6 @@ impl SliceScheduler {
         let wake = notifications::ScheduleNotification::for_host(
             &ready,
             lookup,
-            operations.readiness(),
             #[cfg(any(test, feature = "test-util"))]
             metrics.clone(),
         );

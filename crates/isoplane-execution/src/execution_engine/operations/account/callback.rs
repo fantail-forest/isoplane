@@ -1,34 +1,43 @@
 //! Issue capabilities only from a trusted execution or preparation scope.
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use isoplane_contracts::{
     guest::result::{FutureError, ResultRecord},
-    identity::{DispatchId, InstanceId},
+    identity::DispatchId,
 };
 use isoplane_sandbox::wasm_sandbox::{
-    CompletionStatus, ControlSignal, OperationError, OperationGeneration, OperationId,
-    OperationKind, OperationOwner, OperationResult, OperationTicket, ReadReservation,
-    ResultDelivery,
+    CompletionStatus, ControlSignal, OperationCompletion, OperationError, OperationGeneration,
+    OperationId, OperationKind, OperationOwner, OperationResult, OperationTicket,
+    PreparationCompletion, PreparationId, ReadReservation, ResultDelivery, SignalResult,
 };
 
-use super::{
-    OperationAccount, OperationKey, OperationNotice, OperationSet, PendingOperations, ReadSpace,
-    WakeTarget,
-};
-use crate::execution_engine::state::scope::ReadySignal;
+use super::{OperationAccount, OperationKey, OperationNotice, OperationSet, ReadSpace, WakeTarget};
+use crate::execution_engine::state::scope::{ReadySignal, RequestBackgroundTurn};
 
 #[cfg(test)]
 use isoplane_sandbox::wasm_sandbox::OperationValue;
 #[cfg(test)]
 use parking_lot::Mutex;
 
+/// Each issued scope has exactly one route for its entire lifetime.
+/// Preparation has no scheduler and cannot request a background turn.
+#[derive(Clone)]
+pub(in crate::execution_engine::operations) enum Destination {
+    Serving {
+        queue: Arc<dyn ReadySignal>,
+        background: Option<Weak<dyn RequestBackgroundTurn>>,
+    },
+    Preparation(Arc<tokio::sync::Notify>),
+}
+
 /// Only the execution owner can mint a scope. A callback can release or
 /// settle its own transferred ticket after handoff, but cannot launch new work.
-pub(in crate::execution_engine) struct OperationAuthority {
+pub(in crate::execution_engine) struct CompletionPort {
     account: Arc<OperationAccount>,
     owner: OperationOwner,
     generation: OperationGeneration,
     limit: u32,
+    destination: Destination,
 }
 
 impl OperationAccount {
@@ -36,34 +45,25 @@ impl OperationAccount {
         self: &Arc<Self>,
         owner: OperationOwner,
         limit: u32,
-    ) -> Option<OperationAuthority> {
+        destination: Destination,
+    ) -> Option<Arc<CompletionPort>> {
         if owner.instance() != self.instance() {
             return None;
         }
         let generation = self.inner.lock().bind(owner)?;
-        Some(OperationAuthority {
+        Some(Arc::new(CompletionPort {
             account: self.clone(),
             owner,
             generation,
             limit,
-        })
+            destination,
+        }))
     }
 }
 
-impl OperationAuthority {
+impl CompletionPort {
     fn live(&self, state: &OperationSet) -> bool {
         state.generation(self.owner) == Some(self.generation)
-    }
-
-    pub(in crate::execution_engine) fn can_capture(&self, instance: InstanceId) -> bool {
-        let account = self.account.inner.lock();
-        self.owner == OperationOwner::Initialization(instance)
-            && self.live(&account)
-            && !account.has_undelivered()
-    }
-
-    pub(in crate::execution_engine) fn allows_background(&self) -> bool {
-        matches!(self.owner, OperationOwner::Retained(_)) && self.live(&self.account.inner.lock())
     }
 
     pub(in crate::execution_engine) fn cancellation_id(&self) -> Option<OperationId> {
@@ -85,41 +85,6 @@ impl OperationAuthority {
             .alloc_control(&mut state, self.owner, signal, self.generation)
     }
 
-    pub(in crate::execution_engine) fn signal(
-        &self,
-        signal: ControlSignal,
-        receiver: &dyn ReadySignal,
-    ) -> Option<OperationId> {
-        let value = match signal {
-            ControlSignal::Continuation => ResultRecord::Ok(Vec::new()),
-            ControlSignal::Cancellation => ResultRecord::Err(FutureError::Cancelled),
-            ControlSignal::Background => return None,
-        };
-        let key = self.arm(signal)?;
-        let target = self.account.complete(key, value, None, None);
-        match self.account.publish(receiver, key, target) {
-            CompletionStatus::Stale => None,
-            CompletionStatus::Accepted | CompletionStatus::Duplicate => Some(key.id()),
-        }
-    }
-
-    pub(in crate::execution_engine) fn discard_id(&self, id: OperationId) -> CompletionStatus {
-        if matches!(self.owner, OperationOwner::Initialization(_)) {
-            return CompletionStatus::Stale;
-        }
-        let mut state = self.account.inner.lock();
-        if !self.live(&state) {
-            return CompletionStatus::Stale;
-        }
-        let removed = state.remove(id);
-        drop(state);
-        if self.account.cancel(removed) {
-            CompletionStatus::Accepted
-        } else {
-            CompletionStatus::Stale
-        }
-    }
-
     // The issuing scope can still finish a transferred operation. Each
     // mutation checks the complete ticket under the account lock.
     fn accepts(&self, ticket: OperationTicket) -> bool {
@@ -127,57 +92,37 @@ impl OperationAuthority {
     }
 }
 
-/// Scheduling can validate notifications without obtaining the ability to
-/// settle an operation or extend the lifetime of the execution host.
-#[derive(Clone)]
-pub(in crate::execution_engine) struct OperationReadiness(std::sync::Weak<PendingOperations>);
-
-impl OperationReadiness {
-    pub(in crate::execution_engine) fn deliverable(&self, notice: OperationNotice) -> bool {
-        self.0.upgrade().is_some_and(|table| {
-            table
-                .existing(notice.instance)
-                .is_some_and(|account| account.deliverable(notice.key))
-        })
-    }
-
-    pub(in crate::execution_engine) fn background(&self, instance: InstanceId) -> bool {
-        self.0
-            .upgrade()
-            .is_some_and(|table| table.has_background_ready(instance))
-    }
-}
-
-impl PendingOperations {
-    pub(in crate::execution_engine) fn readiness(self: &Arc<Self>) -> OperationReadiness {
-        OperationReadiness(Arc::downgrade(self))
-    }
-}
-
 impl OperationAccount {
-    fn deliverable(&self, key: OperationKey) -> bool {
+    pub(super) fn deliverable(&self, key: OperationKey) -> bool {
         self.inner.lock().find(key).is_some_and(|op| !op.pending())
     }
 
     /// Only the first producer signals. A refused wake gives the payload
     /// and its rollback guard back immediately, even on a late completion.
     pub(super) fn publish(
-        &self,
-        receiver: &dyn ReadySignal,
+        self: &Arc<Self>,
+        destination: &Destination,
         key: OperationKey,
         target: WakeTarget,
     ) -> CompletionStatus {
         use crate::execution_engine::state::{ReadyWork, ScheduleResult};
-        let instance = match target {
+        match target {
             WakeTarget::Orphan => return CompletionStatus::Stale,
             WakeTarget::Duplicate => return CompletionStatus::Duplicate,
-            WakeTarget::Instance(instance) => instance,
+            WakeTarget::Instance(_) => {}
         };
         // A concurrent visit may already have consumed the work.
         if !self.deliverable(key) {
             return CompletionStatus::Accepted;
         }
-        match receiver.wake(ReadyWork::Operation(OperationNotice { instance, key })) {
+        let queue = match destination {
+            Destination::Preparation(waiter) => {
+                waiter.notify_one();
+                return CompletionStatus::Accepted;
+            }
+            Destination::Serving { queue, .. } => queue,
+        };
+        match queue.wake(ReadyWork::Operation(OperationNotice::new(self, key))) {
             ScheduleResult::Queued | ScheduleResult::Coalesced => CompletionStatus::Accepted,
             ScheduleResult::Stopped | ScheduleResult::Stale => {
                 self.discard(key);
@@ -196,7 +141,7 @@ fn unpack(value: OperationResult) -> (ResultRecord, Option<Box<dyn ResultDeliver
 
 struct Grant {
     space: ReadSpace,
-    receiver: Arc<dyn ReadySignal>,
+    destination: Destination,
 }
 
 impl ReadReservation for Grant {
@@ -211,15 +156,58 @@ impl ReadReservation for Grant {
             charge,
         } = self.space;
         let target = account.complete(key, result, Some(charge), delivery);
-        account.publish(&*self.receiver, key, target)
+        account.publish(&self.destination, key, target)
     }
 }
 
-impl OperationAuthority {
-    pub(in crate::execution_engine) fn register(
-        &self,
-        kind: OperationKind,
-    ) -> Result<OperationTicket, OperationError> {
+impl PreparationCompletion for CompletionPort {
+    fn can_capture(&self, owner: PreparationId) -> bool {
+        let account = self.account.inner.lock();
+        self.owner == OperationOwner::Initialization(owner.instance())
+            && self.live(&account)
+            && !account.has_undelivered()
+    }
+}
+
+#[async_trait::async_trait]
+impl OperationCompletion for CompletionPort {
+    fn signal(&self, signal: ControlSignal) -> SignalResult {
+        let value = match signal {
+            ControlSignal::Continuation => ResultRecord::Ok(Vec::new()),
+            ControlSignal::Cancellation => ResultRecord::Err(FutureError::Cancelled),
+            ControlSignal::Background => {
+                let Destination::Serving {
+                    background: Some(turn),
+                    ..
+                } = &self.destination
+                else {
+                    return SignalResult::Inactive;
+                };
+                if !matches!(self.owner, OperationOwner::Retained(_))
+                    || !self.live(&self.account.inner.lock())
+                {
+                    return SignalResult::Inactive;
+                }
+                return if turn.upgrade().is_some_and(|turn| turn.request_turn()) {
+                    SignalResult::BackgroundRequested
+                } else {
+                    SignalResult::Inactive
+                };
+            }
+        };
+        let Some(key) = self.arm(signal) else {
+            return SignalResult::Inactive;
+        };
+        let target = self.account.complete(key, value, None, None);
+        match self.account.publish(&self.destination, key, target) {
+            CompletionStatus::Stale => SignalResult::Inactive,
+            CompletionStatus::Accepted | CompletionStatus::Duplicate => {
+                SignalResult::ControlId(key.id())
+            }
+        }
+    }
+
+    fn register(&self, kind: OperationKind) -> Result<OperationTicket, OperationError> {
         let mut state = self.account.inner.lock();
         if !self.live(&state) {
             return Err(OperationError::Cancelled);
@@ -237,34 +225,24 @@ impl OperationAuthority {
                 OperationError::Quota
             })
     }
-    pub(in crate::execution_engine) fn attach(
-        &self,
-        ticket: OperationTicket,
-        task: tokio::task::AbortHandle,
-    ) -> CompletionStatus {
+    fn attach(&self, ticket: OperationTicket, task: tokio::task::AbortHandle) -> CompletionStatus {
         if !self.accepts(ticket) {
             task.abort();
             return CompletionStatus::Stale;
         }
         self.account.attach(ticket.into(), task)
     }
-    pub(in crate::execution_engine) fn complete(
-        &self,
-        ticket: OperationTicket,
-        value: OperationResult,
-        receiver: &dyn ReadySignal,
-    ) -> CompletionStatus {
+    fn ready(&self, ticket: OperationTicket, value: OperationResult) -> CompletionStatus {
         if !self.accepts(ticket) {
             return CompletionStatus::Stale;
         }
         let (result, delivery) = unpack(value);
         let key = ticket.into();
         let target = self.account.complete(key, result, None, delivery);
-        self.account.publish(receiver, key, target)
+        self.account.publish(&self.destination, key, target)
     }
-    pub(in crate::execution_engine) async fn reserve_read(
+    async fn reserve_read(
         &self,
-        receiver: Arc<dyn ReadySignal>,
         ticket: OperationTicket,
         max_bytes: usize,
     ) -> Result<Box<dyn ReadReservation>, OperationError> {
@@ -272,30 +250,50 @@ impl OperationAuthority {
             return Err(OperationError::Cancelled);
         }
         let space = self.account.reserve_read(ticket.into(), max_bytes).await?;
-        Ok(Box::new(Grant { space, receiver }))
+        Ok(Box::new(Grant {
+            space,
+            destination: self.destination.clone(),
+        }))
     }
 
-    pub(in crate::execution_engine) fn discard(&self, ticket: OperationTicket) -> CompletionStatus {
+    fn discard(&self, ticket: OperationTicket) -> CompletionStatus {
         if self.accepts(ticket) && self.account.discard(ticket.into()) {
             CompletionStatus::Accepted
         } else {
             CompletionStatus::Stale
         }
     }
-    pub(in crate::execution_engine) fn pending(&self, ticket: OperationTicket) -> bool {
+    fn pending(&self, ticket: OperationTicket) -> bool {
         self.accepts(ticket) && self.account.inner.lock().pending(ticket.into())
     }
     #[cfg(feature = "rust-guests")]
-    pub(in crate::execution_engine) fn pending_deadlines(&self) -> usize {
+    fn pending_deadlines(&self) -> usize {
         self.account.pending_deadlines()
+    }
+
+    fn discard_id(&self, id: OperationId) -> CompletionStatus {
+        if matches!(self.owner, OperationOwner::Initialization(_)) {
+            return CompletionStatus::Stale;
+        }
+        let mut state = self.account.inner.lock();
+        if !self.live(&state) {
+            return CompletionStatus::Stale;
+        }
+        let removed = state.remove(id);
+        drop(state);
+        if self.account.cancel(removed) {
+            CompletionStatus::Accepted
+        } else {
+            CompletionStatus::Stale
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::PendingOperations;
     use super::*;
-    use crate::execution_engine::callbacks::CompletionPort;
-    use isoplane_sandbox::wasm_sandbox::OperationCompletion;
+    use isoplane_contracts::identity::InstanceId;
 
     impl PendingOperations {
         fn bind(
@@ -304,8 +302,14 @@ mod tests {
             limit: u32,
             receiver: Arc<dyn ReadySignal>,
         ) -> Option<Arc<CompletionPort>> {
-            let authority = self.account(owner.instance()).authorize(owner, limit)?;
-            Some(CompletionPort::new(authority, receiver))
+            self.account(owner.instance()).authorize(
+                owner,
+                limit,
+                Destination::Serving {
+                    queue: receiver,
+                    background: None,
+                },
+            )
         }
     }
 

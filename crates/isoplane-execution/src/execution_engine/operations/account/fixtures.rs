@@ -110,10 +110,8 @@ impl PendingOperations {
 
     #[cfg(test)]
     pub(in crate::execution_engine) fn notice(&self, id: OperationId) -> Option<OperationNotice> {
-        self.locate(id).map(|(account, key)| OperationNotice {
-            instance: account.instance(),
-            key,
-        })
+        self.locate(id)
+            .map(|(account, key)| OperationNotice::new(&account, key))
     }
 
     pub fn complete(&self, id: u64, result: ResultRecord) -> WakeTarget {
@@ -134,13 +132,20 @@ impl PendingOperations {
 
     pub(in crate::execution_engine) fn settle_fixture(
         &self,
-        receiver: &dyn ReadySignal,
+        receiver: Arc<dyn ReadySignal>,
         id: u64,
         result: ResultRecord,
     ) {
         if let Some((account, key)) = self.locate(OperationId::from(id)) {
             let target = account.complete(key, result, None, None);
-            account.publish(receiver, key, target);
+            account.publish(
+                &Destination::Serving {
+                    queue: receiver,
+                    background: None,
+                },
+                key,
+                target,
+            );
         }
     }
 

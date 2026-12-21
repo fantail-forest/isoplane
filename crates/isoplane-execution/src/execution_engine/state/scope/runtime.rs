@@ -4,8 +4,7 @@ use crate::execution_engine::{
         ApplicationUsage,
     },
     background::BackgroundSignals,
-    callbacks::CompletionPort,
-    operations::InstanceOperations,
+    operations::{CompletionPort, InstanceOperations},
 };
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::DispatchScope;
@@ -61,12 +60,19 @@ impl ResidentOperations {
     }
 
     pub(super) fn has_runnable(&self) -> bool {
-        self.host.futures.has_runnable(self.instance)
+        self.account.has_runnable()
     }
 
     pub(super) fn has_retained(&self) -> bool {
-        self.host.futures.pending_total(self.instance) > 0
-            || self.host.futures.has_background_ready(self.instance)
+        self.account.has_retained()
+    }
+
+    pub(super) fn background_signals(&self) -> BackgroundSignals {
+        BackgroundSignals::new(
+            self.host.wake.clone(),
+            self.host.reactor.clone(),
+            self.account.readiness(),
+        )
     }
 
     pub(super) fn connections(&self) -> u64 {
@@ -79,7 +85,7 @@ impl ResidentOperations {
         turn: Weak<dyn RequestBackgroundTurn>,
         attribution: Attribution,
     ) -> Option<OperationContext> {
-        let port = CompletionPort::retained(self.account.retained()?, self.host.wake.clone(), turn);
+        let port = self.account.retained(turn)?;
         Some(self.host.context(
             port,
             TaskUsage::new(self.meters.clone(), attribution),
@@ -92,7 +98,7 @@ impl ResidentOperations {
         scope: &DispatchScope,
         attribution: Attribution,
     ) -> Option<(OperationContext, Arc<CompletionPort>)> {
-        let port = CompletionPort::new(self.account.request(scope.id())?, self.host.wake.clone());
+        let port = self.account.request(scope.id())?;
         let work = self.host.context(
             port.clone(),
             TaskUsage::new(self.meters.clone(), attribution),
@@ -120,14 +126,6 @@ impl OperationRuntime {
         }
     }
 
-    pub(super) fn background_signals(&self) -> BackgroundSignals {
-        BackgroundSignals::new(
-            self.wake.clone(),
-            self.reactor.clone(),
-            self.futures.readiness(),
-        )
-    }
-
     pub(super) fn release_instance(&self, instance: InstanceId) {
         self.futures.release_instance(instance);
     }
@@ -144,6 +142,7 @@ impl OperationRuntime {
             platform.resource_limits().native_handles,
             platform.limits().pending_futures_per_dispatch,
             requests,
+            self.wake.clone(),
         );
         ResidentOperations {
             host: self.clone(),

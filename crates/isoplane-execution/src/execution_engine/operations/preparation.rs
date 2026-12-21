@@ -1,11 +1,7 @@
 //! Private completion delivery for one initialization attempt. Serving
 //! scheduling, guest handles and network operations never enter this table.
-use super::PendingOperations;
-use crate::execution_engine::{
-    accounting::reactor::{Attribution, Observer, TaskUsage},
-    callbacks::CompletionPort,
-    ReadySignal,
-};
+use super::{Destination, PendingOperations};
+use crate::execution_engine::accounting::reactor::{Attribution, Observer, TaskUsage};
 use isoplane_sandbox::wasm_sandbox::{
     CaptureError, NetworkLifetime, OperationOwner, PreparationId, PreparationNetwork,
     PreparationOperations,
@@ -14,18 +10,6 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 use tokio::{sync::Notify, time::Instant};
 
-struct PreparationWake(Notify);
-
-impl ReadySignal for PreparationWake {
-    fn wake(
-        &self,
-        _: crate::execution_engine::state::ReadyWork,
-    ) -> crate::execution_engine::state::ScheduleResult {
-        self.0.notify_one();
-        crate::execution_engine::state::ScheduleResult::Queued
-    }
-}
-
 /// The attempt owns one callback generation. Only the waiter can
 /// unblock its reactor tasks or retire their operation table.
 struct PreparationReceiver {
@@ -33,7 +17,7 @@ struct PreparationReceiver {
     platform: Arc<PreparationOperations>,
     operations: Arc<PendingOperations>,
     usage: TaskUsage,
-    wake: Arc<PreparationWake>,
+    wake: Arc<Notify>,
     polls: Arc<PreparationPolls>,
 }
 
@@ -44,7 +28,7 @@ impl PreparationReceiver {
         lifetime: NetworkLifetime,
         operations: Arc<PendingOperations>,
     ) -> Result<Self, CaptureError> {
-        let wake = Arc::new(PreparationWake(Notify::new()));
+        let wake = Arc::new(Notify::new());
         let polls = Arc::new(PreparationPolls::default());
         let observer: Arc<dyn Observer> = polls.clone();
         let attribution = Attribution::default();
@@ -66,8 +50,8 @@ impl PreparationReceiver {
             .authorize(
                 OperationOwner::Initialization(instance),
                 policy.pending_futures,
+                Destination::Preparation(wake.clone()),
             )
-            .map(|authority| CompletionPort::new(authority, wake.clone()))
             .ok_or(CaptureError::InvalidRequest(
                 "preparation completion scope unavailable",
             ))
@@ -95,7 +79,7 @@ impl PreparationReceiver {
     async fn next_completion(&self) -> Option<crate::execution_engine::operations::Ready> {
         let _parked = self.polls.park();
         loop {
-            let notified = self.wake.0.notified();
+            let notified = self.wake.notified();
             if let Some(ready) = self.operations.take_initialization(self.id.instance()) {
                 return Some(ready);
             }
@@ -124,7 +108,7 @@ impl PreparationReceiver {
         self.polls.runnable.notify_waiters();
         self.platform.revoke();
         self.operations.release_instance(self.id.instance());
-        self.wake.0.notify_one();
+        self.wake.notify_one();
     }
 }
 
@@ -452,7 +436,7 @@ mod tests {
                     .with_http(Arc::new(crate::fakes::FakeFetcher::default())),
             ),
             futures.clone(),
-            Arc::new(PreparationWake(Notify::new())),
+            Arc::new(crate::fakes::RecordingWake::default()),
         );
         let mut context = crate::fakes::instance_on(
             InstanceId(2),
