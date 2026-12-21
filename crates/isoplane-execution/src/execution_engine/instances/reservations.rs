@@ -38,9 +38,6 @@ impl InstanceManager {
         instance: InstanceId,
         expires: Option<tokio::time::Instant>,
     ) -> Result<Residency, PlacementError> {
-        if self.capacity.starts_paused() {
-            return Err(PlacementError::Pressure);
-        }
         let revision = entry.revision();
         let reserve = || {
             self.reserve_now(
@@ -50,15 +47,19 @@ impl InstanceManager {
                 },
                 expires,
             )
+            // The authority decides closure and expiry before applying
+            // pressure. Its advisory gauge only explains a refusal.
+            .map_err(|cause| match cause {
+                CapacityError::Exhausted if self.capacity.starts_paused() => {
+                    PlacementError::Pressure
+                }
+                other => other.into(),
+            })
         };
-        let grant = match reserve() {
-            Err(CapacityError::Exhausted) if self.capacity.starts_paused() => {
-                return Err(PlacementError::Pressure)
-            }
-            Err(CapacityError::Exhausted) if self.recover_room(entry) => reserve(),
+        let resident = match reserve() {
+            Err(PlacementError::Busy) if self.recover_room(entry) => reserve(),
             first => first,
-        };
-        let resident = grant?;
+        }?;
         let bytes = entry.generation().residency_bytes();
         let memory = match self.reserve_now(
             CapacityRequest::Memory {

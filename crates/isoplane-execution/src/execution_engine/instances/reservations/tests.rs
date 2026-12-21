@@ -1,6 +1,7 @@
 use super::*;
 use isoplane_contracts::capacity::ExecutionCapacity;
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     execution_engine::{
@@ -16,6 +17,7 @@ use crate::{
 
 #[derive(Default)]
 struct Recorder {
+    paused: AtomicBool,
     deny: Option<&'static str>,
     fresh: Mutex<Option<CapacityError>>,
     events: Arc<Mutex<Vec<String>>>,
@@ -31,6 +33,10 @@ impl Drop for Grant {
 
 #[async_trait::async_trait]
 impl ExecutionCapacity for Recorder {
+    fn starts_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
     async fn reserve(
         &self,
         request: CapacityRequest,
@@ -178,10 +184,13 @@ fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
     let execution = slot.lock_execution();
     engine.scheduler.run_queued_dispatch();
     assert!(engine.instances.has_starts(slot.id()));
-    for (id, error) in [
-        (3, CapacityError::Stopped),
-        (4, CapacityError::Expired),
-        (5, CapacityError::Unavailable),
+    for (id, error, paused) in [
+        (3, CapacityError::Stopped, false),
+        (4, CapacityError::Expired, false),
+        // A closed host can still have its pressure gate up. It must
+        // not admit another join behind the already queued request.
+        (5, CapacityError::Stopped, true),
+        (6, CapacityError::Unavailable, false),
     ] {
         let _answer = engine
             .submit(
@@ -190,12 +199,9 @@ fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
                 http(id),
             )
             .unwrap();
+        ledger.paused.store(paused, Ordering::Relaxed);
         *ledger.fresh.lock() = Some(error);
         let attempt = engine.scheduler.reserve_queued_start();
-        assert!(
-            ledger.fresh.lock().is_none(),
-            "ordinary placement skips the queue"
-        );
         match (error, attempt) {
             (CapacityError::Unavailable, Ok(lease)) => {
                 assert_eq!(lease.instance(), slot.id());
@@ -208,8 +214,12 @@ fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
             | (CapacityError::Expired, Err((job, cause @ PlacementError::Expired))) => {
                 InvocationCompletion::finish_unstarted(*job, UnstartedCause::Placement(cause));
             }
-            _ => panic!("unexpected placement after {error:?}"),
+            _ => panic!("unexpected placement after {error:?}, paused={paused}"),
         }
+        assert!(
+            ledger.fresh.lock().is_none(),
+            "ordinary placement skips the queue"
+        );
     }
     assert_eq!(*ledger.events.lock(), ["+instance", "+memory", "+request"]);
     drop(execution);
