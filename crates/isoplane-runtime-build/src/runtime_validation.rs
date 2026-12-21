@@ -17,19 +17,20 @@ pub struct BuildProfile {
     pub module: ModuleProfile,
 }
 
-pub(crate) struct RuntimeInput(pub ModuleInput);
+/// Admission and compilation share the same immutable portable bytes.
+pub(crate) type RuntimeInput = ModuleInput;
 
 pub(crate) struct ValidatedRuntime {
     input: AdmittedModule,
-    profile: BuildProfile,
+    engine: Arc<WasmSandbox>,
 }
 
 impl ValidatedRuntime {
     pub(crate) fn admitted(&self) -> &AdmittedModule {
         &self.input
     }
-    pub(crate) fn profile(&self) -> &BuildProfile {
-        &self.profile
+    pub(crate) fn engine(&self) -> &Arc<WasmSandbox> {
+        &self.engine
     }
 }
 
@@ -52,9 +53,9 @@ pub enum ValidationError {
 
 /// The issuing host picks the approved target. The offline signer can
 /// further restrict which runtime and release identity may be built.
-pub(crate) struct RuntimeValidation(BuildProfile);
+pub(crate) struct RuntimeValidation<'a>(&'a BuildProfile);
 
-impl RuntimeValidation {
+impl<'a> RuntimeValidation<'a> {
     /// Reject a mismatched SDK before opening the ordinary or debug cache.
     /// Debug bytes have their own admission after the ordinary baseline.
     #[cfg(feature = "local-debug")]
@@ -72,8 +73,8 @@ impl RuntimeValidation {
         Ok(())
     }
 
-    pub(crate) fn for_profile(profile: &BuildProfile) -> Self {
-        Self(profile.clone())
+    pub(crate) fn for_profile(profile: &'a BuildProfile) -> Self {
+        Self(profile)
     }
 
     pub(crate) fn validate(
@@ -89,7 +90,7 @@ impl RuntimeValidation {
         }
         let input = profile
             .engine
-            .admit_module(input.0, &profile.module)
+            .admit_module(input, &profile.module)
             .map_err(|error| match error {
                 AdmissionFault::Denied => ValidationError::UnauthorizedProfile,
                 AdmissionFault::Capacity | AdmissionFault::Memory(_) => {
@@ -100,7 +101,7 @@ impl RuntimeValidation {
             })?;
         Ok(ValidatedRuntime {
             input,
-            profile: profile.clone(),
+            engine: profile.engine.clone(),
         })
     }
 }

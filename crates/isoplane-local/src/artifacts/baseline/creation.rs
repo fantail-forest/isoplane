@@ -317,14 +317,10 @@ impl LocalBaselineCache {
         &self,
         request: BaselineRequest,
     ) -> Result<BaselineLease, AcquisitionError> {
-        request
+        let identity = request
             .source
             .check_engine(&self.engine)
             .map_err(|_| ArtifactError::Incompatible)?;
-        let identity = request
-            .source
-            .identity()
-            .map_err(|_| ArtifactError::Corrupt)?;
         let entry = self.entry(&identity);
         let mut compiled = false;
         loop {

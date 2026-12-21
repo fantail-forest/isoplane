@@ -8,7 +8,7 @@ pub use crate::compilation_cache::{Compilation, CompilationOutput};
 use crate::{
     compilation_cache::retention::StorageLease,
     compilation_cache::{CodeLease, CompilationCache, HostLibrary},
-    runtime_validation::{BuildProfile, RuntimeInput, RuntimeValidation, ValidationError},
+    runtime_validation::{BuildProfile, RuntimeValidation, ValidationError},
 };
 use isoplane_contracts::capacity::InitializationReservation;
 pub use isoplane_sandbox::wasm_sandbox::BaselineImage;
@@ -181,7 +181,7 @@ impl BaselinePreparation {
             module: request.source.policy.clone(),
         };
         let validated = RuntimeValidation::for_profile(&profile)
-            .validate(RuntimeInput(request.source.module.clone()), &profile)?;
+            .validate(request.source.module.clone(), &profile)?;
         Ok(self.cache.get_or_compile(&validated)?)
     }
 

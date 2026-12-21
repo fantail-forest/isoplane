@@ -50,26 +50,24 @@ impl RuntimeSource {
         &self,
         engine: &WasmSandbox,
     ) -> Result<isoplane_providers::artifact_manager::BaselineProfile, CaptureError> {
-        self.check_engine(engine)?;
-        let identity = self.identity().map_err(CaptureError::Encoding)?;
-        Ok(engine.baseline_profile(identity))
+        Ok(engine.baseline_profile(self.check_engine(engine)?))
     }
 
-    /// Refuse a supplied lease or restored image under another profile.
-    pub fn check_engine(&self, engine: &WasmSandbox) -> Result<(), CaptureError> {
+    /// Return the precise baseline identity accepted by this engine.
+    pub fn check_engine(&self, engine: &WasmSandbox) -> Result<PreparedIdentity, CaptureError> {
         let bound = Self {
             engine: engine.configuration(),
             ..self.clone()
         };
+        let identity = self.identity().map_err(CaptureError::Encoding)?;
         if self.policy.purpose != ModulePurpose::Baseline
-            || self.identity().map_err(CaptureError::Encoding)?
-                != bound.identity().map_err(CaptureError::Encoding)?
+            || identity != bound.identity().map_err(CaptureError::Encoding)?
         {
             return Err(CaptureError::InvalidRequest(
                 "incompatible runtime build profile",
             ));
         }
-        Ok(())
+        Ok(identity)
     }
 }
 
@@ -136,8 +134,15 @@ impl RuntimeImage {
         restored: RestoredImage,
         request: &BaselineRequest,
     ) -> Result<Self, CaptureError> {
-        request.source.check_engine(&engine)?;
-        let identity = request.source.identity().map_err(CaptureError::Encoding)?;
+        let identity = request.source.check_engine(&engine)?;
+        Self::verified(engine, restored, identity)
+    }
+
+    fn verified(
+        engine: Arc<WasmSandbox>,
+        restored: RestoredImage,
+        identity: PreparedIdentity,
+    ) -> Result<Self, CaptureError> {
         if restored.prepared_identity() != identity
             || !restored.has_initialize()
             || restored.template.inner.filesystem.has_application()
@@ -186,13 +191,13 @@ impl super::capture::VerifiedCapture {
     pub(in crate::wasm_sandbox) fn baseline(
         self,
         engine: &Arc<WasmSandbox>,
-        request: &BaselineRequest,
+        identity: PreparedIdentity,
         started: std::time::Instant,
         spent_ns: u64,
         compiled: bool,
     ) -> Result<BaselineImage, CaptureError> {
         let (product, template) = self.encode(started, spent_ns, compiled)?;
-        let baseline = RuntimeImage::loaded(engine.clone(), template, request)?;
+        let baseline = RuntimeImage::verified(engine.clone(), template, identity)?;
         Ok(BaselineImage { baseline, product })
     }
 }

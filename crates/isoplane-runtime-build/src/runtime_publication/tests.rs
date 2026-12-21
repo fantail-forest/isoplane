@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 fn request(profile: &BuildProfile, code: &str) -> BaselineRequest {
     BaselineRequest {
         source: RuntimeSource {
-            module: portable(code).0,
+            module: portable(code),
             policy: profile.module.clone(),
             engine: profile.engine.configuration(),
         },

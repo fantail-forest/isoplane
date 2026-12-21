@@ -239,18 +239,14 @@ impl CompilationCache<HostLibrary> {
         &self,
         runtime: &crate::runtime_validation::ValidatedRuntime,
     ) -> Result<CompilationOutput, CacheError> {
-        if runtime.profile().module.purpose != ModulePurpose::Debug {
-            return Err(CacheError::Incompatible);
-        }
+        let input = runtime
+            .engine()
+            .compilation(runtime.admitted(), ModulePurpose::Debug)
+            .ok_or(CacheError::Incompatible)?;
         let lease = self.lease(&runtime.admitted().source().digest().0)?;
         // SAFETY: the authorization for this compiler covers all entries
         // under its root. The code lease retains the verified entry.
         let compiler = unsafe { NativeStorage::from_lease(lease) }?;
-        let input = runtime
-            .profile()
-            .engine
-            .compilation(runtime.admitted(), ModulePurpose::Debug)
-            .ok_or(CacheError::Incompatible)?;
         CompilationCache::native(&compiler).lookup(input)
     }
 }
@@ -392,10 +388,7 @@ impl CompilationCache<NativeStorage> {
         &self,
         runtime: &crate::runtime_validation::ValidatedRuntime,
     ) -> Result<CodeLease, CacheError> {
-        if runtime.profile().module.purpose != ModulePurpose::Baseline {
-            return Err(CacheError::Incompatible);
-        }
-        let engine = &runtime.profile().engine;
+        let engine = runtime.engine();
         let input = engine
             .compilation(runtime.admitted(), ModulePurpose::Baseline)
             .ok_or(CacheError::Incompatible)?;

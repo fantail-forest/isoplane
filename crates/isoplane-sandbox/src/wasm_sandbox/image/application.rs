@@ -273,7 +273,6 @@ impl ApplicationPlan {
                 (code, CaptureBasis::Whole)
             }
         };
-        let policy = &source.policy;
         Ok(ApplicationInitialization {
             source: ApplicationSource {
                 code,
@@ -283,10 +282,7 @@ impl ApplicationPlan {
             identity: self.bundle.identity(&settings)?,
             settings: InitializationSettings {
                 values: settings,
-                memory_limit: policy
-                    .guest_memory_bytes
-                    .unwrap_or(policy.memory_limit)
-                    .get(),
+                memory_limit: source.policy.initialization_memory(),
                 log_bytes: self.bundle.limits.log_bytes,
             },
         })

@@ -1,7 +1,7 @@
 use crate::runtime_validation::{BuildProfile, RuntimeInput};
 use isoplane_contracts::{config::GuestMemoryBytes, identity::RuntimeVersion};
 use isoplane_sandbox::wasm_sandbox::SandboxProfile;
-use isoplane_sandbox::wasm_sandbox::{ModuleInput, ModuleProfile, ModulePurpose, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{ModuleProfile, ModulePurpose, WasmSandbox};
 use std::sync::Arc;
 
 pub(crate) fn baseline() -> BuildProfile {
@@ -37,5 +37,5 @@ pub(crate) fn portable(code: &str) -> RuntimeInput {
         (func (export "isoplane_initialize") (result i64) i64.const 0))"#
     ))
     .unwrap();
-    RuntimeInput(ModuleInput::new(&module))
+    RuntimeInput::new(&module)
 }

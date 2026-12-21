@@ -68,6 +68,12 @@ pub struct ModuleProfile {
 }
 
 impl ModuleProfile {
+    /// The initializer sees the guest ceiling when set, or the declared
+    /// module memory limit otherwise.
+    pub(in crate::wasm_sandbox) fn initialization_memory(&self) -> u64 {
+        self.guest_memory_bytes.unwrap_or(self.memory_limit).get()
+    }
+
     /// Bind a portable module to the same per-application ceilings for
     /// publication, preparation and subsequent deployment.
     pub fn for_application(

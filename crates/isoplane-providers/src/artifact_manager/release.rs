@@ -98,18 +98,19 @@ impl ReleaseAuthority {
     }
 
     /// Accept a signature from the offline signer only after checking it
-    /// under the configured public key. No unsigned manifest can be issued.
+    /// under the configured public key. Return the verified identity for
+    /// the caller to compare with the installation acknowledgement.
     pub fn authenticate(
         &self,
         manifest_sha256: [u8; 32],
         signature: &[u8],
-    ) -> Result<Manifest, ArtifactError> {
+    ) -> Result<(Manifest, BaselineId), ArtifactError> {
         let manifest = Manifest {
             binding: Binding::new(self, manifest_sha256),
             signature: signature.to_vec(),
         };
-        manifest.verify(self)?;
-        Ok(manifest)
+        let id = manifest.verify(self)?;
+        Ok((manifest, id))
     }
 }
 
@@ -235,7 +236,7 @@ mod tests {
         .unwrap();
         let output = [4; 32];
         let message = authority.message(output).unwrap();
-        let manifest = authority
+        let (manifest, _) = authority
             .authenticate(output, key.sign(&message).as_ref())
             .unwrap();
         (authority, manifest)

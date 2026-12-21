@@ -7,9 +7,9 @@ use crate::wasm_sandbox::{
         ModuleProfile, ModulePurpose,
     },
     image::runtime::{BaselineImage, BaselineRequest},
-    ModuleHash, TemplateImage, WasmSandbox,
+    ModuleHash, PreparedIdentity, TemplateImage, WasmSandbox,
 };
-use isoplane_contracts::capacity::InitializationReservation;
+use isoplane_contracts::capacity::{InitializationLimits, InitializationReservation};
 use std::{
     path::PathBuf,
     sync::Arc,
@@ -30,7 +30,8 @@ pub struct RuntimeCode {
 /// A one-use reservation for an exact approved source and host policy.
 pub struct RuntimeInitialization {
     code: RuntimeCode,
-    request: BaselineRequest,
+    identity: PreparedIdentity,
+    limits: InitializationLimits,
     _reservation: InitializationReservation,
     directory: PathBuf,
     started: Instant,
@@ -53,10 +54,11 @@ impl RuntimeCode {
                 "runtime code does not match requested baseline",
             ));
         }
-        request.source.check_engine(&self.engine)?;
+        let identity = request.source.check_engine(&self.engine)?;
         Ok(RuntimeInitialization {
             code: self,
-            request,
+            identity,
+            limits: request.limits,
             _reservation: reservation,
             directory,
             started,
@@ -125,13 +127,13 @@ impl WasmSandbox {
             return Err(CaptureError::Cancelled);
         }
         let (store, spent_ns) =
-            self.initialize_baseline(input.code.template, &input.request, cancel)?;
+            self.initialize_baseline(input.code, input.identity, &input.limits, cancel)?;
         let result = self
             .capture(store, &input.directory)
             .and_then(|verified| {
                 verified.baseline(
                     self,
-                    &input.request,
+                    input.identity,
                     input.started,
                     spent_ns,
                     input.compiled,
@@ -148,25 +150,18 @@ impl WasmSandbox {
     /// turns draw on the same allowance, including the final return check.
     fn initialize_baseline(
         &self,
-        template: TemplateImage,
-        request: &BaselineRequest,
+        code: RuntimeCode,
+        identity: PreparedIdentity,
+        limits: &InitializationLimits,
         cancel: &CancellationToken,
     ) -> Result<(InstanceStore<Initializing>, u64), CaptureError> {
-        let source = &request.source;
-        let identity = source.identity().map_err(CaptureError::Encoding)?;
-        let limits = &request.limits;
         remaining_budget(limits, 0, Duration::ZERO)?;
-        let memory_limit = source
-            .policy
-            .guest_memory_bytes
-            .unwrap_or(source.policy.memory_limit)
-            .get();
         let begin = Instant::now();
         let mut store = InstanceStore::begin_runtime(
             self.stores(),
-            template,
+            code.template,
             identity,
-            memory_limit,
+            code.profile.initialization_memory(),
             limits.log_bytes,
         )?;
         let mut spent_ns = 0u64;

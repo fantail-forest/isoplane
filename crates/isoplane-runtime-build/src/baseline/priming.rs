@@ -66,8 +66,7 @@ impl BaselinePreparation<HostLibrary> {
         if profile.module.purpose != ModulePurpose::Debug {
             return Err(ValidationError::UnauthorizedProfile.into());
         }
-        let validated =
-            RuntimeValidation::for_profile(&profile).validate(RuntimeInput(module), &profile)?;
+        let validated = RuntimeValidation::for_profile(&profile).validate(module, &profile)?;
         let lease = self.cache.compiled_debug(&validated)?;
         let module = profile
             .engine

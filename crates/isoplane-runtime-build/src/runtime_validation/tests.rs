@@ -10,7 +10,7 @@ use crate::test_runtime::{baseline, portable};
 fn validation_respects_the_approved_profile_and_reports_the_first_rejected_stage() {
     let profile = baseline();
     let check = RuntimeValidation::for_profile(&profile);
-    let invalid = || RuntimeInput(ModuleInput::new(b"invalid"));
+    let invalid = || RuntimeInput::new(b"invalid");
     let mut changed = profile.clone();
     changed.module.guest_memory_bytes = Some(GuestMemoryBytes::new(20 << 20).unwrap());
     assert!(matches!(
@@ -99,7 +99,7 @@ async fn a_leased_runtime_cannot_be_substituted_or_relabelled_for_publication() 
     let source = portable("i32.const 42 i32.const 13 i32.store");
     let request = BaselineRequest {
         source: RuntimeSource {
-            module: source.0.clone(),
+            module: source.clone(),
             policy: profile.module.clone(),
             engine: profile.engine.configuration(),
         },
@@ -113,7 +113,7 @@ async fn a_leased_runtime_cannot_be_substituted_or_relabelled_for_publication() 
         .unwrap();
     let builder = BaselinePreparation::new(&compiler);
     let mut replaced = request.clone();
-    replaced.source.module = portable("nop").0;
+    replaced.source.module = portable("nop");
     let mut retargeted = request.clone();
     retargeted.source.engine.max_memory_bytes *= 2;
     let mut changed_limits = request.clone();
@@ -161,7 +161,7 @@ async fn overlapping_offline_builds_share_the_compiler_reservation() {
     let profile = baseline();
     let request = BaselineRequest {
         source: RuntimeSource {
-            module: portable("").0,
+            module: portable(""),
             policy: profile.module,
             engine: profile.engine.configuration(),
         },
@@ -201,7 +201,7 @@ fn native_code_requires_the_exact_issuing_sandbox_and_admitted_role() {
         unsafe { NativeStorage::from_trusted_directory(directory.path().join("cache")) }.unwrap();
     let profile = baseline();
     let engine = &profile.engine;
-    let admit = |input: RuntimeInput| engine.admit_module(input.0, &profile.module).unwrap();
+    let admit = |input: RuntimeInput| engine.admit_module(input, &profile.module).unwrap();
     let first = admit(portable(""));
     let other = admit(portable("i32.const 17 drop"));
     let code = compiler.load(engine, first.compiler_input()).unwrap().code;

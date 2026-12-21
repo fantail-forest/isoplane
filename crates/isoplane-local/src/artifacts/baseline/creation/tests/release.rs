@@ -91,7 +91,7 @@ impl Installation {
         let key = Ed25519KeyPair::from_pkcs8(self.key.as_ref()).unwrap();
         let digest = image.product.manifest_sha256();
         let signature = key.sign(&self.authority.message(digest).unwrap());
-        let manifest = self
+        let (manifest, _) = self
             .authority
             .authenticate(digest, signature.as_ref())
             .unwrap();
@@ -207,7 +207,7 @@ async fn a_bad_signer_or_mismatched_output_cannot_claim_a_release_name() {
     let publisher = install.publisher(&install.authority);
     let key = Ed25519KeyPair::from_pkcs8(install.key.as_ref()).unwrap();
     let signature = key.sign(&install.authority.message([9; 32]).unwrap());
-    let changed = install
+    let (changed, _) = install
         .authority
         .authenticate([9; 32], signature.as_ref())
         .unwrap();

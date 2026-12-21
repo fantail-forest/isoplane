@@ -3,7 +3,7 @@
 use crate::{
     baseline::{BaselineBuildError, BaselinePreparation},
     compilation_cache::{CacheError, CodeLease, CompilationCache, NativeStorage},
-    runtime_validation::{BuildProfile, RuntimeInput, RuntimeValidation, ValidationError},
+    runtime_validation::{BuildProfile, RuntimeValidation, ValidationError},
 };
 use isoplane_contracts::identity::BaselineId;
 use isoplane_providers::artifact_manager::{ArtifactError, BaselinePublisher, ReleaseAuthority};
@@ -74,7 +74,7 @@ impl RuntimePublication {
         {
             return Err(PublicationError::Denied);
         }
-        let input = RuntimeInput(source.module.clone());
+        let input = source.module.clone();
         let profile = self.profile.clone();
         let cache = CompilationCache::native(storage);
         tokio::task::spawn_blocking(move || {
@@ -104,12 +104,9 @@ impl RuntimePublication {
             .message(output)
             .map_err(|_| PublicationError::SigningFailed)?;
         let signature = self.signer.sign(&message);
-        let manifest = self
+        let (manifest, expected) = self
             .authority
             .authenticate(output, signature.as_ref())
-            .map_err(|_| PublicationError::SigningFailed)?;
-        let expected = manifest
-            .verify(&self.authority)
             .map_err(|_| PublicationError::SigningFailed)?;
         drop(lease);
         let installed = match destination
