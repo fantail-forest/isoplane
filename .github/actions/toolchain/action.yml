@@ -16,13 +16,14 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install Task and configure bounded build parallelism
+    - name: Load tool versions and configure bounded build parallelism
       shell: bash
       run: |
         source tools.env
         cat tools.env >> "$GITHUB_ENV"
-        curl --fail --location --retry 3 https://taskfile.dev/install.sh -o "$RUNNER_TEMP/install-task.sh"
-        sh "$RUNNER_TEMP/install-task.sh" -b "$RUNNER_TEMP/isoplane-tools" "v$GO_TASK_VERSION"
+        checksum=$(printf 'GO_TASK_SHA256_%s_%s' "$RUNNER_OS" "$RUNNER_ARCH" | tr '[:lower:]' '[:upper:]')
+        echo "GO_TASK_CHECKSUM=${!checksum:?missing Task archive pin}" >> "$GITHUB_ENV"
+        mkdir -p "$RUNNER_TEMP/isoplane-tools"
         echo "$RUNNER_TEMP/isoplane-tools" >> "$GITHUB_PATH"
         {
           echo CARGO_INCREMENTAL=0
@@ -34,6 +35,11 @@ runs:
           echo ISOPLANE_TELEMETRY_OPTOUT=1
           echo DOTNET_NOLOGO=1
         } >> "$GITHUB_ENV"
+    - name: Install Task
+      uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2
+      with:
+        version: ${{ env.GO_TASK_VERSION }}
+        checksum: ${{ env.GO_TASK_CHECKSUM }}
     - name: Install Node
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
       with: {node-version-file: .node-version}

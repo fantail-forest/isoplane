@@ -96,7 +96,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: {persist-credentials: false}
       - uses: ./.github/actions/toolchain
-        with: {wasm: 'true'}
+        with: {dotnet: 'true', wasm: 'true'}
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: '. -> .build/linux-x64/native'
@@ -130,7 +130,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: {persist-credentials: false}
+      # The shared fixtures read their runtime pack identity through MSBuild.
       - uses: ./.github/actions/toolchain
+        with: {dotnet: 'true'}
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: '. -> .build/${{ matrix.platform }}/native'
