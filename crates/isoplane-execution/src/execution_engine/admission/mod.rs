@@ -7,18 +7,21 @@ use std::sync::{
     Arc,
 };
 
+#[cfg(any(test, feature = "test-util"))]
+use super::completion::{InvocationOwner, Receipt};
 use isoplane_contracts::{
     dispatch::{Accepted, Cancellation, Invocation, MatchDeadline, Refusal},
     guest::invocation::{DispatchKind, GuestDispatch},
     identity::{DispatchId, LocalTarget},
 };
-use isoplane_sandbox::wasm_sandbox::{DispatchScope, RemainingBudget, ReplyStream};
+#[cfg(any(test, feature = "test-util"))]
+use isoplane_sandbox::wasm_sandbox::DispatchScope;
+#[cfg(test)]
 use tokio::sync::oneshot;
-use tracing::{instrument::WithSubscriber, Instrument};
 
 use super::{
     accounting::{self, statistics::ExecutionMetrics},
-    completion::{InvocationOwner, Receipt, Responder},
+    completion::RequestCompletion,
     route_breaker::{RouteBreaker, RouteKeyId},
     scheduling::{InvocationQueue, ScheduledInvocation},
     state::{self, PlacementRequest, RegisteredTargets, TargetMatch, UnstartedInvocation},
@@ -45,8 +48,7 @@ pub(super) struct InvocationAdmission {
     metrics: Arc<ExecutionMetrics>,
     reports: accounting::ExecutionReports,
     tasks: state::tasks::TaskScope,
-    wall_cap: u32,
-    response_bytes: usize,
+    requests: RequestCompletion,
     next_dispatch: AtomicU64,
 }
 
@@ -66,8 +68,7 @@ impl InvocationAdmission {
             reports,
             tasks,
             breaker: RouteBreaker::new(policy.breaker),
-            wall_cap: policy.slice_wall_ms_cap,
-            response_bytes: policy.response_queue_bytes,
+            requests: RequestCompletion::new(policy.slice_wall_ms_cap, policy.response_queue_bytes),
             next_dispatch: AtomicU64::new(1),
         }
     }
@@ -77,22 +78,13 @@ impl InvocationAdmission {
         &self.breaker
     }
 
-    /// The receipt already pins an executable verified for this owner
-    /// and revision. Only a new correlation token is needed at admission.
+    #[cfg(any(test, feature = "test-util"))]
     pub(super) fn completion_for(
         &self,
         record: &GuestDispatch,
         receipt: Receipt,
     ) -> Result<Arc<InvocationOwner>, accounting::CorrelationExhausted> {
-        InvocationOwner::request(
-            record,
-            RemainingBudget {
-                occupancy_ms: record.occupancy_budget_ms,
-                slice_wall_ms_cap: self.wall_cap,
-                spent_ns: 0,
-            },
-            receipt,
-        )
+        self.requests.owner(record, receipt)
     }
 
     pub(super) async fn admit(
@@ -140,39 +132,13 @@ impl InvocationAdmission {
         let record = self
             .http_with_limits(entry.dispatch_limits(), head.into())
             .ok_or(Refusal::Unavailable)?;
-        let (terminal, result) = oneshot::channel();
-        let id = work.id;
-        let placement = PlacementRequest::new(entry, target, id, deadline, cancel.clone());
-        let receipt = Receipt::new(placement, work.permit, terminal);
-        let completion = self
-            .completion_for(&record, receipt)
+        let placement = PlacementRequest::new(entry, target, work.id, deadline, cancel.clone());
+        let (job, accept) = self
+            .requests
+            .bind(deliver, placement, work.permit, record, upload, cancel)
             .map_err(|_| Refusal::Unavailable)?;
-        let dispatch_id = record.dispatch_id;
-        let transport = ReplyStream::new(self.response_bytes);
-        let (responder, reply) =
-            Responder::for_http(transport.clone(), dispatch_id, cancel.clone());
-        // Bind the guest endpoints once, before this invocation can wait,
-        // change lanes or lend its place. A queued scope contains a lazy reader.
-        let scope = DispatchScope::request(dispatch_id, id, upload, transport.clone());
-        let job = Box::new(UnstartedInvocation::new(
-            record, completion, responder, scope,
-        ));
         self.enqueue(route, job)?;
-        let guard = cancel.drop_guard();
-        deliver(
-            reply
-                .instrument(tracing::Span::current())
-                .with_current_subscriber(),
-        );
-        Ok(Accepted::new(
-            id,
-            async move {
-                let reply = transport.exchange().await?;
-                guard.disarm();
-                Ok(reply)
-            },
-            result,
-        ))
+        Ok(accept())
     }
 
     fn enqueue(&self, raw_path: String, job: Box<UnstartedInvocation>) -> Result<(), Refusal> {

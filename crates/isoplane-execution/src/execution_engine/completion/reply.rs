@@ -1,12 +1,114 @@
 //! The per-invocation answer and its handoff to the HTTP stream.
 #[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::identity::InstanceId;
-use isoplane_contracts::streams::ReplyHead;
-use isoplane_contracts::{dispatch::Cancellation, identity::DispatchId};
-use isoplane_sandbox::wasm_sandbox::{Completion, ReplyDelivery, ReplyStream};
+use isoplane_contracts::{
+    dispatch::{Accepted, Cancellation, WorkPermit},
+    guest::invocation::GuestDispatch,
+    identity::DispatchId,
+    streams::{ReplyHead, Upload},
+};
+use isoplane_sandbox::wasm_sandbox::{
+    Completion, DispatchScope, RemainingBudget, ReplyDelivery, ReplyStream,
+};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use tokio::sync::oneshot;
+use tracing::{instrument::WithSubscriber, Instrument};
+
+use super::{CorrelationExhausted, InvocationOwner, Receipt};
+use crate::execution_engine::state::{tasks::Handoff, PlacementRequest, UnstartedInvocation};
+
+/// Bind both answer channels and the guest endpoints to one admitted
+/// attempt. They are provisional until the scheduler accepts the owner.
+pub(in crate::execution_engine) struct RequestCompletion {
+    wall_cap: u32,
+    response_bytes: usize,
+}
+
+impl RequestCompletion {
+    pub(in crate::execution_engine) fn new(wall_cap: u32, response_bytes: usize) -> Self {
+        Self {
+            wall_cap,
+            response_bytes,
+        }
+    }
+
+    pub(in crate::execution_engine) fn owner(
+        &self,
+        record: &GuestDispatch,
+        receipt: Receipt,
+    ) -> Result<Arc<InvocationOwner>, CorrelationExhausted> {
+        receipt.start(
+            record,
+            RemainingBudget {
+                occupancy_ms: record.occupancy_budget_ms,
+                slice_wall_ms_cap: self.wall_cap,
+                spent_ns: 0,
+            },
+        )
+    }
+
+    /// Refusal drops the launch right without arming cancellation. Once
+    /// accepted, delivery runs even before the caller polls for headers.
+    pub(in crate::execution_engine) fn bind<'a>(
+        &self,
+        deliver: Handoff<'a>,
+        placement: PlacementRequest,
+        permit: WorkPermit,
+        record: GuestDispatch,
+        upload: Upload,
+        cancel: Cancellation,
+    ) -> Result<(Box<UnstartedInvocation>, impl FnOnce() -> Accepted + 'a), CorrelationExhausted>
+    {
+        let id = placement.invocation();
+        let dispatch = record.dispatch_id;
+        let (receipt, result) = Receipt::open(placement, permit);
+        let owner = self.owner(&record, receipt)?;
+        let transport = ReplyStream::new(self.response_bytes);
+        let (responder, answer) = Responder::channel();
+        let scope = DispatchScope::request(dispatch, id, upload, transport.clone());
+        let job = Box::new(UnstartedInvocation::new(record, owner, responder, scope));
+        Ok((job, move || {
+            let guard = cancel.clone().drop_guard();
+            let reply = Self::deliver(transport.clone(), dispatch, cancel, answer);
+            deliver.start(
+                reply
+                    .instrument(tracing::Span::current())
+                    .with_current_subscriber(),
+            );
+            Accepted::new(
+                id,
+                async move {
+                    let reply = transport.exchange().await?;
+                    guard.disarm();
+                    Ok(reply)
+                },
+                result,
+            )
+        }))
+    }
+
+    async fn deliver(
+        stream: Arc<ReplyStream>,
+        dispatch_id: DispatchId,
+        cancel: Cancellation,
+        mut answer: oneshot::Receiver<InvocationReply>,
+    ) {
+        let result = tokio::select! {
+            result = &mut answer => result,
+            () = cancel.cancelled() => {
+                stream.cancel();
+                answer.await
+            }
+        };
+        stream.deliver(
+            dispatch_id,
+            result
+                .map(InvocationReply::into_delivery)
+                .map_err(|error| format!("dispatch failed: {error}")),
+        );
+    }
+}
 
 #[derive(Debug)]
 pub struct InvocationReply {
@@ -139,31 +241,6 @@ impl Responder {
     pub(in crate::execution_engine) fn channel() -> (Self, oneshot::Receiver<InvocationReply>) {
         let (tx, rx) = oneshot::channel();
         (Self(Arc::new(Mutex::new(Some(Sender::Async(tx))))), rx)
-    }
-
-    /// Prepare both ends before enqueue. The host starts delivery only
-    /// after acceptance, independently of the caller polling for headers.
-    pub(in crate::execution_engine) fn for_http(
-        stream: Arc<ReplyStream>,
-        dispatch_id: DispatchId,
-        cancel: Cancellation,
-    ) -> (Self, impl std::future::Future<Output = ()> + Send + 'static) {
-        let (responder, mut answer) = Self::channel();
-        (responder, async move {
-            let result = tokio::select! {
-                result = &mut answer => result,
-                () = cancel.cancelled() => {
-                    stream.cancel();
-                    answer.await
-                }
-            };
-            stream.deliver(
-                dispatch_id,
-                result
-                    .map(InvocationReply::into_delivery)
-                    .map_err(|error| format!("dispatch failed: {error}")),
-            );
-        })
     }
 
     /// Scripted callers wait on the same channel for both admission and

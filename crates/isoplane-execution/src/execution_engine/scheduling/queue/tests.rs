@@ -65,12 +65,12 @@ fn job_on(
         .pin(Arc::new(()))
         .unwrap();
     let receipt = crate::execution_engine::completion::Receipt::fixture(entry, target).unwrap();
-    let completion = crate::execution_engine::completion::InvocationOwner::request(
-        &rec,
-        isoplane_sandbox::wasm_sandbox::RemainingBudget::default(),
-        receipt,
-    )
-    .expect("queue fixture correlation token");
+    let completion = receipt
+        .start(
+            &rec,
+            isoplane_sandbox::wasm_sandbox::RemainingBudget::default(),
+        )
+        .expect("queue fixture correlation token");
     Box::new(UnstartedInvocation::fixture(
         rec,
         completion,

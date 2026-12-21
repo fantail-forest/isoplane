@@ -65,6 +65,27 @@ pub(in crate::execution_engine) struct TaskScope {
     reactor: Handle,
 }
 
+/// One delivery task, counted before enqueue and allowed to complete
+/// through shutdown. Dropping an unused reservation releases the count.
+#[must_use]
+pub(in crate::execution_engine) struct Handoff<'a> {
+    reactor: &'a Handle,
+    reservation: tokio_util::task::task_tracker::TaskTrackerToken,
+}
+
+impl Handoff<'_> {
+    pub(in crate::execution_engine) fn start(
+        self,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let reservation = self.reservation;
+        self.reactor.spawn(async move {
+            let _reservation = reservation;
+            task.await;
+        });
+    }
+}
+
 impl TaskScope {
     #[cfg(test)]
     pub(in crate::execution_engine) fn fixture(stopped: bool) -> Self {
@@ -87,22 +108,11 @@ impl TaskScope {
         self.reactor.enter()
     }
 
-    /// Reserve before checking intake so shutdown cannot miss a handoff
-    /// between acceptance and launch. Refusal drops the reservation. A
-    /// committed reply follows the terminal owner even during shutdown.
-    pub(in crate::execution_engine) fn reserve_handoff<F>(&self) -> Option<impl FnOnce(F) + '_>
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
+    pub(in crate::execution_engine) fn reserve_handoff(&self) -> Option<Handoff<'_>> {
         let reservation = self.cleanup.token();
-        if self.stopped() {
-            return None;
-        }
-        Some(move |handoff: F| {
-            self.reactor.spawn(async move {
-                let _reservation = reservation;
-                handoff.await;
-            });
+        (!self.stopped()).then_some(Handoff {
+            reactor: &self.reactor,
+            reservation,
         })
     }
 

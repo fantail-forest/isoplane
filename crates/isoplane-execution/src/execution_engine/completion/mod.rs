@@ -6,8 +6,8 @@ mod grace;
 mod release;
 mod reply;
 pub use reply::InvocationReply;
-pub(super) use reply::Responder;
 use reply::{ReplyHandoff, ReplyState};
+pub(super) use reply::{RequestCompletion, Responder};
 
 use std::{sync::Arc, time::Duration};
 
@@ -110,16 +110,25 @@ pub(super) struct Receipt {
 }
 
 impl Receipt {
-    pub(super) fn new(
+    pub(super) fn start(
+        self,
+        record: &GuestDispatch,
+        budget: RemainingBudget,
+    ) -> Result<Arc<InvocationOwner>, CorrelationExhausted> {
+        InvocationOwner::new(self.placement.entry().clone(), record, budget, Some(self))
+    }
+
+    fn open(
         placement: PlacementRequest,
         permit: WorkPermit,
-        terminal: tokio::sync::oneshot::Sender<Outcome>,
-    ) -> Self {
-        Self {
+    ) -> (Self, tokio::sync::oneshot::Receiver<Outcome>) {
+        let (terminal, result) = tokio::sync::oneshot::channel();
+        let receipt = Self {
             placement: Arc::new(placement),
             permit,
             terminal,
-        }
+        };
+        (receipt, result)
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -134,17 +143,14 @@ impl Receipt {
         let permit = WorkPermit::hold(&target, Box::new(()));
         let id = InvocationId::issue()
             .ok_or_else(|| anyhow::anyhow!("test invocation identifiers exhausted"))?;
-        Ok(Self::new(
-            PlacementRequest::new(
-                entry,
-                target.into_local()?,
-                id,
-                MatchDeadline::None,
-                Cancellation::new(),
-            ),
-            permit,
-            tokio::sync::oneshot::channel().0,
-        ))
+        let placement = PlacementRequest::new(
+            entry,
+            target.into_local()?,
+            id,
+            MatchDeadline::None,
+            Cancellation::new(),
+        );
+        Ok(Self::open(placement, permit).0)
     }
 }
 
@@ -181,20 +187,6 @@ pub(super) struct InvocationOwner {
 }
 
 impl InvocationOwner {
-    /// Bind the terminal record and the placement to the same registration.
-    pub(super) fn request(
-        record: &GuestDispatch,
-        budget: RemainingBudget,
-        receipt: Receipt,
-    ) -> Result<Arc<Self>, CorrelationExhausted> {
-        Self::new(
-            receipt.placement.entry().clone(),
-            record,
-            budget,
-            Some(receipt),
-        )
-    }
-
     fn new(
         entry: Arc<Registration>,
         record: &GuestDispatch,
