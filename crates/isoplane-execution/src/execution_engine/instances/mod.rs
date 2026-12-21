@@ -49,7 +49,7 @@ pub(super) mod fixtures {
     }
     pub(in crate::execution_engine) use super::resident::{LifecycleTier, ResidentInstance};
 }
-pub(super) use resident::WakeHandle;
+pub(super) use resident::{WakeHandle, WakeReservation};
 pub(super) type ExecutionLease<'a> = InstanceLease<resident::Exclusive<'a>>;
 #[cfg(any(test, feature = "test-util"))]
 pub(super) mod test_capacity;

@@ -2,8 +2,7 @@ mod background;
 #[cfg(test)]
 mod driver;
 mod notifications;
-use notifications::WakeReservation;
-pub(super) use notifications::WakeState;
+use super::instances::WakeReservation;
 mod handoff;
 mod queue;
 mod turns;

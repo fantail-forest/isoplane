@@ -11,7 +11,7 @@ use crate::execution_engine::{
     completion::{BoundaryAction, InvocationCompletion, InvocationOwner, TurnRecovery},
     instances::{self, WakeHandle},
     operations,
-    state::{ExecutionLease, StartLease, UnstartedCause},
+    state::{ExecutionLease, StartLease, UnstartedCause, WakeClass},
 };
 
 #[cfg(test)]
@@ -139,7 +139,11 @@ impl SliceScheduler {
         wake: WakeReservation,
         recovery: &mut Option<TurnRecovery>,
     ) {
-        wake.visit(&self.ready, |turn| self.visit_wake(turn, recovery));
+        let queue = self.ready.clone();
+        wake.visit(
+            move |wake| queue.push_reserved(wake),
+            |turn| self.visit_wake(turn, recovery),
+        );
     }
 
     fn visit_wake(&self, execution: &ExecutionLease<'_>, recovery: &mut Option<TurnRecovery>) {
@@ -147,13 +151,10 @@ impl SliceScheduler {
         if self.completion.kill_after_grace(&lease) {
             return;
         }
-        let background_first = execution
-            .wakes()
-            .prefer_background(self.foreground_ready(execution.id()));
+        let background_first = execution.last_wake() == WakeClass::Foreground
+            || !self.foreground_ready(execution.id());
         if !(background_first && self.run_background(execution, recovery)) {
-            execution
-                .wakes()
-                .selected(operations::Selection::Foreground);
+            execution.record_wake(WakeClass::Foreground);
             if !self.begin_joined(execution, recovery) {
                 self.run_woken(execution, recovery);
             }
@@ -212,10 +213,7 @@ impl SliceScheduler {
             let Some(guard) = self.claim_pending(execution) else {
                 return;
             };
-            let Some(ticket) = self
-                .operations
-                .next(execution.id(), operations::Selection::Foreground)
-            else {
+            let Some(ticket) = self.operations.next(execution.id(), WakeClass::Foreground) else {
                 return;
             };
             let Some(parked) = self.instances.parked(execution, ticket.destination()) else {

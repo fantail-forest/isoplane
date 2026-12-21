@@ -12,6 +12,7 @@ use isoplane_sandbox::wasm_sandbox::{OperationId, OperationOwner};
 use super::state::{
     index::ShardedMap,
     scope::{ReadySignal, RequestBackgroundTurn},
+    WakeClass,
 };
 
 mod account;
@@ -19,9 +20,7 @@ pub(super) mod preparation;
 
 pub(super) use account::OperationNotice;
 pub use account::Ready;
-pub(super) use account::{
-    CompletionPort, OperationRead, RetainedOperations, RetainedWork, Selection,
-};
+pub(super) use account::{CompletionPort, OperationRead, RetainedOperations, RetainedWork};
 use account::{Destination, OperationAccount};
 #[cfg(any(test, feature = "test-util"))]
 pub use isoplane_contracts::guest::invocation::INSTANCE_WORK;
@@ -134,7 +133,7 @@ impl PendingOperations {
 
     pub fn has_runnable(&self, instance: InstanceId) -> bool {
         self.existing(instance)
-            .is_some_and(|a| a.has_result(Selection::Foreground))
+            .is_some_and(|a| a.has_result(WakeClass::Foreground))
     }
 
     pub fn pending_total(&self, instance: InstanceId) -> usize {
@@ -167,7 +166,7 @@ impl RetainedReadiness {
     pub(super) fn ready(&self) -> bool {
         self.0
             .upgrade()
-            .is_some_and(|a| a.has_result(Selection::Background))
+            .is_some_and(|a| a.has_result(WakeClass::Background))
     }
 }
 
@@ -177,7 +176,7 @@ impl InstanceOperations {
     }
 
     pub(super) fn has_runnable(&self) -> bool {
-        self.account.has_result(Selection::Foreground)
+        self.account.has_result(WakeClass::Foreground)
     }
 
     pub(super) fn has_retained(&self) -> bool {

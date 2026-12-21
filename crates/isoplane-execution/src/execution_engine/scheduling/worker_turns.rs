@@ -173,11 +173,15 @@ impl Visit {
             Self::Wake(wake) => {
                 // A wake has no start expiry. A failed authority may have
                 // interrupted several owners. No guest is responsible.
-                wake.visit(&scheduler.ready, |turn| {
-                    scheduler
-                        .completion
-                        .refuse_wake(&scheduler.instances.settlement(turn), cause);
-                });
+                let queue = scheduler.ready.clone();
+                wake.visit(
+                    move |wake| queue.push_reserved(wake),
+                    |turn| {
+                        scheduler
+                            .completion
+                            .refuse_wake(&scheduler.instances.settlement(turn), cause);
+                    },
+                );
             }
         }
     }

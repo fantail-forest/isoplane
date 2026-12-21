@@ -6,13 +6,7 @@ use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::{OperationOwner, SlicePermit};
 
 use super::{OperationAccount, OperationKey, OperationSet, PendingOperations, Progress, Ready};
-use crate::execution_engine::state::DispatchAddress;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::execution_engine) enum Selection {
-    Foreground,
-    Background,
-}
+use crate::execution_engine::state::{DispatchAddress, WakeClass};
 
 /// A transfer can change the delivery destination between selection
 /// and the start of a slice. It never changes the producer key.
@@ -43,7 +37,7 @@ pub(in crate::execution_engine) enum OperationRead {
     Ready(Ready),
 }
 
-impl Selection {
+impl WakeClass {
     fn accepts(self, receiver: OperationOwner) -> bool {
         match receiver {
             OperationOwner::Dispatch { .. } => self == Self::Foreground,
@@ -60,19 +54,19 @@ impl OperationSet {
             .find_map(|id| self.entries.get(id).filter(|op| accepts(op.receiver)))
     }
 
-    fn has_result(&self, selection: Selection) -> bool {
+    fn has_result(&self, selection: WakeClass) -> bool {
         self.selected(|owner| selection.accepts(owner)).is_some()
     }
 }
 
 impl OperationAccount {
-    pub(in crate::execution_engine::operations) fn has_result(&self, selection: Selection) -> bool {
+    pub(in crate::execution_engine::operations) fn has_result(&self, selection: WakeClass) -> bool {
         self.inner.lock().has_result(selection)
     }
 
     pub(in crate::execution_engine::operations) fn has_retained(&self) -> bool {
         let state = self.inner.lock();
-        state.pending_total() > 0 || state.has_result(Selection::Background)
+        state.pending_total() > 0 || state.has_result(WakeClass::Background)
     }
 }
 
@@ -80,7 +74,7 @@ impl PendingOperations {
     pub(in crate::execution_engine) fn next(
         &self,
         instance: InstanceId,
-        selection: Selection,
+        selection: WakeClass,
     ) -> Option<DeliveryTicket> {
         self.select(instance, |owner| selection.accepts(owner))
     }
@@ -171,14 +165,14 @@ impl PendingOperations {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn take_ready(&self, owner: InstanceId) -> Option<Ready> {
-        self.fixture_result(owner, Selection::Foreground)
+        self.fixture_result(owner, WakeClass::Foreground)
     }
     #[cfg(any(test, feature = "test-util"))]
     pub fn take_background_ready(&self, owner: InstanceId) -> Option<Ready> {
-        self.fixture_result(owner, Selection::Background)
+        self.fixture_result(owner, WakeClass::Background)
     }
     #[cfg(any(test, feature = "test-util"))]
-    fn fixture_result(&self, owner: InstanceId, selection: Selection) -> Option<Ready> {
+    fn fixture_result(&self, owner: InstanceId, selection: WakeClass) -> Option<Ready> {
         while let Some(ticket) = self.next(owner, selection) {
             if let OperationRead::Ready(result) = self.consume(&ticket) {
                 return Some(result);
@@ -222,12 +216,12 @@ mod tests {
             OperationRead::Pending
         ));
         table.complete(id, ResultRecord::Ok(vec![1, 2, 3, 4]));
-        let ticket = table.next(first.id(), Selection::Foreground).unwrap();
+        let ticket = table.next(first.id(), WakeClass::Foreground).unwrap();
         assert!(matches!(table.take(&other, &ticket), OperationRead::Stale));
         assert!(table.has_runnable(first.id()));
         assert_eq!(table.finish_retaining(first.id(), 1), 1);
         assert!(matches!(table.take(&permit, &ticket), OperationRead::Stale));
-        let retained = table.next(first.id(), Selection::Background).unwrap();
+        let retained = table.next(first.id(), WakeClass::Background).unwrap();
         let OperationRead::Ready(ready) = table.take(&permit, &retained) else {
             panic!("retained delivery")
         };
@@ -241,7 +235,7 @@ mod tests {
         assert_eq!(ticket.account.budget.used(), 0);
         let next = table.alloc(first.id(), 2, "test", 4).unwrap();
         table.complete(next, ResultRecord::Ok(vec![]));
-        let last = table.next(first.id(), Selection::Foreground).unwrap();
+        let last = table.next(first.id(), WakeClass::Foreground).unwrap();
         first.discard();
         assert!(matches!(table.take(&permit, &last), OperationRead::Stale));
         table.release_instance(first.id());

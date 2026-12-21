@@ -226,7 +226,7 @@ impl ReadyQueue {
             return ScheduleResult::Coalesced;
         };
         let queue = self.clone();
-        handle.enqueue_when_idle(move || queue.push_reserved(reservation));
+        reservation.enqueue(move |wake| queue.push_reserved(wake));
         ScheduleResult::Queued
     }
 

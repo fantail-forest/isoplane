@@ -1,11 +1,12 @@
 use isoplane_contracts::identity::DispatchId;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 
 use super::InstanceLease;
-use crate::execution_engine::state::scope::InstanceExecution;
+use crate::execution_engine::state::{scope::InstanceExecution, WakeClass};
 use isoplane_contracts::identity::{InstanceId, Revision};
 
 /// Lifecycle state shared with the host interface.
@@ -18,6 +19,7 @@ type DeferredWake = Box<dyn FnOnce() + Send>;
 #[derive(Default)]
 struct Execution {
     owned: bool,
+    last_wake: WakeClass,
     deferred_wake: Option<DeferredWake>,
 }
 
@@ -25,6 +27,17 @@ struct Execution {
 /// borrows this guard, so it must be released before the next turn can run.
 pub(in crate::execution_engine) struct Exclusive<'a> {
     slot: &'a Arc<ResidentInstance>,
+    last_wake: Cell<WakeClass>,
+}
+
+impl Execution {
+    fn claim<'a>(&mut self, slot: &'a Arc<ResidentInstance>) -> InstanceLease<Exclusive<'a>> {
+        self.owned = true;
+        InstanceLease(Exclusive {
+            slot,
+            last_wake: Cell::new(self.last_wake),
+        })
+    }
 }
 
 impl InstanceLease<Exclusive<'_>> {
@@ -40,10 +53,12 @@ impl InstanceLease<Exclusive<'_>> {
         self.0.slot.wake_handle()
     }
 
-    pub(in crate::execution_engine) fn wakes(
-        &self,
-    ) -> &crate::execution_engine::scheduling::WakeState {
-        &self.0.slot.wakes
+    pub(in crate::execution_engine) fn last_wake(&self) -> WakeClass {
+        self.0.last_wake.get()
+    }
+
+    pub(in crate::execution_engine) fn record_wake(&self, class: WakeClass) {
+        self.0.last_wake.set(class);
     }
 
     /// Install the background scope only after idle eligibility, store
@@ -77,6 +92,7 @@ impl Drop for Exclusive<'_> {
         let slot = self.slot;
         let wake = {
             let mut state = slot.execution.lock();
+            state.last_wake = self.last_wake.get();
             state.owned = false;
             state.deferred_wake.take()
         };
@@ -110,12 +126,6 @@ impl WakeHandle {
         self.0.scopes.dispatch_id()
     }
 
-    pub(in crate::execution_engine) fn wakes(
-        &self,
-    ) -> &crate::execution_engine::scheduling::WakeState {
-        &self.0.wakes
-    }
-
     pub(in crate::execution_engine) fn observe_queue(&self) {
         self.0.background().observe_queue();
     }
@@ -123,33 +133,81 @@ impl WakeHandle {
     pub(in crate::execution_engine) async fn available(&self) {
         isoplane_sandbox::wasm_sandbox::WasmSandbox::available(&self.0.store).await
     }
+}
 
-    /// Holds the reserved notification off the worker lanes until the owner releases the slot.
-    pub(in crate::execution_engine) fn enqueue_when_idle(
-        &self,
-        enqueue: impl FnOnce() + Send + 'static,
-    ) {
-        let mut state = self.0.execution.lock();
-        if state.owned {
-            state.deferred_wake = Some(Box::new(enqueue));
+/// One outstanding visit per resident, including work still waiting for
+/// CPU or store availability. Only its holder can claim a wake turn.
+pub(in crate::execution_engine) struct WakeReservation {
+    handle: WakeHandle,
+}
+
+impl Execution {
+    /// Couple a failed claim to the current owner's release. Another
+    /// notification cannot replace this one while it holds the reservation.
+    fn defer_if_busy<F>(
+        &mut self,
+        wake: WakeReservation,
+        enqueue: F,
+    ) -> Option<(WakeReservation, F)>
+    where
+        F: FnOnce(WakeReservation) + Send + 'static,
+    {
+        if self.owned {
+            self.deferred_wake = Some(Box::new(move || enqueue(wake)));
+            None
         } else {
-            drop(state);
-            enqueue();
+            Some((wake, enqueue))
+        }
+    }
+}
+
+impl WakeReservation {
+    pub(in crate::execution_engine) fn reserve(handle: &WakeHandle) -> Option<Self> {
+        handle
+            .0
+            .wake_reserved
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self {
+                handle: handle.clone(),
+            })
+    }
+
+    pub(in crate::execution_engine) fn handle(&self) -> &WakeHandle {
+        &self.handle
+    }
+
+    pub(in crate::execution_engine) fn enqueue(self, enqueue: impl FnOnce(Self) + Send + 'static) {
+        let handle = self.handle.clone();
+        let ready = handle.0.execution.lock().defer_if_busy(self, enqueue);
+        if let Some((wake, enqueue)) = ready {
+            enqueue(wake);
         }
     }
 
-    /// Couples a failed acquisition to the owner's unlock so neither can miss the handoff.
-    pub(in crate::execution_engine) fn claim_wake(
-        &self,
-        enqueue: impl FnOnce() + Send + 'static,
-    ) -> Option<InstanceLease<Exclusive<'_>>> {
-        let mut state = self.0.execution.lock();
-        if state.owned {
-            state.deferred_wake = Some(Box::new(enqueue));
-            return None;
-        }
-        state.owned = true;
-        Some(InstanceLease(Exclusive { slot: &self.0 }))
+    /// Release the reservation before entry so the running turn can
+    /// receive a follow-up notification.
+    pub(in crate::execution_engine) fn visit(
+        self,
+        enqueue: impl FnOnce(Self) + Send + 'static,
+        enter: impl FnOnce(&InstanceLease<Exclusive<'_>>),
+    ) {
+        let handle = self.handle.clone();
+        let mut state = handle.0.execution.lock();
+        let Some((wake, unused)) = state.defer_if_busy(self, enqueue) else {
+            return;
+        };
+        let turn = state.claim(&handle.0);
+        drop(state);
+        drop(unused);
+        drop(wake);
+        enter(&turn);
+    }
+}
+
+impl Drop for WakeReservation {
+    fn drop(&mut self) {
+        self.handle.0.wake_reserved.store(false, Ordering::Release);
     }
 }
 
@@ -159,12 +217,12 @@ pub struct ResidentInstance {
     pub(super) idle: Arc<super::IdleDeadline>,
     execution: Mutex<Execution>,
     execution_available: parking_lot::Condvar,
-    wakes: crate::execution_engine::scheduling::WakeState,
+    wake_reserved: AtomicBool,
 
     last_used_ms: AtomicU64,
     /// Set once the instance's memory has passed its limit: it takes no new
     /// dispatches and is discarded when its last one ends.
-    retiring: std::sync::atomic::AtomicBool,
+    retiring: AtomicBool,
 }
 
 impl ResidentInstance {
@@ -188,10 +246,10 @@ impl ResidentInstance {
             idle,
             execution: Mutex::default(),
             execution_available: parking_lot::Condvar::new(),
-            wakes: Default::default(),
+            wake_reserved: AtomicBool::default(),
 
             last_used_ms: AtomicU64::new(0),
-            retiring: std::sync::atomic::AtomicBool::new(false),
+            retiring: AtomicBool::new(false),
         }
     }
 
@@ -239,8 +297,7 @@ impl ResidentInstance {
         let mut state = self.execution.lock();
         self.execution_available
             .wait_while(&mut state, |state| state.owned);
-        state.owned = true;
-        InstanceLease(Exclusive { slot: self })
+        state.claim(self)
     }
 
     /// Acquires idle lifecycle ownership without waiting for a running dispatch.
@@ -251,8 +308,7 @@ impl ResidentInstance {
         if state.owned {
             return None;
         }
-        state.owned = true;
-        Some(InstanceLease(Exclusive { slot: self }))
+        Some(state.claim(self))
     }
 
     pub(in crate::execution_engine) fn idle_expired(&self) -> bool {

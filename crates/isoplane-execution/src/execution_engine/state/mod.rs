@@ -120,6 +120,15 @@ impl UnstartedInvocation {
     }
 }
 
+/// The work selected on a wake. The resident retains only the last
+/// selection. The scheduler decides when to alternate between them.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum WakeClass {
+    #[default]
+    Foreground,
+    Background,
+}
+
 /// The producer has retained the result separately. Coalescing never
 /// discards it or allocates a second place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

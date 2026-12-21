@@ -413,7 +413,7 @@ fn instance_results_are_delivered_only_to_background_slices() {
     assert!(t
         .existing(owner)
         .expect("live account")
-        .has_result(Selection::Background));
+        .has_result(crate::execution_engine::state::WakeClass::Background));
     let hosted = t
         .take_background_ready(owner)
         .expect("the instance's result");
