@@ -1,5 +1,5 @@
 use super::*;
-use crate::wasm_sandbox::network::{testing::*, Resolver};
+use crate::wasm_sandbox::network::{testing::*, DnsError, Resolver};
 use parking_lot::Mutex;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{
@@ -17,11 +17,11 @@ async fn check_url(
 
 /// Answers differently on each call, the shape of a DNS rebinding attack.
 struct Rebinder {
-    answers: Mutex<Vec<Vec<SocketAddr>>>,
+    answers: Mutex<Vec<Vec<IpAddr>>>,
     calls: Arc<AtomicU64>,
 }
 impl Rebinder {
-    fn new(answers: Vec<Vec<SocketAddr>>) -> Self {
+    fn new(answers: Vec<Vec<IpAddr>>) -> Self {
         Self {
             answers: Mutex::new(answers),
             calls: Arc::new(AtomicU64::new(0)),
@@ -33,8 +33,7 @@ impl Resolver for Rebinder {
     async fn resolve(
         &self,
         _host: &str,
-        _port: u16,
-    ) -> Result<Vec<SocketAddr>, crate::wasm_sandbox::network::DnsError> {
+    ) -> Result<Vec<std::net::IpAddr>, crate::wasm_sandbox::network::DnsError> {
         let n = self.calls.fetch_add(1, Ordering::Relaxed) as usize;
         let a = self.answers.lock();
         Ok(a.get(n).or_else(|| a.last()).cloned().unwrap_or_default())
@@ -52,7 +51,7 @@ async fn private_and_link_local_are_denied() {
         [100, 64, 0, 1],
         [0, 0, 0, 0],
     ] {
-        let p = policy(Fixed(vec![sa(ip, 80)]));
+        let p = policy(Fixed(vec![IpAddr::from(ip)]));
         let err = check_url(&p, "http://target.example/", Reach::default())
             .await
             .expect_err("a private address must be refused");
@@ -64,7 +63,7 @@ async fn private_and_link_local_are_denied() {
             "{ip:?} was not denied: {err}"
         );
     }
-    let p = policy(Fixed(vec![sa([93, 184, 216, 34], 80)]));
+    let p = policy(Fixed(vec![IpAddr::from([93, 184, 216, 34])]));
     assert!(
         check_url(&p, "http://example.com/", Reach::default())
             .await
@@ -77,7 +76,7 @@ async fn private_and_link_local_are_denied() {
 async fn ipv6_loopback_ula_and_v4_mapped_are_denied() {
     for lit in ["[::1]", "[fc00::1]", "[fe80::1]", "[::ffff:127.0.0.1]"] {
         let ip: IpAddr = lit.trim_matches(['[', ']']).parse().expect("literal");
-        let p = policy(Fixed(vec![SocketAddr::new(ip, 80)]));
+        let p = policy(Fixed(vec![ip]));
         let err = check_url(&p, &format!("http://{lit}/"), Reach::default())
             .await
             .expect_err("a private v6 address must be refused");
@@ -94,8 +93,8 @@ async fn ipv6_loopback_ula_and_v4_mapped_are_denied() {
 #[tokio::test]
 async fn dns_rebinding_cannot_move_the_target_after_the_check() {
     let rebinder = Rebinder::new(vec![
-        vec![sa([93, 184, 216, 34], 443)],
-        vec![sa([127, 0, 0, 1], 443)],
+        vec![IpAddr::from([93, 184, 216, 34])],
+        vec![IpAddr::from([127, 0, 0, 1])],
     ]);
     let resolutions = rebinder.calls.clone();
     let p = policy(rebinder);
@@ -104,7 +103,7 @@ async fn dns_rebinding_cannot_move_the_target_after_the_check() {
         .expect("the first answer is public");
     assert_eq!(
         pinned,
-        sa([93, 184, 216, 34], 443),
+        SocketAddr::from(([93, 184, 216, 34], 443)),
         "the pinned address is the one that was checked"
     );
     assert_eq!(
@@ -122,8 +121,8 @@ async fn dns_rebinding_cannot_move_the_target_after_the_check() {
 #[tokio::test]
 async fn a_mixed_answer_is_denied_entirely() {
     let p = policy(Fixed(vec![
-        sa([93, 184, 216, 34], 80),
-        sa([192, 168, 0, 5], 80),
+        IpAddr::from([93, 184, 216, 34]),
+        IpAddr::from([192, 168, 0, 5]),
     ]));
     let err = check_url(&p, "http://mixed.example/", Reach::default())
         .await
@@ -136,7 +135,7 @@ async fn a_mixed_answer_is_denied_entirely() {
 
 #[tokio::test]
 async fn only_http_and_https_egress_exists() {
-    let p = policy(Fixed(vec![sa([93, 184, 216, 34], 80)]));
+    let p = policy(Fixed(vec![IpAddr::from([93, 184, 216, 34])]));
     for url in ["file:///etc/passwd", "gopher://x/", "ftp://x/"] {
         assert!(
             matches!(
@@ -185,13 +184,13 @@ async fn malformed_authorities_and_credentials_are_refused_before_dns() {
 
 #[tokio::test]
 async fn normalized_url_hosts_and_ports_reach_the_allowlist_and_resolver() {
-    struct RecordingResolver(Arc<Mutex<Vec<(String, u16)>>>);
+    struct RecordingResolver(Arc<Mutex<Vec<String>>>);
 
     #[async_trait::async_trait]
     impl Resolver for RecordingResolver {
-        async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, DnsError> {
-            self.0.lock().push((host.to_owned(), port));
-            Ok(vec![sa([8, 8, 8, 8], port)])
+        async fn resolve(&self, host: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
+            self.0.lock().push(host.to_owned());
+            Ok(vec![IpAddr::from([8, 8, 8, 8])])
         }
     }
 
@@ -200,6 +199,7 @@ async fn normalized_url_hosts_and_ports_reach_the_allowlist_and_resolver() {
     let mut expected = Vec::new();
     for (url, host, port) in [
         ("https://EXAMPLE.com/", "example.com", 443),
+        ("http://EXAMPLE.com:8181/", "example.com", 8181),
         (
             "http://[2001:4860:4860::8888]:8080/",
             "2001:4860:4860::8888",
@@ -219,10 +219,10 @@ async fn normalized_url_hosts_and_ports_reach_the_allowlist_and_resolver() {
         } else {
             assert_eq!(
                 target,
-                sa([8, 8, 8, 8], port),
+                SocketAddr::from(([8, 8, 8, 8], port)),
                 "the URL's port must be pinned"
             );
-            expected.push((host.to_owned(), port));
+            expected.push(host.to_owned());
         }
     }
     assert_eq!(
@@ -234,7 +234,7 @@ async fn normalized_url_hosts_and_ports_reach_the_allowlist_and_resolver() {
 
 #[tokio::test]
 async fn allowlist_supports_exact_and_wildcard_hosts() {
-    let p = policy(Fixed(vec![sa([93, 184, 216, 34], 443)]));
+    let p = policy(Fixed(vec![IpAddr::from([93, 184, 216, 34])]));
     let list = vec!["api.example.com".to_string(), "*.cdn.example".to_string()];
     assert!(
         check_url(&p, "https://api.example.com/x", only(&list))

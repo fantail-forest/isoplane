@@ -29,8 +29,7 @@ impl Resolver for NoDns {
     async fn resolve(
         &self,
         _h: &str,
-        _p: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+    ) -> Result<Vec<std::net::IpAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         Ok(vec![])
     }
 }

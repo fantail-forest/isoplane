@@ -1225,8 +1225,7 @@ mod readiness {
         async fn resolve(
             &self,
             _: &str,
-            _: u16,
-        ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+        ) -> Result<Vec<std::net::IpAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
             panic!("a numeric stream test must not resolve a name")
         }
     }
@@ -1893,7 +1892,6 @@ async fn a_cancelled_dispatch_stops_its_own_lookup_before_instance_teardown() {
     use isoplane_sandbox::wasm_sandbox::{
         ConnectionLimits, ConnectionSettings, DnsError, Resolver,
     };
-    use std::net::SocketAddr;
     use tokio::sync::Notify;
 
     struct Waiting(Arc<Notify>, Arc<Notify>);
@@ -1905,7 +1903,7 @@ async fn a_cancelled_dispatch_stops_its_own_lookup_before_instance_teardown() {
     }
     #[async_trait::async_trait]
     impl Resolver for Waiting {
-        async fn resolve(&self, _: &str, _: u16) -> Result<Vec<SocketAddr>, DnsError> {
+        async fn resolve(&self, _: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
             let _end = End(self.1.clone());
             self.0.notify_one();
             std::future::pending().await

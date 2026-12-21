@@ -30,8 +30,8 @@ pub async fn deadline<T>(future: impl std::future::Future<Output = T>) -> T {
 struct Endpoint(SocketAddr);
 #[async_trait::async_trait]
 impl Resolver for Endpoint {
-    async fn resolve(&self, _: &str, _: u16) -> Result<Vec<SocketAddr>, DnsError> {
-        Ok(vec![self.0])
+    async fn resolve(&self, _: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
+        Ok(vec![self.0.ip()])
     }
 }
 impl DestinationPolicy for Endpoint {
@@ -61,6 +61,10 @@ impl Drop for Server {
 }
 
 impl Server {
+    pub fn url(&self) -> String {
+        format!("http://upstream.test:{}/", self.address.port())
+    }
+
     pub async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -176,10 +180,10 @@ impl Rig {
         }
     }
 
-    pub fn fetch(&mut self) -> u64 {
+    pub fn fetch(&mut self, server: &Server) -> u64 {
         let payload = postcard::to_allocvec(&isoplane_contracts::guest::calls::FetchRequest {
             method: "GET".into(),
-            url: "http://upstream.test/".into(),
+            url: server.url(),
             headers: vec![],
             body: vec![],
         })

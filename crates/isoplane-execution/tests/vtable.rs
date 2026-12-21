@@ -24,14 +24,13 @@ use {
     isoplane_sandbox::wasm_sandbox::{testing::ApplicationPolicy, OperationServices},
 };
 
-struct Fixed(Vec<SocketAddr>);
+struct Fixed(Vec<std::net::IpAddr>);
 #[async_trait::async_trait]
 impl Resolver for Fixed {
     async fn resolve(
         &self,
         _h: &str,
-        _p: u16,
-    ) -> Result<Vec<SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+    ) -> Result<Vec<std::net::IpAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         Ok(self.0.clone())
     }
 }
@@ -122,7 +121,7 @@ async fn settle(v: &Vt, id: u64) -> ResultRecord {
 async fn fetch_to_a_private_address_is_denied_through_the_future() {
     let mut v = vtable(
         isoplane_contracts::config::Limits::default(),
-        "10.0.0.5:80",
+        "10.0.0.5",
         None,
     );
     let id = v
@@ -150,7 +149,7 @@ async fn fetch_to_a_private_address_is_denied_through_the_future() {
 async fn the_fetch_connects_to_the_pinned_address() {
     let mut v = vtable(
         isoplane_contracts::config::Limits::default(),
-        "93.184.216.34:80",
+        "93.184.216.34",
         None,
     );
     let id = v
@@ -178,7 +177,7 @@ async fn the_fetch_connects_to_the_pinned_address() {
 async fn a_host_off_the_allowlist_is_refused() {
     let mut v = vtable(
         isoplane_contracts::config::Limits::default(),
-        "93.184.216.34:80",
+        "93.184.216.34",
         Some(vec!["api.example.com".into()]),
     );
     let id = v
@@ -200,7 +199,7 @@ async fn logging_enforces_the_dispatch_byte_limit() {
     isoplane_harness::logging::LogCapture::global();
     let mut v = vtable(
         isoplane_contracts::config::Limits::default(),
-        "93.184.216.34:80",
+        "93.184.216.34",
         None,
     );
     let line = vec![b'x'; 512];
@@ -231,7 +230,7 @@ async fn logging_enforces_the_dispatch_byte_limit() {
 async fn completions_signal_the_wake_router() {
     let mut v = vtable(
         isoplane_contracts::config::Limits::default(),
-        "93.184.216.34:80",
+        "93.184.216.34",
         None,
     );
     let id = v
@@ -263,12 +262,12 @@ async fn completions_signal_the_wake_router() {
 async fn live_entropy_draws_differ_across_calls_and_instances() {
     let mut a = vtable(
         isoplane_contracts::config::Limits::default(),
-        "93.184.216.34:80",
+        "93.184.216.34",
         None,
     );
     let mut b = vtable(
         isoplane_contracts::config::Limits::default(),
-        "93.184.216.34:80",
+        "93.184.216.34",
         None,
     );
     let mut seen = std::collections::HashSet::new();
@@ -296,8 +295,7 @@ impl Resolver for FailedDns {
     async fn resolve(
         &self,
         _: &str,
-        _: u16,
-    ) -> Result<Vec<SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+    ) -> Result<Vec<std::net::IpAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         Err(isoplane_sandbox::wasm_sandbox::DnsError::NoAddress)
     }
 }
@@ -342,7 +340,7 @@ async fn an_http_dns_failure_is_io_and_does_not_count_as_a_policy_denial() {
 async fn cancelling_a_future_through_the_import_cannot_affect_another_instance() {
     let mut owner = vtable(
         isoplane_contracts::config::Limits::default(),
-        "93.184.216.34:80",
+        "93.184.216.34",
         None,
     );
     let future = owner
@@ -378,7 +376,7 @@ async fn cancelling_a_future_through_the_import_cannot_affect_another_instance()
 async fn aggregate_future_pressure_refuses_allocation_without_trapping_other_requests() {
     let mut v = vtable(
         isoplane_contracts::config::Limits::default(),
-        "93.184.216.34:80",
+        "93.184.216.34",
         None,
     );
     let allocate = |bindings: &mut LivePlatform| {

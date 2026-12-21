@@ -16,7 +16,7 @@ pub mod tls_material;
 #[path = "common/trust_bundle.rs"]
 mod trust_bundle;
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use common::{guest, GuestRuntime};
@@ -86,11 +86,11 @@ struct MailResolver {
 
 #[async_trait::async_trait]
 impl Resolver for MailResolver {
-    async fn resolve(&self, name: &str, port: u16) -> Result<Vec<SocketAddr>, DnsError> {
+    async fn resolve(&self, name: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
         if name == "cancel-gate.test" {
             self.data_received.notified().await;
         }
-        Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)])
+        Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
     }
 }
 

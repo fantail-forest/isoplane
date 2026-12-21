@@ -114,6 +114,7 @@ impl DnsError {
 /// Resolves names without an operating-system blocking resolver call.
 #[async_trait::async_trait]
 pub trait Resolver: Send + Sync + 'static {
-    /// Resolve a name; dropping this future cancels all work owned by its lookup.
-    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, DnsError>;
+    /// Return the complete IP answer. The caller supplies the port independently.
+    /// Dropping the future cancels all work owned by its lookup.
+    async fn resolve(&self, host: &str) -> Result<Vec<std::net::IpAddr>, DnsError>;
 }

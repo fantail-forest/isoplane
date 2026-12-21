@@ -68,11 +68,12 @@ mod tests {
         let resolved = if hostname {
             SystemResolver::new()
                 .unwrap()
-                .resolve("localhost", address.port())
+                .resolve("localhost")
                 .await
                 .unwrap()
                 .into_iter()
                 .find(|address| address.is_ipv4())
+                .map(|address_ip| SocketAddr::new(address_ip, address.port()))
                 .expect("localhost must identify its IPv4 loopback peer")
         } else {
             address

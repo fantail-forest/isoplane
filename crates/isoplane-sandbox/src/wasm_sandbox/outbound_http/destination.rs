@@ -2,9 +2,7 @@
 //! evaluates the whole DNS answer, including mixed public and private IPs.
 use super::OutboundRequest;
 use crate::wasm_sandbox::api::FetchError;
-use crate::wasm_sandbox::network::{
-    DenyReason, DnsError, NetworkError, OutboundConnections, Reach,
-};
+use crate::wasm_sandbox::network::{DenyReason, NetworkError, OutboundConnections, Reach};
 use std::net::SocketAddr;
 
 /// Parses an HTTP(S) fetch URL, refusing credentials in its authority.
@@ -72,8 +70,7 @@ pub(super) async fn pin(
     let port = parsed
         .port_or_known_default()
         .ok_or_else(|| DenyReason::Malformed("missing port".into()))?;
-    let answer = connections.resolve(&host, Some(port), reach).await?;
-    answer.into_iter().next().ok_or(DnsError::NoAddress.into())
+    connections.resolve_peer(&host, port, reach).await
 }
 
 #[cfg(test)]

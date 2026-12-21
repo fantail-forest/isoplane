@@ -16,13 +16,13 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
         let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
         // One GET (method and URL) fits, two exceed this instance's allowance.
         rig.ctx.test_platform().streams().set_response_limits(4, 32);
-        let fetch = rig.fetch();
+        let fetch = rig.fetch(&server);
         let exchange = server
             .requests
             .recv()
             .await
             .expect("the fetch must reach HTTP");
-        let pending = rig.fetch();
+        let pending = rig.fetch(&server);
         assert!(
             matches!(
                 rig.result::<isoplane_contracts::guest::result::FetchResponse>(pending)
@@ -41,7 +41,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
             1,
             "headers must not release a streaming response's permit"
         );
-        let refused = rig.fetch();
+        let refused = rig.fetch(&server);
         assert!(
             matches!(
                 rig.result::<isoplane_contracts::guest::result::FetchResponse>(refused)
@@ -94,7 +94,7 @@ async fn a_retained_http_body_cannot_be_read_by_another_tenant_or_instance() {
         let mut server = Server::start().await;
         let svc = services(server.address);
         let mut owner = Rig::new(svc.clone(), "tenant", InstanceId(1));
-        let fetch = owner.fetch();
+        let fetch = owner.fetch(&server);
         let exchange = server.requests.recv().await.expect("the owner must fetch");
         exchange
             .headers
@@ -143,7 +143,7 @@ async fn reusing_an_instance_preserves_bodies_until_eof_without_reassigning_hand
         let mut server = Server::start().await;
         let svc = services(server.address);
         let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
-        let fetch = rig.fetch();
+        let fetch = rig.fetch(&server);
         let first = server
             .requests
             .recv()
@@ -173,7 +173,7 @@ async fn reusing_an_instance_preserves_bodies_until_eof_without_reassigning_hand
             }
         }
         assert_eq!(svc.instance_connections(InstanceId(1)), 0);
-        let fetch = rig.fetch();
+        let fetch = rig.fetch(&server);
         let second = server
             .requests
             .recv()
@@ -206,7 +206,7 @@ async fn a_body_transport_error_releases_its_connection_permit() {
         let mut server = Server::start().await;
         let svc = services(server.address);
         let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
-        let fetch = rig.fetch();
+        let fetch = rig.fetch(&server);
         let exchange = server
             .requests
             .recv()
@@ -244,7 +244,7 @@ async fn completing_an_executor_dispatch_preserves_its_body_until_instance_disca
             isoplane_contracts::identity::Revision::new("outbound-end", "v1"),
             isoplane_harness::fakes::FakeBehaviour::program([
                 isoplane_harness::fakes::Step::Fetch {
-                    url: "http://upstream.test/".into(),
+                    url: server.url(),
                     times: 1,
                 },
             ]),
@@ -289,7 +289,7 @@ async fn a_discarded_slot_releases_its_body_while_its_context_remains_reachable(
             isoplane_contracts::identity::Revision::new("outbound-discard", "v1"),
             isoplane_harness::fakes::FakeBehaviour::program([
                 isoplane_harness::fakes::Step::Fetch {
-                    url: "http://upstream.test/".into(),
+                    url: server.url(),
                     times: 1,
                 },
                 isoplane_harness::fakes::Step::Park {
@@ -332,7 +332,7 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
         let mut server = Server::start().await;
         let svc = services(server.address);
         let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
-        let fetch = rig.fetch();
+        let fetch = rig.fetch(&server);
         let exchange = server
             .requests
             .recv()
@@ -396,7 +396,7 @@ async fn discarding_undelivered_headers_disposes_the_unreachable_response() {
         let svc = services(server.address);
         let instance = InstanceId(1);
         let mut rig = Rig::new(svc.clone(), "tenant", instance);
-        let fetch = rig.fetch();
+        let fetch = rig.fetch(&server);
         let exchange = server
             .requests
             .recv()
@@ -423,7 +423,7 @@ async fn oversized_undelivered_headers_do_not_leave_a_body_or_permit() {
         let svc = services(server.address);
         let instance = InstanceId(1);
         let mut rig = Rig::with_budget(svc.clone(), "tenant", instance, 1);
-        let fetch = rig.fetch();
+        let fetch = rig.fetch(&server);
         let exchange = server
             .requests
             .recv()
@@ -450,7 +450,7 @@ async fn a_body_accepts_only_one_read_until_delivery() {
     deadline(async {
         let mut server = Server::start().await;
         let mut rig = Rig::new(services(server.address), "tenant", InstanceId(1));
-        let fetch = rig.fetch();
+        let fetch = rig.fetch(&server);
         let exchange = server
             .requests
             .recv()

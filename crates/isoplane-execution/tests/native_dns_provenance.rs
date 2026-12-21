@@ -16,9 +16,9 @@ const PUBLIC: Ipv4Addr = Ipv4Addr::new(93, 184, 216, 34);
 struct Dns(IpAddr);
 #[async_trait::async_trait]
 impl Resolver for Dns {
-    async fn resolve(&self, name: &str, port: u16) -> Result<Vec<SocketAddr>, DnsError> {
+    async fn resolve(&self, name: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
         assert_eq!(name, "allowed.test", "unapproved names must not reach DNS");
-        Ok(vec![SocketAddr::new(self.0, port)])
+        Ok(vec![self.0])
     }
 }
 

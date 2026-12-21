@@ -16,7 +16,7 @@ use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::P
 struct NoDns;
 #[async_trait::async_trait]
 impl Resolver for NoDns {
-    async fn resolve(&self, _: &str, _: u16) -> Result<Vec<SocketAddr>, DnsError> {
+    async fn resolve(&self, _: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
         panic!("a checked numeric endpoint must not resolve DNS again")
     }
 }

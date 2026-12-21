@@ -63,9 +63,9 @@ impl SystemResolver {
 
 #[async_trait::async_trait]
 impl Resolver for SystemResolver {
-    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, DnsError> {
+    async fn resolve(&self, host: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
         let scope = LookupScope::default();
-        self.resolve_in_scope(host, port, &scope).await
+        self.resolve_in_scope(host, &scope).await
     }
 }
 
@@ -73,9 +73,8 @@ impl SystemResolver {
     async fn resolve_in_scope(
         &self,
         host: &str,
-        port: u16,
         scope: &LookupScope,
-    ) -> Result<Vec<SocketAddr>, DnsError> {
+    ) -> Result<Vec<std::net::IpAddr>, DnsError> {
         let provider = LookupRuntime {
             scope: scope.0.clone(),
             runtime: TokioRuntimeProvider::default(),
@@ -94,10 +93,7 @@ impl SystemResolver {
                 kind: classify(&source),
                 message: source.to_string(),
             })?;
-        Ok(answer
-            .iter()
-            .map(|address| SocketAddr::new(address, port))
-            .collect())
+        Ok(answer.iter().collect())
     }
 }
 
@@ -203,7 +199,7 @@ mod tests {
     #[tokio::test]
     async fn the_resolver_reads_an_answer_from_its_configured_dns_server() {
         let (resolver, server) = configured_server().await;
-        let lookup = tokio::spawn(async move { resolver.resolve("owned.test.", 443).await });
+        let lookup = tokio::spawn(async move { resolver.resolve("owned.test.").await });
         let mut bytes = vec![0; 4096];
         let (length, source) =
             tokio::time::timeout(Duration::from_secs(60), server.recv_from(&mut bytes))
@@ -238,15 +234,15 @@ mod tests {
             .expect("the valid DNS answer must resolve");
         assert_eq!(
             addresses,
-            vec![SocketAddr::from(([93, 184, 216, 34], 443))],
-            "the async resolver must return the actual server answer with the caller's port"
+            vec![std::net::IpAddr::from([93, 184, 216, 34])],
+            "the resolver must return exactly the IPs supplied by its configured server"
         );
     }
 
     async fn refused_lookup(code: hickory_resolver::proto::op::ResponseCode) -> DnsError {
         let (mut resolver, server) = configured_server().await;
         resolver.options.attempts = 1;
-        let lookup = tokio::spawn(async move { resolver.resolve("failure.test.", 443).await });
+        let lookup = tokio::spawn(async move { resolver.resolve("failure.test.").await });
         let mut bytes = vec![0; 4096];
         tokio::time::timeout(Duration::from_secs(60), async {
             tokio::pin!(lookup);
@@ -293,7 +289,7 @@ mod tests {
         let (mut resolver, server) = configured_server().await;
         resolver.options.attempts = 1;
         resolver.options.timeout = Duration::from_millis(100);
-        let lookup = tokio::spawn(async move { resolver.resolve("timeout.test.", 443).await });
+        let lookup = tokio::spawn(async move { resolver.resolve("timeout.test.").await });
         let mut bytes = vec![0; 4096];
         server
             .recv_from(&mut bytes)
@@ -349,7 +345,7 @@ mod tests {
         let (resolver, server) = configured_server().await;
         let scope = LookupScope::default();
         let tasks = scope.0.clone();
-        let mut lookup = Box::pin(resolver.resolve_in_scope("late.test.", 443, &scope));
+        let mut lookup = Box::pin(resolver.resolve_in_scope("late.test.", &scope));
         let mut bytes = vec![0; 4096];
         let received = tokio::time::timeout(Duration::from_secs(60), async {
             tokio::select! {

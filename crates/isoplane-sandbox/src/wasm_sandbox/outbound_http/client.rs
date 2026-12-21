@@ -198,7 +198,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Resolver for NoNetwork {
-        async fn resolve(&self, host: &str, _: u16) -> Result<Vec<SocketAddr>, DnsError> {
+        async fn resolve(&self, host: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
             panic!("the pinned fetch must not resolve {host}");
         }
     }

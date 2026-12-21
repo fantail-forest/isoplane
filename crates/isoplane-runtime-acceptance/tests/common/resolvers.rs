@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use isoplane_harness::Reactor;
@@ -18,7 +17,7 @@ pub struct FailingDns(pub isoplane_contracts::guest::native_io::DnsFailure);
 
 #[async_trait::async_trait]
 impl Resolver for FailingDns {
-    async fn resolve(&self, host: &str, _: u16) -> Result<Vec<SocketAddr>, DnsError> {
+    async fn resolve(&self, host: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
         Err(DnsError::Lookup {
             host: host.to_owned(),
             kind: self.0,
@@ -44,7 +43,7 @@ impl Drop for LookupStopped {
 
 #[async_trait::async_trait]
 impl Resolver for PendingDns {
-    async fn resolve(&self, _: &str, _: u16) -> Result<Vec<SocketAddr>, DnsError> {
+    async fn resolve(&self, _: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
         let _stopped = LookupStopped(self.stopped.clone());
         self.entered.notify_one();
         std::future::pending().await

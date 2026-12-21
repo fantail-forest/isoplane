@@ -17,8 +17,7 @@ impl Resolver for NoDns {
     async fn resolve(
         &self,
         _: &str,
-        _: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+    ) -> Result<Vec<std::net::IpAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         panic!("a managed timer must not request DNS")
     }
 }
@@ -352,13 +351,12 @@ impl Resolver for PublicDns {
     async fn resolve(
         &self,
         host: &str,
-        port: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+    ) -> Result<Vec<std::net::IpAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         assert_eq!(
             host, "owned.test",
             "the managed DNS name must reach the host unchanged"
         );
-        Ok(vec![std::net::SocketAddr::from(([93, 184, 216, 34], port))])
+        Ok(vec![std::net::IpAddr::from([93, 184, 216, 34])])
     }
 }
 in_mono_runtime! {
@@ -422,8 +420,7 @@ impl Resolver for PendingDns {
     async fn resolve(
         &self,
         _: &str,
-        _: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+    ) -> Result<Vec<std::net::IpAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         let _stopped = LookupStopped(self.stopped.clone());
         self.entered.notify_one();
         std::future::pending().await
@@ -765,8 +762,7 @@ impl Resolver for FailingDns {
     async fn resolve(
         &self,
         host: &str,
-        _: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+    ) -> Result<Vec<std::net::IpAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         Err(isoplane_sandbox::wasm_sandbox::DnsError::Lookup {
             host: host.to_owned(),
             kind: self.0,
@@ -888,11 +884,10 @@ impl Resolver for MixedDns {
     async fn resolve(
         &self,
         _: &str,
-        port: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+    ) -> Result<Vec<std::net::IpAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         Ok(vec![
-            std::net::SocketAddr::from(([93, 184, 216, 34], port)),
-            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            std::net::IpAddr::from([93, 184, 216, 34]),
+            std::net::IpAddr::from([127, 0, 0, 1]),
         ])
     }
 }

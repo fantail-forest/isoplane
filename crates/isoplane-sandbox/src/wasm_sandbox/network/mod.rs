@@ -142,55 +142,56 @@ impl ConnectAttempt {
 }
 
 impl OutboundConnections {
-    /// Resolve an allowed name and refuse the complete answer if any address is forbidden.
+    /// Check the name before DNS. Numeric inputs never consult the resolver.
+    async fn lookup(&self, name: &str, reach: Reach<'_>) -> Result<Vec<IpAddr>, NetworkError> {
+        let name = name.to_ascii_lowercase();
+        if !Self::allowlisted(&name, reach.allowlist) {
+            return Err(DenyReason::NotAllowlisted(name).into());
+        }
+        match name.parse::<IpAddr>() {
+            Ok(ip) => Ok(vec![ip]),
+            Err(_) => Ok(self.settings.resolver.resolve(&name).await?),
+        }
+    }
+
+    /// Native DNS has no port. Only an authorized answer may be enumerated.
     async fn resolve_name(
         &self,
         name: &str,
         reach: Reach<'_>,
     ) -> Result<Vec<IpAddr>, NetworkError> {
-        let answer = self.resolve(name, None, reach).await?;
-        Ok(answer.into_iter().map(|address| address.ip()).collect())
-    }
-
-    /// Authorize a complete answer before releasing any destination. Native
-    /// name lookup has no port. A concrete request needs the exact exception
-    /// for each endpoint and will check the connected peer again.
-    pub(super) async fn resolve(
-        &self,
-        name: &str,
-        port: Option<u16>,
-        reach: Reach<'_>,
-    ) -> Result<Vec<SocketAddr>, NetworkError> {
-        let name = name.to_ascii_lowercase();
-        if !Self::allowlisted(&name, reach.allowlist) {
-            return Err(DenyReason::NotAllowlisted(name).into());
-        }
-        let addresses = match name.parse::<IpAddr>() {
-            Ok(ip) => vec![SocketAddr::new(ip, port.unwrap_or_default())],
-            Err(_) => {
-                self.settings
-                    .resolver
-                    .resolve(&name, port.unwrap_or_default())
-                    .await?
-            }
-        };
+        let addresses = self.lookup(name, reach).await?;
         if addresses.is_empty() {
             return Err(DnsError::NoAddress.into());
         }
-        for &address in &addresses {
-            if port.is_some() {
-                self.authorize(address, reach.exceptions)?;
-            } else if !reach
+        for &ip in &addresses {
+            if !reach
                 .exceptions
                 .iter()
-                .any(|exception| exception.ip() == address.ip())
+                .any(|exception| exception.ip() == ip)
             {
-                self.settings
-                    .destinations
-                    .authorize_resolution(address.ip())?;
+                self.settings.destinations.authorize_resolution(ip)?;
             }
         }
         Ok(addresses)
+    }
+
+    /// A fetch must apply the request's own port to the entire answer.
+    /// Return a single destination only after every endpoint is authorized.
+    #[cfg(feature = "rust-guests")]
+    pub(super) async fn resolve_peer(
+        &self,
+        name: &str,
+        port: u16,
+        reach: Reach<'_>,
+    ) -> Result<SocketAddr, NetworkError> {
+        let addresses = self.lookup(name, reach).await?;
+        let mut peers = addresses.into_iter().map(|ip| SocketAddr::new(ip, port));
+        let first = peers.next().ok_or(DnsError::NoAddress)?;
+        for peer in std::iter::once(first).chain(peers) {
+            self.authorize(peer, reach.exceptions)?;
+        }
+        Ok(first)
     }
 
     /// Waits, first in, first out, until the owner's instance has fewer than its
@@ -326,7 +327,7 @@ mod tests {
 
     #[tokio::test]
     async fn host_matching_folds_case_for_native_names_too() {
-        let service = policy(Fixed(vec![sa([8, 8, 8, 8], 0)]));
+        let service = policy(Fixed(vec![IpAddr::from([8, 8, 8, 8])]));
         let list = ["*.ExAmple.COM".into()];
         for host in ["EXAMPLE.com", "cdn.EXAMPLE.COM"] {
             service
@@ -404,7 +405,7 @@ mod tests {
         ] {
             let ip: IpAddr = ip.parse().unwrap();
             let peer = SocketAddr::new(ip, 443);
-            let policy = testing::settings(Fixed(vec![peer]))
+            let policy = testing::settings(Fixed(vec![peer.ip()]))
                 .with_connections(Arc::new(UnexpectedDial))
                 .bind();
             assert!(

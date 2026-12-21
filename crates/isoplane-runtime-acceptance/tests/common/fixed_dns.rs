@@ -1,5 +1,3 @@
-use std::net::SocketAddr;
-
 use isoplane_sandbox::wasm_sandbox::DnsError;
 use isoplane_sandbox::wasm_sandbox::Resolver;
 
@@ -8,7 +6,7 @@ pub struct FixedDns(pub Vec<std::net::IpAddr>);
 
 #[async_trait::async_trait]
 impl Resolver for FixedDns {
-    async fn resolve(&self, _: &str, port: u16) -> Result<Vec<SocketAddr>, DnsError> {
-        Ok(self.0.iter().map(|ip| SocketAddr::new(*ip, port)).collect())
+    async fn resolve(&self, _: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
+        Ok(self.0.clone())
     }
 }

@@ -43,9 +43,8 @@ impl Resolver for Fixed {
     async fn resolve(
         &self,
         _h: &str,
-        _p: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
-        Ok(self.0.clone())
+    ) -> Result<Vec<std::net::IpAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+        Ok(self.0.iter().map(std::net::SocketAddr::ip).collect())
     }
 }
 

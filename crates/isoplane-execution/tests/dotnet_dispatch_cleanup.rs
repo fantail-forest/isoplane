@@ -225,8 +225,7 @@ impl isoplane_sandbox::wasm_sandbox::Resolver for PendingResolver {
     async fn resolve(
         &self,
         name: &str,
-        port: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+    ) -> Result<Vec<std::net::IpAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         match name {
             "pending.test" => self.0.wait().await,
             "barrier.test" => self.0.started.notified().await,
@@ -236,7 +235,7 @@ impl isoplane_sandbox::wasm_sandbox::Resolver for PendingResolver {
             }
             other => panic!("unexpected fixture DNS request: {other}"),
         }
-        Ok(vec![std::net::SocketAddr::from(([93, 184, 216, 34], port))])
+        Ok(vec![std::net::IpAddr::from([93, 184, 216, 34])])
     }
 }
 

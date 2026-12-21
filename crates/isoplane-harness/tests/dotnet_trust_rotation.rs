@@ -106,7 +106,7 @@ struct NoDns;
 
 #[async_trait::async_trait]
 impl Resolver for NoDns {
-    async fn resolve(&self, host: &str, _: u16) -> Result<Vec<std::net::SocketAddr>, DnsError> {
+    async fn resolve(&self, host: &str) -> Result<Vec<std::net::IpAddr>, DnsError> {
         panic!("the guest must not resolve {host}: listing the root store needs no lookup")
     }
 }
