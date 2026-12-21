@@ -8,36 +8,31 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-pub(super) struct Prefetches<M> {
+pub(super) struct Prefetches<M>(Mutex<Inventory<M>>);
+
+struct Inventory<M> {
     next: u64,
     entries: BTreeMap<u64, (M, u64)>,
 }
 
 impl<M> Default for Prefetches<M> {
     fn default() -> Self {
-        Self {
+        Self(Mutex::new(Inventory {
             next: 0,
             entries: BTreeMap::new(),
-        }
+        }))
     }
 }
 
 pub(in crate::execution_engine) struct MappingSlot<M> {
-    cache: Arc<Mutex<Prefetches<M>>>,
+    cache: Arc<Prefetches<M>>,
     sequence: OnceLock<u64>,
 }
 
 impl<M> MappingSlot<M> {
-    pub(super) fn new(cache: Arc<Mutex<Prefetches<M>>>) -> Self {
-        Self {
-            cache,
-            sequence: OnceLock::new(),
-        }
-    }
-
     #[cfg(test)]
     pub(in crate::execution_engine) fn isolated() -> Self {
-        Self::new(Arc::default())
+        Arc::new(Prefetches::default()).slot()
     }
 
     /// Mapping can be slow. Sample the pressure gate before allocating
@@ -54,7 +49,7 @@ impl<M> MappingSlot<M> {
         if capacity.starts_paused() {
             return Ok(());
         }
-        let mut cache = self.cache.lock();
+        let mut cache = self.cache.0.lock();
         let id = cache.next;
         if let Some(next) = id.checked_add(1) {
             if self.sequence.set(id).is_ok() {
@@ -68,6 +63,7 @@ impl<M> MappingSlot<M> {
     pub(in crate::execution_engine) fn take(&self) -> Option<M> {
         let key = self.sequence.get()?;
         self.cache
+            .0
             .lock()
             .entries
             .remove(key)
@@ -82,10 +78,21 @@ impl<M> Drop for MappingSlot<M> {
 }
 
 impl<M> Prefetches<M> {
-    pub(super) fn len(&self) -> usize {
-        self.entries.len()
+    pub(super) fn slot(self: &Arc<Self>) -> MappingSlot<M> {
+        MappingSlot {
+            cache: self.clone(),
+            sequence: OnceLock::new(),
+        }
     }
-    pub(super) fn oldest(&mut self) -> Option<(M, u64)> {
-        self.entries.pop_first().map(|(_, mapping)| mapping)
+
+    /// Bound this pass by the initial count. Unmapping can be slow, so
+    /// release the inventory lock before dropping a claimed mapping.
+    pub(super) fn releases(&self) -> impl Iterator<Item = u64> + '_ {
+        let count = self.0.lock().entries.len();
+        (0..count).map_while(|_| {
+            let (_, (mapping, bytes)) = self.0.lock().entries.pop_first()?;
+            drop(mapping);
+            Some(bytes)
+        })
     }
 }

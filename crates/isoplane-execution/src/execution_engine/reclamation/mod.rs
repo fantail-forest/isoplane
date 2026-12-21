@@ -108,7 +108,7 @@ pub(super) enum Shortage {
 pub(super) struct MemoryReclamation<M> {
     pass: Mutex<()>,
     returns: ReserveReturns,
-    mappings: Arc<Mutex<Prefetches<M>>>,
+    mappings: Arc<Prefetches<M>>,
 }
 
 #[derive(Default)]
@@ -131,7 +131,7 @@ impl<M> MemoryReclamation<M> {
     }
 
     pub(super) fn mapping_slot(&self) -> MappingSlot<M> {
-        MappingSlot::new(self.mappings.clone())
+        self.mappings.slot()
     }
 
     pub(super) fn candidate<'a>(
@@ -175,16 +175,9 @@ impl<M> MemoryReclamation<M> {
             ..Default::default()
         };
         if shortage != Shortage::Residency {
-            // Bound the pass by the original inventory. Never wait for
-            // a concurrent registration to offer another mapping.
-            let limit = self.mappings.lock().len();
-            for _ in 0..limit {
-                if tasks.stopped() {
-                    return report;
-                }
-                let next = self.mappings.lock().oldest();
-                let Some((mapping, bytes)) = next else { break };
-                drop(mapping);
+            let mut releases = self.mappings.releases();
+            while !tasks.stopped() {
+                let Some(bytes) = releases.next() else { break };
                 if report.record(bytes) {
                     return report;
                 }
