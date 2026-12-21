@@ -493,7 +493,7 @@ impl SettlementLease<'_> {
                 remaining: 0,
             });
         if removal.last_request {
-            self.0.manager.last_request_ended(self.0.slot);
+            self.0.manager.arm_idle(self.0.slot);
         }
         removal
     }

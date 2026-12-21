@@ -152,9 +152,7 @@ impl BackgroundWork {
         signals: Option<RetainedSignals>,
         lifetime: BackgroundLifetime,
     ) -> Self {
-        let start = signals
-            .as_ref()
-            .map_or_else(Instant::now, RetainedSignals::now);
+        let start = lifetime.idle.now();
         Self {
             credit: Mutex::new(Credit::new(start)),
             instance,
@@ -169,12 +167,6 @@ impl BackgroundWork {
     #[cfg(test)]
     pub(in crate::execution_engine) fn test_deadline(&self) -> Arc<IdleDeadline> {
         self.lifetime.idle.clone()
-    }
-
-    pub(in crate::execution_engine) fn now(&self) -> Instant {
-        self.signals
-            .as_ref()
-            .map_or_else(Instant::now, RetainedSignals::now)
     }
 
     pub(in crate::execution_engine) fn has_work(&self) -> bool {
@@ -222,13 +214,11 @@ impl BackgroundWork {
             let Some(work) = work.upgrade() else {
                 return;
             };
-            if work.lifetime.idle.if_current(&window, || {
-                if work.now() >= window.deadline() {
-                    return false;
-                }
-                work.request();
-                true
-            }) {
+            if work
+                .lifetime
+                .idle
+                .claim_callback(&window, || work.request())
+            {
                 work.schedule(&scope);
             }
         }))
@@ -286,7 +276,7 @@ impl BackgroundWork {
 
     fn notify(&self) -> bool {
         // A refill or donation may have arrived after the idle cutoff.
-        if self.lifetime.idle.expired(self.now()) {
+        if self.lifetime.idle.live_time().is_none() {
             self.requested.store(false, Ordering::Release);
             return false;
         }
@@ -309,7 +299,7 @@ impl BackgroundWork {
         if !self.ready()
             || self.credit.lock().retired
             || tasks.stopped()
-            || self.lifetime.idle.expired(self.now())
+            || self.lifetime.idle.live_time().is_none()
         {
             return;
         }
@@ -349,11 +339,11 @@ impl BackgroundWork {
     }
 
     fn allowance(&self) -> Result<Duration, Instant> {
-        self.credit.lock().allowance(self.now())
+        self.credit.lock().allowance(self.lifetime.idle.now())
     }
 
     fn queued(&self) {
-        let now = self.now();
+        let now = self.lifetime.idle.now();
         let mut credit = self.credit.lock();
         credit.refill(now);
         if credit.balance_ns >= INITIAL_NS {
@@ -367,12 +357,14 @@ impl BackgroundWork {
             .eligible_since
             .take()
             .map_or(Duration::ZERO, |at| {
-                self.now().saturating_duration_since(at)
+                self.lifetime.idle.now().saturating_duration_since(at)
             })
     }
 
     pub(in crate::execution_engine) fn charge(&self, occupied: Duration) {
-        self.credit.lock().charge(self.now(), occupied);
+        self.credit
+            .lock()
+            .charge(self.lifetime.idle.now(), occupied);
     }
 
     /// Authorize only a batch addressed to this live instance.
@@ -403,12 +395,12 @@ impl BackgroundWork {
         if credit.retired {
             return;
         }
-        credit.refill(self.now());
+        credit.refill(self.lifetime.idle.now());
         let ns = (unused.as_nanos().min(i64::MAX as u128) as i64)
             .min(CAPACITY_NS.saturating_sub(credit.balance_ns));
         credit.balance_ns = credit.balance_ns.saturating_add(ns);
         credit.donated_ns = credit.donated_ns.saturating_add(ns as u64);
-        credit.resume_if_ready(self.now());
+        credit.resume_if_ready(self.lifetime.idle.now());
         drop(credit);
         self.changed.notify_waiters();
         if self.requested.load(Ordering::Acquire) && self.allowance().is_ok() {
@@ -449,7 +441,7 @@ impl RequestBackgroundTurn for BackgroundWork {
     fn request_turn(&self) -> bool {
         // Coalesced and throttled requests can return without a callback.
         // Check the manager's original deadline before accepting either.
-        if self.lifetime.idle.expired(self.now()) {
+        if self.lifetime.idle.live_time().is_none() {
             return false;
         }
         {
@@ -470,8 +462,8 @@ impl PollAccount for BackgroundWork {
         let mut credit = self.credit.lock();
         // A retained task may wake independently of the store. The idle
         // cutoff applies even while the expiry worker is waiting for a turn.
-        let now = self.now();
-        if credit.retired || self.lifetime.idle.expired(now) {
+        let now = self.lifetime.idle.live_time().ok_or(PollBlocked::Closed)?;
+        if credit.retired {
             return Err(PollBlocked::Closed);
         }
         if credit.allowance(now).is_err() {
@@ -494,7 +486,7 @@ impl PollAccount for BackgroundWork {
     fn leave(&self, ns: Option<u64>) {
         let mut credit = self.credit.lock();
         if let Some(ns) = ns {
-            credit.charge(self.now(), Duration::from_nanos(ns));
+            credit.charge(self.lifetime.idle.now(), Duration::from_nanos(ns));
         } else {
             credit.unmeasured_intervals = credit.unmeasured_intervals.saturating_add(1);
         }

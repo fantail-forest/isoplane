@@ -1,15 +1,18 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use parking_lot::Mutex;
 use tokio::{task::AbortHandle, time::Instant};
 
 use super::{resident::ResidentInstance, InstanceManager};
-use crate::execution_engine::lifecycle::Registration;
+use crate::execution_engine::{lifecycle::Registration, state::tasks::ReactorClock};
 
 /// Only requests renew an idle window. A watcher can be superseded by
 /// a background turn without moving the absolute stop time.
-#[derive(Default)]
-pub(in crate::execution_engine) struct IdleDeadline(Mutex<Option<Window>>);
+#[cfg_attr(any(test, feature = "test-util"), derive(Default))]
+pub(in crate::execution_engine) struct IdleDeadline {
+    clock: ReactorClock,
+    window: Mutex<Option<Window>>,
+}
 
 struct Window {
     stop_at: Instant,
@@ -42,18 +45,23 @@ impl Drop for Watch {
 }
 
 impl IdleDeadline {
-    pub(super) fn begin(&self, stop_at: Instant) {
-        *self.0.lock() = Some(Window {
-            stop_at,
-            watch: None,
-        });
+    pub(super) fn new(clock: ReactorClock) -> Self {
+        Self {
+            clock,
+            window: Mutex::default(),
+        }
     }
 
-    /// A cancelled initial start can return a fresh store. Returning an
-    /// existing idle store or running background work never extends its life.
-    pub(super) fn ensure(&self, stop_at: Instant) {
-        self.0.lock().get_or_insert(Window {
-            stop_at,
+    pub(in crate::execution_engine) fn now(&self) -> Instant {
+        self.clock.now()
+    }
+
+    /// The last request ends a period of active use. A cancelled first
+    /// start can also leave a new store idle. All subsequent returns to the
+    /// pool keep this cutoff until a request is actually admitted.
+    fn arm(&self, limit: Duration) {
+        self.window.lock().get_or_insert_with(|| Window {
+            stop_at: self.now() + limit,
             watch: None,
         });
     }
@@ -61,32 +69,36 @@ impl IdleDeadline {
     /// Stop callbacks without reopening an expired poll account during
     /// teardown. Only admission can clear the deadline.
     pub(super) fn stop_watching(&self) {
-        if let Some(window) = self.0.lock().as_mut() {
+        if let Some(window) = self.window.lock().as_mut() {
             window.watch.take();
         }
     }
 
     pub(super) fn has_window(&self) -> bool {
-        self.0.lock().is_some()
+        self.window.lock().is_some()
     }
 
     #[cfg(test)]
     pub(super) fn stop_at(&self) -> Option<Instant> {
-        self.0.lock().as_ref().map(|window| window.stop_at)
+        self.window.lock().as_ref().map(|window| window.stop_at)
     }
 
-    pub(in crate::execution_engine) fn expired(&self, now: Instant) -> bool {
-        self.0
-            .lock()
-            .as_ref()
-            .is_some_and(|window| now >= window.stop_at)
+    /// Sample under the guard so a delayed poll cannot use a pre-lock time
+    /// for either its eligibility check or its credit.
+    pub(in crate::execution_engine) fn live_time(&self) -> Option<Instant> {
+        self.sample(self.window.lock().as_ref())
+    }
+
+    fn sample(&self, window: Option<&Window>) -> Option<Instant> {
+        let now = self.now();
+        window.is_none_or(|w| now < w.stop_at).then_some(now)
     }
 
     /// Called under the same guard as the new request. A waiting callback
     /// must lose its authority before the guest becomes active.
-    pub(super) fn admit(&self, now: Instant) -> bool {
-        let mut current = self.0.lock();
-        if current.as_ref().is_some_and(|window| now >= window.stop_at) {
+    pub(super) fn admit(&self) -> bool {
+        let mut current = self.window.lock();
+        if self.sample(current.as_ref()).is_none() {
             return false;
         }
         current.take();
@@ -98,7 +110,7 @@ impl IdleDeadline {
         expire: impl FnOnce(Arc<IdleWindow>) -> AbortHandle,
         callback: impl FnOnce(Arc<IdleWindow>) -> Option<AbortHandle>,
     ) {
-        let mut current = self.0.lock();
+        let mut current = self.window.lock();
         let Some(window) = current.as_mut() else {
             // A new admission or discard already invalidated this window.
             return;
@@ -111,25 +123,38 @@ impl IdleDeadline {
         });
     }
 
-    /// Check and claim atomically with respect to admission. Only record
-    /// demand under the guard. Notify the scheduler after returning.
-    pub(in crate::execution_engine) fn if_current(
+    /// Record only demand under the guard. Notification happens after
+    /// returning, and a late or superseded callback cannot take a turn.
+    pub(in crate::execution_engine) fn claim_callback(
         &self,
         generation: &Arc<IdleWindow>,
-        claim: impl FnOnce() -> bool,
+        claim: impl FnOnce(),
     ) -> bool {
-        self.0
+        self.if_current(generation, |now| {
+            if now >= generation.deadline() {
+                return false;
+            }
+            claim();
+            true
+        })
+    }
+
+    fn if_current(
+        &self,
+        generation: &Arc<IdleWindow>,
+        check: impl FnOnce(Instant) -> bool,
+    ) -> bool {
+        self.window
             .lock()
             .as_ref()
             .and_then(|w| w.watch.as_ref())
-            .is_some_and(|watch| Arc::ptr_eq(&watch.generation, generation) && claim())
+            .is_some_and(|watch| Arc::ptr_eq(&watch.generation, generation) && check(self.now()))
     }
 }
 
 impl InstanceManager {
-    pub(super) fn last_request_ended(&self, slot: &ResidentInstance) {
-        slot.idle
-            .begin(slot.background().now() + self.policy.idle_limit);
+    pub(super) fn arm_idle(&self, slot: &ResidentInstance) {
+        slot.idle.arm(self.policy.idle_limit);
     }
 
     /// Always arm the stop, even for a resident without background work.
@@ -167,10 +192,7 @@ impl InstanceManager {
         window: &Arc<IdleWindow>,
     ) {
         let _execution = slot.lock_execution();
-        if !slot
-            .idle
-            .if_current(window, || slot.background().now() >= window.deadline())
-        {
+        if !slot.idle.if_current(window, |now| now >= window.deadline()) {
             return;
         }
         let Some(idle) = self.placement(entry).take_parked(slot.id()) else {

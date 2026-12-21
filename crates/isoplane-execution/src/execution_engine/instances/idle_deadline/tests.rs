@@ -93,7 +93,8 @@ fn retained_non_timer_work_arms_the_idle_stop() {
             .test_platform()
             .test_context(&slot.scopes().test_platform().test_retained())
             .unwrap();
-        slot.idle.begin(slot.background().now());
+        assert!(slot.idle.admit());
+        slot.idle.arm(Duration::ZERO);
 
         // Keep the turn while the expiry worker waits. A retained task
         // with available credit must already be unable to run.
@@ -124,11 +125,11 @@ async fn request_completion_starts_a_fresh_idle_window() {
     let (work, _) = BackgroundWork::bind(InstanceId::fixture(1), None, Default::default());
     let idle = work.test_deadline();
     let limit = Duration::from_secs(300);
-    idle.begin(Instant::now() + limit);
+    idle.arm(limit);
     tokio::time::advance(Duration::from_secs(200)).await;
-    assert!(idle.admit(Instant::now()));
+    assert!(idle.admit());
     assert!(idle.stop_at().is_none());
-    idle.begin(Instant::now() + limit);
+    idle.arm(limit);
     let next = Instant::now() + limit;
     work.charge(Duration::from_millis(10));
     tokio::time::advance(Duration::from_secs(1)).await;
@@ -137,11 +138,14 @@ async fn request_completion_starts_a_fresh_idle_window() {
         Some(next),
         "background work cannot renew the idle window"
     );
+    tokio::time::advance(limit - Duration::from_secs(1)).await;
+    assert_eq!(Instant::now(), next);
     assert!(
-        !idle.admit(next),
+        !idle.admit(),
         "an unprocessed timeout cannot extend the window"
     );
-    assert!(!idle.admit(next + Duration::from_secs(1)));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!idle.admit());
 }
 
 #[test]
@@ -195,7 +199,7 @@ fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
     let watch = || {
         let _execution = slot.lock_execution();
         slot.idle
-            .0
+            .window
             .lock()
             .as_ref()
             .unwrap()
@@ -215,7 +219,8 @@ fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
     assert_eq!(held.id(), first.instance);
     {
         let _execution = held.lock_execution();
-        held.idle.begin(held.background().now());
+        assert!(held.idle.admit());
+        held.idle.arm(Duration::ZERO);
         assert!(
             !executor.instances.admit_start(&held, source),
             "expiry is rechecked after acquisition"

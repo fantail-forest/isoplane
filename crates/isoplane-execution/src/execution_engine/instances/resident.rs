@@ -318,7 +318,7 @@ impl ResidentInstance {
     }
 
     pub(in crate::execution_engine) fn idle_expired(&self) -> bool {
-        self.idle.expired(self.background().now())
+        self.idle.live_time().is_none()
     }
 
     #[cfg(test)]

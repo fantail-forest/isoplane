@@ -254,8 +254,7 @@ impl InstanceManager {
         slot: &Arc<ResidentInstance>,
     ) -> Release {
         let entry = placement.entry;
-        slot.idle
-            .ensure(slot.background().now() + self.policy.idle_limit);
+        self.arm_idle(slot);
         match entry.generation().pool.offer(slot.clone()) {
             Ok(IdleReturn::Kept) => return Release::Pooled,
             Ok(IdleReturn::Discarded) => {}

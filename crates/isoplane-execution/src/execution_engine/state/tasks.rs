@@ -65,6 +65,18 @@ pub(in crate::execution_engine) struct TaskScope {
     reactor: Handle,
 }
 
+/// Read the execution reactor's clock even from a worker or a caller's
+/// runtime. Only isolated fixtures use the calling thread's clock.
+#[cfg_attr(any(test, feature = "test-util"), derive(Default))]
+pub(in crate::execution_engine) struct ReactorClock(Option<Handle>);
+
+impl ReactorClock {
+    pub(in crate::execution_engine) fn now(&self) -> tokio::time::Instant {
+        let _clock = self.0.as_ref().map(Handle::enter);
+        tokio::time::Instant::now()
+    }
+}
+
 /// One delivery task, counted before enqueue and allowed to complete
 /// through shutdown. Dropping an unused reservation releases the count.
 #[must_use]
@@ -102,6 +114,10 @@ impl TaskScope {
 
     pub(in crate::execution_engine) fn stopped(&self) -> bool {
         self.cleanup.is_closed()
+    }
+
+    pub(in crate::execution_engine) fn clock(&self) -> ReactorClock {
+        ReactorClock(Some(self.reactor.clone()))
     }
 
     pub(in crate::execution_engine) fn enter(&self) -> tokio::runtime::EnterGuard<'_> {

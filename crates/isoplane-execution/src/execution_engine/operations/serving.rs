@@ -48,7 +48,6 @@ pub(in crate::execution_engine) struct RetainedSignals {
     account: Weak<OperationAccount>,
     services: Weak<OperationServices>,
     wake: Arc<dyn ReadySignal>,
-    reactor: tokio::runtime::Handle,
     limit: u32,
 }
 
@@ -73,11 +72,6 @@ impl RetainedSignals {
             .map_or(0, |services| services.instance_connections(self.instance))
     }
 
-    pub(in crate::execution_engine) fn now(&self) -> tokio::time::Instant {
-        let _clock = self.reactor.enter();
-        tokio::time::Instant::now()
-    }
-
     pub(in crate::execution_engine) fn schedule(&self) -> ScheduleResult {
         self.wake.schedule_background(BackgroundTurn(self.instance))
     }
@@ -99,7 +93,6 @@ impl ResidentOperations {
             account: Arc::downgrade(&self.account),
             services: Arc::downgrade(&self.host.services),
             wake: self.host.wake.clone(),
-            reactor: self.host.reactor.clone(),
             limit: self.retained_limit,
         }
     }

@@ -50,7 +50,7 @@ impl InstanceManager {
             self.policy.guest_resources,
             &entry.generation().executable,
         )?;
-        let idle = Arc::new(IdleDeadline::default());
+        let idle = Arc::new(IdleDeadline::new(self.tasks.clock()));
         let bindings = Arc::new(ResidentBindings::on_platform(
             platform,
             entry.usage(),

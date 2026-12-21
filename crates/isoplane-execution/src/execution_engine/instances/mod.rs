@@ -246,7 +246,7 @@ impl InstanceManager {
         if source == Allocation::Joined && !self.occupancy.can_start_join(slot.id()) {
             return false;
         }
-        if !slot.idle.admit(slot.background().now()) {
+        if !slot.idle.admit() {
             slot.retire();
             return false;
         }
