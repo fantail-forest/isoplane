@@ -13,8 +13,6 @@ use crate::execution_engine::instances::fixtures::LifecycleTier;
 use std::time::Duration;
 
 #[cfg(test)]
-use super::Visit;
-#[cfg(test)]
 use crate::execution_engine::{admission::fixtures::RequestRoute, ExecutionConfig};
 
 impl SliceScheduler {
@@ -142,11 +140,7 @@ mod tests {
                     http(1),
                 )
                 .expect("admission");
-            let Visit::Dispatch(job) = executor.scheduler.ready.pop(0).expect("request") else {
-                panic!("request job");
-            };
-            executor.scheduler.run_dispatch(*job);
-            executor.scheduler.ready.job_done(0);
+            executor.scheduler.run_queued_dispatch();
             let slot = executor
                 .slot(response.recv().expect("response").instance)
                 .expect("warm instance");

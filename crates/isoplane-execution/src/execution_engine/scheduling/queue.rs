@@ -68,7 +68,7 @@ struct QueueState {
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
-pub(super) struct TurnTicket(u64);
+struct TurnTicket(u64);
 
 struct QueuePlaces {
     queue: Arc<ReadyQueue>,
@@ -157,7 +157,7 @@ impl ReadyQueue {
         }
     }
 
-    pub(super) fn job_done(&self, worker: usize) {
+    fn job_done(&self, worker: usize) {
         clear_observation();
         let mut state = self.state.lock();
         state.lanes.finish(worker);
@@ -181,7 +181,7 @@ impl ReadyQueue {
         }
         let displaced = state
             .lanes
-            .admit(scheduled, &self.places)
+            .admit(scheduled, self.places.clone().try_acquire_owned().ok())
             .map_err(|refused| (QueueError::Full, refused.job))?;
         self.update_handoff(&mut state);
         drop(state);
@@ -225,12 +225,22 @@ impl ReadyQueue {
         let Some(reservation) = WakeReservation::reserve(handle) else {
             return ScheduleResult::Coalesced;
         };
-        let queue = self.clone();
-        reservation.enqueue(move |wake| queue.push_reserved(wake));
+        reservation.enqueue(self.wake_port());
         ScheduleResult::Queued
     }
 
-    pub(super) fn push_reserved(&self, reservation: WakeReservation) {
+    /// A busy resident can keep this callback until its current turn ends
+    /// without keeping a stopped queue alive.
+    pub(super) fn wake_port(self: &Arc<Self>) -> impl FnOnce(WakeReservation) + Send + 'static {
+        let queue = Arc::downgrade(self);
+        move |wake| {
+            if let Some(queue) = queue.upgrade() {
+                queue.push_reserved(wake);
+            }
+        }
+    }
+
+    fn push_reserved(&self, reservation: WakeReservation) {
         let handle = reservation.handle();
         let mut state = self.state.lock();
         if state.closed {
@@ -316,7 +326,12 @@ impl ReadyQueue {
         self.state.lock().lanes.depth()
     }
 
-    pub(super) fn defer(&self, work: Waiting) -> Result<TurnTicket, Visit> {
+    /// The wait receives one return path. Shutdown can still take the job
+    /// and its backlog place even if the reservation never completes.
+    pub(super) fn defer(
+        self: &Arc<Self>,
+        work: Waiting,
+    ) -> Result<impl FnOnce(Grant) + Send + 'static, Visit> {
         let mut state = self.state.lock();
         if state.closed {
             return Err(work.release());
@@ -327,10 +342,15 @@ impl ReadyQueue {
         };
         state.next_ticket = next;
         state.pending.insert(ticket, work);
-        Ok(ticket)
+        let queue = Arc::downgrade(self);
+        Ok(move |grant| {
+            if let Some(queue) = queue.upgrade() {
+                queue.resume(ticket, grant);
+            }
+        })
     }
 
-    pub(super) fn resume(&self, ticket: TurnTicket, grant: Grant) {
+    fn resume(&self, ticket: TurnTicket, grant: Grant) {
         let mut state = self.state.lock();
         if state.closed {
             return;

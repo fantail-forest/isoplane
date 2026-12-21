@@ -7,7 +7,7 @@ use crate::execution_engine::{
     instances::{fixtures::ResidentInstance, Acquisition, PlacementTurn, PlacementWait},
     state::{PlacementError, StartLease, UnstartedCause, UnstartedInvocation},
 };
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 impl SliceScheduler {
     /// Synchronous drivers have no workers. They still go through the same
@@ -49,7 +49,7 @@ impl SliceScheduler {
         self.ready.depth()
     }
 
-    fn queued_dispatch(&self) -> (Box<UnstartedInvocation>, RunningTurn<'_>) {
+    pub(super) fn queued_dispatch(&self) -> (Box<UnstartedInvocation>, RunningTurn<'_>) {
         assert!(self.ready.depth() > 0, "expected a waiting dispatch");
         let (selection, turn) = self.ready.take_turn(0).expect("queued work");
         let Visit::Dispatch(job) = selection.release() else {
@@ -102,10 +102,5 @@ impl SliceScheduler {
     ) {
         self.queue_wake(slot.clone());
         self.run_queued_wake(slot);
-    }
-
-    pub(in crate::execution_engine) fn finish_without_scheduler(&self) {
-        self.close();
-        Self::exec_loop(Weak::new(), self.ready.clone(), 0);
     }
 }

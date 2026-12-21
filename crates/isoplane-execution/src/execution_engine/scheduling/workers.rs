@@ -55,11 +55,17 @@ impl SliceScheduler {
         self.workers.lock().push(handle);
     }
 
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn finish_without_scheduler(&self) {
+        self.close();
+        Self::exec_loop(Weak::new(), self.ready.clone(), 0);
+    }
+
     /// One execution thread. The job body is caught: a host panic inside a
     /// dispatch ends that owner and its resources without taking the thread.
     /// The completion owner outlives unwinding, including acquisition faults
     /// before an instance exists.
-    pub(super) fn exec_loop(me: Weak<Self>, queue: Arc<super::ReadyQueue>, worker: usize) {
+    fn exec_loop(me: Weak<Self>, queue: Arc<super::ReadyQueue>, worker: usize) {
         queue.attach_worker(worker);
         while let Some((selection, _running)) = queue.take_turn(worker) {
             let scheduler = me.upgrade();

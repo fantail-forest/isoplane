@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     sync::Arc,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::OwnedSemaphorePermit;
 
 use super::super::worker_turns::WaitingStart;
 use super::{Grant, ScheduledInvocation, Selection, UnstartedInvocation, Waiting, WakeReservation};
@@ -111,12 +111,12 @@ impl ApplicationTurns {
     pub(super) fn admit(
         &mut self,
         scheduled: ScheduledInvocation,
-        places: &Arc<Semaphore>,
+        available: Option<OwnedSemaphorePermit>,
     ) -> Result<Option<ScheduledInvocation>, ScheduledInvocation> {
         let application = &scheduled.job.revision().app;
-        let (place, displaced) = match places.clone().try_acquire_owned() {
-            Ok(place) => (place, None),
-            Err(_) => {
+        let (place, displaced) = match available {
+            Some(place) => (place, None),
+            None => {
                 let Some(donor) = self.lend(application) else {
                     return Err(scheduled);
                 };

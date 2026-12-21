@@ -1166,21 +1166,14 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
         1,
         "one unentered join returned"
     );
-    let Visit::Dispatch(returned) = engine
-        .scheduler
-        .ready
-        .pop(0)
-        .expect("returned to placement")
-    else {
-        panic!("expected a dispatch")
-    };
+    let (returned, turn) = engine.scheduler.queued_dispatch();
     assert!(Arc::ptr_eq(&next, returned.owner()));
     assert!(next.instance().is_none());
     assert_eq!(next.usage().slices, 0);
     assert!(waiting.try_recv().is_err());
     engine.scheduler.run_dispatch(*returned);
     assert_ne!(next.instance().unwrap(), slot.id());
-    engine.scheduler.ready.job_done(0);
+    drop(turn);
     engine.shutdown_blocking();
 }
 

@@ -231,9 +231,9 @@ fn a_resumed_wake_yields_to_an_application_with_no_worker() {
     let (Selection::New(work), second) = queue.take_turn(1).unwrap() else {
         panic!("expected a new wake");
     };
-    let ticket = queue.defer(work).ok().expect("deferred wake");
+    let resume = queue.defer(work).ok().expect("deferred wake");
     drop(second);
-    queue.resume(ticket, Ok(TurnGrant::Wake(CapacityLease::hold(()))));
+    resume(Ok(TurnGrant::Wake(CapacityLease::hold(()))));
     submit("idle-peer");
     queue.close();
 

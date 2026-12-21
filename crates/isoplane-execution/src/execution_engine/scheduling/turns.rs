@@ -71,12 +71,10 @@ impl SliceScheduler {
         let Some(wake) = WakeReservation::reserve(handle) else {
             return;
         };
-        let ready = Arc::downgrade(&self.ready);
+        let enqueue = self.ready.wake_port();
         self.tasks.spawn(async move {
             wake.handle().available().await;
-            if let Some(queue) = ready.upgrade() {
-                queue.push_reserved(wake);
-            }
+            enqueue(wake);
         });
     }
 
@@ -139,11 +137,9 @@ impl SliceScheduler {
         wake: WakeReservation,
         recovery: &mut Option<TurnRecovery>,
     ) {
-        let queue = self.ready.clone();
-        wake.visit(
-            move |wake| queue.push_reserved(wake),
-            |turn| self.visit_wake(turn, recovery),
-        );
+        wake.visit(self.ready.wake_port(), |turn| {
+            self.visit_wake(turn, recovery)
+        });
     }
 
     fn visit_wake(&self, execution: &ExecutionLease<'_>, recovery: &mut Option<TurnRecovery>) {

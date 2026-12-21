@@ -164,30 +164,23 @@ impl TurnRequest {
     }
 }
 
-impl Visit {
-    fn refuse(self, scheduler: &SliceScheduler, cause: PlacementError) {
-        match self {
-            Self::Dispatch(job) => {
+impl SliceScheduler {
+    fn refuse_turn(&self, visit: Visit, cause: PlacementError) {
+        match visit {
+            Visit::Dispatch(job) => {
                 InvocationCompletion::finish_unstarted(*job, UnstartedCause::Placement(cause))
             }
-            Self::Wake(wake) => {
+            Visit::Wake(wake) => {
                 // A wake has no start expiry. A failed authority may have
                 // interrupted several owners. No guest is responsible.
-                let queue = scheduler.ready.clone();
-                wake.visit(
-                    move |wake| queue.push_reserved(wake),
-                    |turn| {
-                        scheduler
-                            .completion
-                            .refuse_wake(&scheduler.instances.settlement(turn), cause);
-                    },
-                );
+                wake.visit(self.ready.wake_port(), |turn| {
+                    self.completion
+                        .refuse_wake(&self.instances.settlement(turn), cause);
+                });
             }
         }
     }
-}
 
-impl SliceScheduler {
     pub(super) fn run_turn(&self, selected: Selection, recovery: &mut Option<TurnRecovery>) {
         if self.tasks.stopped() {
             selected.stop();
@@ -213,8 +206,8 @@ impl SliceScheduler {
             (Visit::Wake(wake), Ok(TurnGrant::Wake(_worker))) => {
                 self.run_reserved_wake(wake, recovery)
             }
-            (work, Err(error)) => work.release().refuse(self, error),
-            (unmatched, _) => unmatched.release().refuse(self, PlacementError::Stale),
+            (work, Err(error)) => self.refuse_turn(work.release(), error),
+            (unmatched, _) => self.refuse_turn(unmatched.release(), PlacementError::Stale),
         }
     }
 
@@ -275,19 +268,15 @@ impl SliceScheduler {
     }
 
     fn defer(&self, work: Waiting, pending: impl Future<Output = Grant> + Send + 'static) {
-        let ticket = match self.ready.defer(work) {
-            Ok(ticket) => ticket,
+        let resume = match self.ready.defer(work) {
+            Ok(resume) => resume,
             Err(visit) => {
-                visit.refuse(self, PlacementError::Stopped);
+                self.refuse_turn(visit, PlacementError::Stopped);
                 return;
             }
         };
-        let queue = Arc::downgrade(&self.ready);
         self.tasks.spawn(async move {
-            let grant = pending.await;
-            if let Some(queue) = queue.upgrade() {
-                queue.resume(ticket, grant);
-            }
+            resume(pending.await);
         });
     }
 }
