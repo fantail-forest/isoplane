@@ -3,9 +3,11 @@
 pub use isoplane_providers::artifact_manager::ArtifactError;
 
 mod receipt;
+#[cfg(unix)]
+pub(crate) use receipt::StagedReceipt;
 #[cfg(all(unix, test))]
 pub(crate) use receipt::StoredInputs;
-pub use receipt::{ArtifactLocator, DeploymentReceipt, ReceiptError};
+pub use receipt::{ArtifactLocator, DeploymentReceipt};
 #[cfg(unix)]
 mod writer;
 #[cfg(all(unix, feature = "offline-publication"))]

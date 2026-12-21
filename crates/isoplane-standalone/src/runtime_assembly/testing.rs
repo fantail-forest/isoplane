@@ -166,7 +166,7 @@ impl StandaloneFixture {
     async fn install(&self, installed: DeploymentPin) -> anyhow::Result<RevisionRegistration> {
         let source = installed.source();
         let offered = self.runtime.candidates.published(installed)?;
-        let reference = offered.receipt().template()?;
+        let reference = offered.receipt().template();
         let registration = self
             .engine()
             .register(&reference.revision, reference.clone(), source)

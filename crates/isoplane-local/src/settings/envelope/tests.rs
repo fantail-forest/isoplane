@@ -40,12 +40,12 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
     ));
     let artifact = registry.join("artifact-first");
     protected::directory(&artifact).unwrap();
-    let mut receipt = DeploymentReceipt {
+    let mut receipt = StagedReceipt {
         inputs: crate::artifacts::StoredInputs::fixture(initial.epoch()),
         version: "v1".into(),
         artifact_key: "artifact-first".to_string().try_into().unwrap(),
-        manifest_sha256: "a".repeat(64),
-        settings_digest: String::new(),
+        manifest_sha256: [0xaa; 32],
+        settings_digest: None,
         runtime_profile: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
             sdk_version: "1.0".into(),
         },
@@ -66,13 +66,14 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
     let mut duplicate = receipt.clone();
     let digest =
         SettingsCapture::seal(&initial, SealTarget::new("owner", &lease, &mut receipt)).unwrap();
-    assert_eq!(digest, receipt.template().unwrap().settings);
+    let receipt = receipt.finish(digest).unwrap();
+    assert_eq!(digest, receipt.template().settings);
     assert!(
         SettingsCapture::seal(&initial, SealTarget::new("owner", &lease, &mut duplicate)).is_err(),
         "never overwrite an existing envelope"
     );
     drop(lease);
-    let reference = receipt.template().unwrap();
+    let reference = receipt.template();
     assert!(matches!(
         frozen.host_grant(&revision, &reference).await,
         Err(SettingsError::Denied)
@@ -122,12 +123,12 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
         match mutate {
             0 => other.manifest.name = "other-app".into(),
             1 => other.version = "v2".into(),
-            2 => other.manifest_sha256 = "b".repeat(64),
-            3 => other.settings_digest = "a".repeat(64),
+            2 => other.manifest_sha256 = [0xbb; 32],
+            3 => other.settings_digest = [0xaa; 32],
             4 => other.inputs = crate::artifacts::StoredInputs::fixture(next.epoch()),
             _ => other.manifest.bindings.fetch_allowlist = Some(vec!["other".into()]),
         }
-        let wrong = other.template().unwrap();
+        let wrong = other.template();
         assert!(crate::settings::installed("owner", &registry, &other)
             .unwrap()
             .host_grant(&wrong.revision, &wrong)

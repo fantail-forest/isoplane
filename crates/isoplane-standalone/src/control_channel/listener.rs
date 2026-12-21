@@ -99,10 +99,7 @@ impl CommandListener {
             .candidate(intent.receipt.clone())
             .await
             .map_err(ControlCause::Candidate)?;
-        let template = pin
-            .receipt()
-            .template()
-            .map_err(|_| ControlCause::Receipt)?;
+        let template = pin.receipt().template();
         let registration = self
             .lifecycle
             .register(

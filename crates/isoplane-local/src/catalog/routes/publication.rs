@@ -203,10 +203,7 @@ impl RoutePublication {
         let hosts = self.hosts(intent)?;
         let target = registration.target();
         let _active = target.pin(Arc::new(())).ok_or(PublicationError::Missing)?;
-        let template = intent
-            .receipt
-            .template()
-            .map_err(|_| PublicationError::Stale)?;
+        let template = intent.receipt.template();
         if target.tenant() != intent.owner
             || target.revision() != &template.revision
             || registration.template() != &template

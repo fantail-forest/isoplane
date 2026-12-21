@@ -272,7 +272,7 @@ async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offl
         .candidate(*receipt)
         .await
         .expect("a retry after cancellation before registration must still find the receipt");
-    assert_eq!(pin.receipt().template().unwrap(), report.template);
+    assert_eq!(pin.receipt().template(), report.template);
     assert!(matches!(
         site.serving().startup.selected().await,
         Err(error) if error.reason() == LookupError::Unknown

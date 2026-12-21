@@ -90,11 +90,7 @@ impl ExecutableLoader<Installation> {
         if descriptor.owner != self.source.owner
             || descriptor.condition != pin.receipt().condition()
             || descriptor.policy != pin.receipt().manifest
-            || reference
-                != pin
-                    .receipt()
-                    .template()
-                    .map_err(|_| ArtifactError::Corrupt)?
+            || reference != pin.receipt().template()
         {
             return Err(ArtifactError::Corrupt);
         }
@@ -139,7 +135,7 @@ impl Installation {
     }
 
     fn restore(&self, receipt: &DeploymentReceipt) -> Result<RestoredImage, ArtifactError> {
-        let reference = receipt.template().map_err(|_| ArtifactError::Corrupt)?;
+        let reference = receipt.template();
         self.registry.verify().map_err(private)?;
         let artifact = self.registry.path().join(receipt.artifact_key.as_str());
         let directory = artifact.join("prepared");

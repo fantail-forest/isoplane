@@ -4,7 +4,7 @@ use super::{
     baseline::{read_error, storage, write_error},
     loader::private,
     receipt::{StoredBase, StoredInputs},
-    ArtifactLease, DeploymentReceipt,
+    ArtifactLease, StagedReceipt,
 };
 use crate::protected::Directory;
 use crate::{
@@ -35,7 +35,7 @@ pub(crate) struct Producer {
 pub(super) struct StagedCapture {
     owner: String,
     producer: std::sync::Arc<crate::catalog::DeploymentLock>,
-    receipt: DeploymentReceipt,
+    receipt: StagedReceipt,
     lock: ArtifactLease,
     directory: tempfile::TempDir,
 }
@@ -122,8 +122,7 @@ impl ArtifactWriter {
             .producer
             .verify()
             .map_err(|_| ArtifactError::Denied)?;
-        let inputs =
-            StoredInputs::bind(expected, self.base(plan)?).map_err(|_| ArtifactError::Corrupt)?;
+        let inputs = StoredInputs::bind(expected, self.base(plan)?)?;
         let (directory, lock) =
             new_publication(&self.authority.producer).map_err(|_| ArtifactError::Storage)?;
         if let Some(source) = &inputs.baseline {
@@ -145,12 +144,12 @@ impl ArtifactWriter {
             .file_name()
             .and_then(|value| value.to_str())
             .ok_or(ArtifactError::Storage)?;
-        let receipt = DeploymentReceipt {
+        let receipt = StagedReceipt {
             version: expected.revision.version.clone(),
             manifest: descriptor.policy.clone(),
             runtime_profile: expected.runtime.clone(),
-            settings_digest: String::new(),
-            manifest_sha256: hex::encode(digest),
+            settings_digest: None,
+            manifest_sha256: digest,
             artifact_key: key
                 .to_owned()
                 .try_into()
@@ -175,10 +174,10 @@ impl ArtifactWriter {
     ) -> Result<DeploymentPin, ArtifactError> {
         if !std::sync::Arc::ptr_eq(&staged.producer, &self.authority.producer)
             || staged.directory.path().parent() != Some(self.registry.path())
-            || staged.receipt.settings_digest != hex::encode(digest.0)
         {
             return Err(ArtifactError::Conflict);
         }
+        let receipt = staged.receipt.finish(digest)?;
         self.authority
             .producer
             .verify()
@@ -191,7 +190,7 @@ impl ArtifactWriter {
         Ok(DeploymentPin::from_publication(
             &staged.owner,
             &staged.producer,
-            staged.receipt,
+            receipt,
             staged.lock,
         ))
     }
@@ -221,7 +220,7 @@ mod tests {
         .unwrap();
         let make = || {
             let (directory, lock) = new_publication(&owner).unwrap();
-            let receipt = DeploymentReceipt {
+            let receipt = StagedReceipt {
                 inputs: StoredInputs::fixture(settings.epoch()),
                 manifest: toml::from_str("name='app'").unwrap(),
                 version: "one".into(),
@@ -237,8 +236,8 @@ mod tests {
                     .to_owned()
                     .try_into()
                     .unwrap(),
-                manifest_sha256: "01".repeat(32),
-                settings_digest: String::new(),
+                manifest_sha256: [1; 32],
+                settings_digest: None,
             };
             let mut staged = StagedCapture {
                 directory,
@@ -260,9 +259,6 @@ mod tests {
         ));
         assert!(!abandoned.exists());
         let candidate = writer.finish(first, first_digest).unwrap();
-        assert_eq!(
-            candidate.receipt().template().unwrap().settings,
-            first_digest
-        );
+        assert_eq!(candidate.receipt().template().settings, first_digest);
     }
 }

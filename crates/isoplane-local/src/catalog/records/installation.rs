@@ -254,7 +254,6 @@ impl DeploymentRecords {
             || selection.owner.trim().is_empty()
             || self.path(app) != path
             || receipt.version.as_str().trim().is_empty()
-            || receipt.template().is_err()
         {
             return Err(RecordError::Identity(app.clone()));
         }
@@ -341,7 +340,7 @@ impl DeploymentRecords {
             || descriptor.policy != receipt.manifest
             || descriptor.condition != receipt.condition()
             || descriptor.template.as_ref() != Some(reference)
-            || receipt.template().as_ref().ok() != Some(reference)
+            || &receipt.template() != reference
         {
             return Err(deny());
         }
@@ -502,10 +501,7 @@ impl SelectionRead<'_> {
         if selection.owner != self.owner || selection.receipt.manifest.name != app {
             return Err(RecordError::Identity(app.to_owned()));
         }
-        let template = selection
-            .receipt
-            .template()
-            .map_err(|_| RecordError::Identity(app.to_owned()))?;
+        let template = selection.receipt.template();
         let proof = records
             .0
             .authority

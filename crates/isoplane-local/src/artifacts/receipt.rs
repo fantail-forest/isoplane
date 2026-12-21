@@ -37,16 +37,24 @@ impl From<ArtifactLocator> for String {
 /// Immutable local preparation output selected for an application.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeploymentReceipt {
+pub struct DeploymentReceipt<Seal = [u8; 32]> {
     pub(crate) inputs: StoredInputs,
     /// Immutable deployment version.
     pub version: DeploymentId,
     /// Node-local artifact identity; never an arbitrary filesystem path.
     pub artifact_key: ArtifactLocator,
     /// SHA256 of the complete prepared manifest.
-    pub manifest_sha256: String,
+    #[serde(with = "hex::serde")]
+    pub manifest_sha256: [u8; 32],
     /// Content digest of the owner-bound private settings snapshot alongside the artifact.
-    pub settings_digest: String,
+    #[serde(
+        with = "hex::serde",
+        bound(
+            serialize = "Seal: AsRef<[u8]>",
+            deserialize = "Seal: hex::FromHex<Error = hex::FromHexError>"
+        )
+    )]
+    pub(crate) settings_digest: Seal,
     /// Exact trusted producer provenance.
     pub runtime_profile: isoplane_contracts::identity::RuntimeVersion,
     /// Runtime policy and application registration data.
@@ -104,11 +112,11 @@ impl StoredInputs {
     pub(super) fn bind(
         expected: &PublicationCondition,
         baseline: Option<StoredBase>,
-    ) -> Result<Self, ReceiptError> {
+    ) -> Result<Self, super::ArtifactError> {
         if expected.baseline != baseline.as_ref().map(|base| base.image)
             || expected.runtime.shared_runtime_sdk_version().is_some() != baseline.is_some()
         {
-            return Err(ReceiptError);
+            return Err(super::ArtifactError::Corrupt);
         }
         Ok(Self {
             bundle: expected.bundle,
@@ -136,7 +144,7 @@ impl StoredInputs {
     }
 }
 
-impl DeploymentReceipt {
+impl<Seal> DeploymentReceipt<Seal> {
     #[cfg(unix)]
     pub(crate) fn condition(&self) -> PublicationCondition {
         PublicationCondition {
@@ -154,29 +162,47 @@ impl DeploymentReceipt {
     pub fn revision(&self) -> Revision {
         Revision::new(&self.manifest.name, self.version.clone())
     }
+}
 
-    /// Decode the installed reference. The loader still has to verify its digests against
-    /// the stored files.
-    pub fn template(&self) -> Result<TemplateReference, ReceiptError> {
-        fn digest(s: &str) -> Result<[u8; 32], ReceiptError> {
-            let mut d = [0; 32];
-            hex::decode_to_slice(s, &mut d).map_err(|_| ReceiptError)?;
-            Ok(d)
+// The staging writer cannot serialize, select, or load this receipt. Only the
+// settings writer fills in the digest, under the matching publication lease.
+#[cfg(unix)]
+pub(crate) type StagedReceipt = DeploymentReceipt<Option<SettingsDigest>>;
+
+#[cfg(unix)]
+impl StagedReceipt {
+    pub(crate) fn finish(
+        self,
+        digest: SettingsDigest,
+    ) -> Result<DeploymentReceipt, super::ArtifactError> {
+        if self.settings_digest != Some(digest) {
+            return Err(super::ArtifactError::Conflict);
         }
-        Ok(TemplateReference {
-            revision: self.revision(),
-            runtime: self.runtime_profile.clone(),
-            scope: TemplateScope::Installation,
-            manifest_sha256: digest(&self.manifest_sha256)?,
-            settings: SettingsDigest(digest(&self.settings_digest)?),
+        Ok(DeploymentReceipt {
+            inputs: self.inputs,
+            version: self.version,
+            artifact_key: self.artifact_key,
+            manifest_sha256: self.manifest_sha256,
+            settings_digest: digest.0,
+            runtime_profile: self.runtime_profile,
+            manifest: self.manifest,
         })
     }
 }
 
-/// Either the prepared image digest or the settings digest is malformed.
-#[derive(Debug, thiserror::Error)]
-#[error("invalid prepared manifest or settings digest")]
-pub struct ReceiptError;
+impl DeploymentReceipt {
+    /// Project the sealed identity. The loader verifies both digests against the files.
+    pub fn template(&self) -> TemplateReference {
+        TemplateReference {
+            revision: self.revision(),
+            runtime: self.runtime_profile.clone(),
+            scope: TemplateScope::Installation,
+            manifest_sha256: self.manifest_sha256,
+            settings: SettingsDigest(self.settings_digest),
+        }
+    }
+}
+
 #[cfg(test)]
 mod receipt_tests {
     use super::ArtifactLocator;

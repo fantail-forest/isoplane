@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::artifacts::StagedReceipt;
 use crate::protected::{self, PrivateFileError};
 use isoplane_providers::application_secret_source::GuestSettings;
 use serde::{Deserialize, Serialize};
@@ -15,14 +17,15 @@ struct Envelope {
     tenant: String,
     application: String,
     version: isoplane_contracts::identity::DeploymentId,
-    manifest_sha256: String,
+    #[serde(with = "hex::serde")]
+    manifest_sha256: [u8; 32],
     policy: [u8; 32],
     epoch: isoplane_contracts::identity::SettingsEpoch,
     configuration: Vec<u8>,
     allowed_destinations: Vec<std::net::SocketAddr>,
 }
 
-fn policy(receipt: &DeploymentReceipt) -> Result<[u8; 32], SettingsError> {
+fn policy<S>(receipt: &DeploymentReceipt<S>) -> Result<[u8; 32], SettingsError> {
     let encoded = serde_json::to_vec(&(
         &receipt.manifest,
         &receipt.runtime_profile,
@@ -49,7 +52,7 @@ fn classify(error: PrivateFileError) -> SettingsError {
 pub(crate) struct SealTarget<'a> {
     owner: &'a str,
     publication: &'a crate::artifacts::ArtifactLease,
-    receipt: &'a mut DeploymentReceipt,
+    receipt: &'a mut StagedReceipt,
 }
 
 #[cfg(unix)]
@@ -57,7 +60,7 @@ impl<'a> SealTarget<'a> {
     pub(crate) fn new(
         owner: &'a str,
         publication: &'a crate::artifacts::ArtifactLease,
-        receipt: &'a mut DeploymentReceipt,
+        receipt: &'a mut StagedReceipt,
     ) -> Self {
         Self {
             owner,
@@ -82,7 +85,7 @@ impl SettingsCapture {
         publication.verify().map_err(classify)?;
         let directory = publication.directory();
         if settings.epoch() != receipt.condition().settings
-            || !receipt.settings_digest.is_empty()
+            || receipt.settings_digest.is_some()
             || directory.file_name() != Some(std::ffi::OsStr::new(receipt.artifact_key.as_str()))
         {
             return Err(SettingsError::WrongEpoch);
@@ -96,7 +99,7 @@ impl SettingsCapture {
             tenant: owner.to_owned(),
             application: receipt.manifest.name.clone(),
             version: receipt.version.clone(),
-            manifest_sha256: receipt.manifest_sha256.clone(),
+            manifest_sha256: receipt.manifest_sha256,
             policy: policy(receipt)?,
             epoch: settings.epoch(),
             configuration,
@@ -109,7 +112,7 @@ impl SettingsCapture {
         let digest = SettingsDigest(*blake3::hash(&encoded).as_bytes());
         protected::write_new(&directory.join(FILE), &encoded).map_err(classify)?;
         publication.verify().map_err(classify)?;
-        receipt.settings_digest = hex::encode(digest.0);
+        receipt.settings_digest = Some(digest);
         Ok(digest)
     }
 }
@@ -135,7 +138,7 @@ impl Installed {
         }
         Ok(Self {
             owner: owner.to_owned(),
-            reference: receipt.template().map_err(|_| SettingsError::Malformed)?,
+            reference: receipt.template(),
             path: root.join(receipt.artifact_key.as_str()).join(FILE),
             policy: policy(receipt)?,
         })
@@ -166,7 +169,7 @@ impl Installed {
         if blake3::hash(&encoded).as_bytes() != &receipt.settings.0
             || envelope.version != revision.version
             || envelope.policy != self.policy
-            || envelope.manifest_sha256 != hex::encode(receipt.manifest_sha256)
+            || envelope.manifest_sha256 != receipt.manifest_sha256
         {
             return Err(SettingsError::WrongEpoch);
         }

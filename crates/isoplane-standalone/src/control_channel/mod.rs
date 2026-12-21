@@ -190,7 +190,7 @@ struct Installation {
 
 impl Installation {
     fn check_runtime(&self, receipt: &DeploymentReceipt) -> Result<(), ControlCause> {
-        if receipt.version.as_str().trim().is_empty() || receipt.template().is_err() {
+        if receipt.version.as_str().trim().is_empty() {
             return Err(ControlCause::Receipt);
         }
         let sdk = receipt

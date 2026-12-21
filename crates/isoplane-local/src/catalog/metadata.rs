@@ -99,7 +99,7 @@ pub(crate) fn installed_revision(
         owner: owner.to_owned(),
         policy: receipt.manifest.clone(),
         condition: receipt.condition(),
-        template: Some(receipt.template().map_err(|_| RecordError::Corrupt)?),
+        template: Some(receipt.template()),
     };
     let (reader, recheck) = LocalSecretStore::readback(owner, registry, receipt)?;
     let catalog = LocalApplicationCatalog::readback(descriptor, Arc::new(reader))?;

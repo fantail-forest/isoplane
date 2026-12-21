@@ -89,7 +89,7 @@ impl LocalSecretStore {
         let installed = Self::sealed(owner, registry, receipt)?;
         let reader = Self(Binding::Sealed(installed.clone()));
         let binding = Binding::Sealed(installed);
-        let reference = receipt.template().map_err(|_| SettingsError::Malformed)?;
+        let reference = receipt.template();
         let epoch = receipt.condition().settings;
         let owner = owner.to_owned();
         let recheck = move || {

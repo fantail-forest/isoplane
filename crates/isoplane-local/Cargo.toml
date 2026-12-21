@@ -31,7 +31,7 @@ isoplane-sandbox.workspace = true
 async-trait.workspace = true
 blake3.workspace = true
 fs4.workspace = true
-hex.workspace = true
+hex = { workspace = true, features = ["serde"] }
 httpdate.workspace = true
 parking_lot.workspace = true
 rand.workspace = true

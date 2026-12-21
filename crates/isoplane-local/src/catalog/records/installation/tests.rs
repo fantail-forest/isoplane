@@ -66,8 +66,8 @@ fn publication(
             path.file_name().unwrap().to_str().unwrap().to_owned(),
         )
         .unwrap(),
-        manifest_sha256: "00".repeat(32),
-        settings_digest: "11".repeat(32),
+        manifest_sha256: [0; 32],
+        settings_digest: [0x11; 32],
         runtime_profile: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
             sdk_version: "1.0.0".into(),
         },
@@ -117,7 +117,7 @@ async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_h
         assert_eq!(loaded.revision, receipt.revision());
         assert_eq!(loaded.policy, receipt.manifest);
         assert_eq!(loaded.runtime, receipt.runtime_profile);
-        assert_eq!(loaded.template, receipt.template().unwrap());
+        assert_eq!(loaded.template, receipt.template());
         records
             .verifier()
             .check(&loaded.proof, &loaded.template)
@@ -174,7 +174,7 @@ fn an_installation_can_only_complete_the_record_it_staged() {
         Err(MetadataError::Stale)
     ));
     let bound = staged.bind(&receipt.condition()).unwrap();
-    let current = receipt.template().unwrap();
+    let current = receipt.template();
     bound
         .commit_template(receipt.condition(), current.clone())
         .unwrap();
@@ -202,7 +202,7 @@ fn offline_selection_requires_both_owners_and_the_exact_publication() {
     let exclusive = records.daemon().unwrap();
     let producer = Arc::new(records.deployment().unwrap());
     let (first, lease, _) = publication(&records, "app", "one");
-    let reference = first.template().unwrap();
+    let reference = first.template();
     let pin = DeploymentPin::from_publication("owner", &producer, first.clone(), lease);
     let other = foreign.daemon().unwrap();
     assert!(records
@@ -500,7 +500,7 @@ fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
     drop(candidate);
     let selected = records.load("owner", &["app"]).unwrap();
     let proof = selected[0].proof.clone();
-    let image = receipt.template().unwrap();
+    let image = receipt.template();
     let verifier = records.verifier();
     verifier.check(&proof, &image).unwrap();
     let unrelated = DeploymentRecords::open(root.path()).unwrap();
@@ -509,9 +509,9 @@ fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
         Err(LifecycleError::Denied)
     );
     let mut other = receipt.clone();
-    other.settings_digest = "af".repeat(32);
+    other.settings_digest = [0xaf; 32];
     assert_eq!(
-        verifier.check(&proof, &other.template().unwrap()),
+        verifier.check(&proof, &other.template()),
         Err(LifecycleError::Stale)
     );
     records.confirm_receipt("owner", &receipt).unwrap();
@@ -670,17 +670,17 @@ fn a_valid_json_record_with_a_broken_digest_blocks_reclamation() {
     records
         .select_receipt("owner", &selected, &held_owner)
         .unwrap();
-    let mut modified = selected;
-    modified.manifest_sha256 = "x".into();
-    std::fs::write(
-        records.path("one"),
-        serde_json::to_vec(&Selection {
-            owner: "owner".into(),
-            receipt: modified,
-        })
-        .unwrap(),
-    )
+    let mut modified = serde_json::to_value(Selection {
+        owner: "owner".into(),
+        receipt: selected,
+    })
     .unwrap();
+    *modified
+        .get_mut("receipt")
+        .unwrap()
+        .get_mut("manifestSha256")
+        .unwrap() = "x".into();
+    std::fs::write(records.path("one"), serde_json::to_vec(&modified).unwrap()).unwrap();
     let (_, producer, path) = publication(&records, "two", "outdated");
     drop(producer);
     assert!(records.collect().is_err());
