@@ -515,7 +515,7 @@ pub trait PressureRelief: Send + Sync {
 
 impl PressureRelief for ExecutionEngine {
     fn reclaim_step(&self) -> ReclaimProgress {
-        self.instances.reclaim_step()
+        self.instances.reclaim_one(reclamation::Shortage::Host)
     }
 }
 

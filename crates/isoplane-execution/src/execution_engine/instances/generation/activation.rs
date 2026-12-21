@@ -11,7 +11,10 @@ use crate::execution_engine::instances::{
     bindings::ResidentBindings, resident::ResidentInstance, IdleDeadline, InstanceManager,
 };
 use crate::execution_engine::{
-    background::BackgroundLifetime, lifecycle::Registration, state::PlacementError,
+    background::BackgroundLifetime,
+    lifecycle::Registration,
+    reclamation::{ReclaimProgress, Shortage},
+    state::PlacementError,
 };
 
 impl InstanceManager {
@@ -73,7 +76,11 @@ impl InstanceManager {
             WasmSandbox::activate(&generation.executable, &mut request, mapping)
         };
         let result = match attempt(mapping) {
-            Err(ActivationError::Capacity) if self.reclaim_pool_slot() => attempt(None),
+            Err(ActivationError::Capacity)
+                if self.reclaim_one(Shortage::StorePool) == ReclaimProgress::Released =>
+            {
+                attempt(None)
+            }
             other => other,
         };
         let store = result.map_err(|error| match error {

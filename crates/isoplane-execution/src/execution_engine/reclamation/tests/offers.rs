@@ -20,8 +20,9 @@ impl ExecutionCapacity for Gate {
     }
 }
 
-fn scope(stopping: bool) -> TaskScope {
-    TaskScope::fixture(stopping)
+fn scope(stopping: bool) -> impl Fn() -> bool {
+    let scope = crate::execution_engine::state::tasks::TaskScope::fixture(stopping);
+    move || scope.stopped()
 }
 
 fn pressure() -> MemoryReclamation<u32> {
@@ -45,7 +46,7 @@ async fn pressure_releases_only_the_oldest_mapping_before_sampling_residents() {
     let report = pressure.reclaim(
         || panic!("no need to load the directory"),
         0,
-        &scope(false),
+        scope(false),
         Shortage::Host,
     );
     assert_eq!(
@@ -57,7 +58,7 @@ async fn pressure_releases_only_the_oldest_mapping_before_sampling_residents() {
     assert_eq!(newer.take(), None);
     let retired = offer(&pressure, 3);
     drop(retired);
-    let result = pressure.reclaim(Vec::new, 64, &scope(false), Shortage::StorePool);
+    let result = pressure.reclaim(Vec::new, 64, scope(false), Shortage::StorePool);
     assert_eq!(
         (result.released, result.bytes, result.shortfall),
         (0, 0, 64)
@@ -73,9 +74,9 @@ async fn only_pool_or_host_pressure_can_reclaim_mappings_and_neither_can_pass_st
         let report = pressure.reclaim(|| panic!("no victims after stop"), 0, &stopped, cause);
         assert_eq!(report.progress(&stopped), ReclaimProgress::Stopped);
     }
-    let report = pressure.reclaim(Vec::new, 0, &scope(false), Shortage::Residency);
+    let report = pressure.reclaim(Vec::new, 0, scope(false), Shortage::Residency);
     assert_eq!(report.released, 0);
-    let report = pressure.reclaim(Vec::new, 128, &scope(false), Shortage::StorePool);
+    let report = pressure.reclaim(Vec::new, 128, scope(false), Shortage::StorePool);
     assert_eq!(
         (report.released, report.bytes, report.shortfall),
         (1, 32, 96)
@@ -126,7 +127,7 @@ impl ReleaseResident for Stale {
         &self,
         sample: ReclaimSample,
         places: Option<ReturnReservation>,
-        _: &'static str,
+        _: Shortage<'_>,
     ) -> Option<u64> {
         let ReclaimKind::Queued { waiting, .. } = sample.kind else {
             panic!("only queued work requires a reservation")
@@ -184,13 +185,13 @@ async fn a_stale_backlog_returns_every_reserved_place_and_an_ineligible_one_is_n
     };
     for reason in [Shortage::StorePool, Shortage::Residency] {
         assert_eq!(
-            pressure.reclaim(backlog, 0, &scope(false), reason).released,
+            pressure.reclaim(backlog, 0, scope(false), reason).released,
             0
         );
     }
     assert_eq!(calls.load(Ordering::Acquire), 0);
     for n in 1..=3 {
-        let report = pressure.reclaim(backlog, 0, &scope(false), Shortage::Host);
+        let report = pressure.reclaim(backlog, 0, scope(false), Shortage::Host);
         assert_eq!((report.released, report.skipped), (0, 1));
         assert_eq!(calls.load(Ordering::Acquire), n);
         assert_eq!(owner.holding.load(Ordering::Acquire), 0);

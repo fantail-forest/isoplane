@@ -1,8 +1,8 @@
 //! Orders pressure victims and accounts for the memory they actually
 //! released. Selection never grants permission to detach an instance.
 mod prefetch;
-use super::state::{tasks::TaskScope, ReserveReturns, ReturnReservation};
-use isoplane_contracts::identity::{DispatchToken, InstanceId};
+use super::state::{ReserveReturns, ReturnReservation};
+use isoplane_contracts::identity::{DispatchToken, InstanceId, RegistrationId};
 use parking_lot::Mutex;
 pub(super) use prefetch::MappingSlot;
 use prefetch::Prefetches;
@@ -26,7 +26,7 @@ pub enum ReclaimKind {
 /// A candidate that must be revalidated by its owning executor before reclamation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReclaimSample {
-    pub(super) generation: isoplane_contracts::identity::RegistrationId,
+    pub(super) generation: RegistrationId,
     /// Identity within the owning executor.
     pub instance: InstanceId,
     /// Last activity boundary in Unix milliseconds: the candidate's place
@@ -58,7 +58,7 @@ pub(super) trait ReleaseResident {
         &self,
         sample: ReclaimSample,
         places: Option<ReturnReservation>,
-        cause: &'static str,
+        shortage: Shortage<'_>,
     ) -> Option<u64>;
 }
 
@@ -75,12 +75,12 @@ impl ReclaimCandidate<'_> {
         self.sample
     }
 
-    fn try_release(self, cause: &'static str) -> Option<u64> {
+    fn try_release(self, shortage: Shortage<'_>) -> Option<u64> {
         let places = match self.sample.kind {
             ReclaimKind::Idle => None,
             ReclaimKind::Queued { waiting, .. } => Some((self.returns)(waiting.get()).ok()?),
         };
-        self.owner.release(self.sample, places, cause)
+        self.owner.release(self.sample, places, shortage)
     }
 
     pub(super) fn prioritize(candidates: &mut [Self]) {
@@ -99,10 +99,25 @@ impl ReclaimCandidate<'_> {
 /// speculative mappings and idle stores. Instance grants are charged
 /// only for residents, so freeing a prefetch cannot resolve that refusal.
 #[derive(PartialEq, Eq, Clone, Copy)]
-pub(super) enum Shortage {
+pub(super) enum Shortage<'a> {
     Host,
     StorePool,
     Residency,
+    /// Only an idle resident charged to the same application can help.
+    Application {
+        name: &'a str,
+        current: RegistrationId,
+    },
+}
+
+impl Shortage<'_> {
+    pub(super) fn transition_cause(self) -> Option<&'static str> {
+        match self {
+            Self::Host => Some("memory_pressure"),
+            Self::StorePool | Self::Residency => Some("engine_capacity"),
+            Self::Application { .. } => None,
+        }
+    }
 }
 
 pub(super) struct MemoryReclamation<M> {
@@ -150,10 +165,10 @@ impl<M> MemoryReclamation<M> {
     pub(super) fn reclaim_sample(
         &self,
         candidate: ReclaimCandidate<'_>,
-        tasks: &TaskScope,
+        stopped: impl Fn() -> bool,
     ) -> bool {
         let _pass = self.pass.lock();
-        !tasks.stopped() && candidate.try_release("memory_pressure").is_some()
+        !stopped() && candidate.try_release(Shortage::Host).is_some()
     }
 
     pub(super) fn fence(&self) {
@@ -166,40 +181,36 @@ impl<M> MemoryReclamation<M> {
         &self,
         sample: impl FnOnce() -> Vec<ReclaimCandidate<'a>>,
         needed_bytes: u64,
-        tasks: &TaskScope,
-        shortage: Shortage,
+        stopped: impl Fn() -> bool,
+        shortage: Shortage<'_>,
     ) -> ReclaimReport {
         let _pass = self.pass.lock();
         let mut report = ReclaimReport {
             shortfall: needed_bytes,
             ..Default::default()
         };
-        if shortage != Shortage::Residency {
+        if matches!(shortage, Shortage::Host | Shortage::StorePool) {
             let mut releases = self.mappings.releases();
-            while !tasks.stopped() {
+            while !stopped() {
                 let Some(bytes) = releases.next() else { break };
                 if report.record(bytes) {
                     return report;
                 }
             }
         }
-        if tasks.stopped() {
+        if stopped() {
             return report;
         }
         let mut candidates = sample();
-        let cause = match shortage {
-            Shortage::Host => "memory_pressure",
-            Shortage::Residency | Shortage::StorePool => {
-                candidates.retain(|c| c.sample.kind == ReclaimKind::Idle);
-                "engine_capacity"
-            }
-        };
+        if shortage != Shortage::Host {
+            candidates.retain(|c| c.sample.kind == ReclaimKind::Idle);
+        }
         ReclaimCandidate::prioritize(&mut candidates);
         for candidate in candidates {
-            if tasks.stopped() {
+            if stopped() {
                 break;
             }
-            let Some(bytes) = candidate.try_release(cause) else {
+            let Some(bytes) = candidate.try_release(shortage) else {
                 report.skipped += 1;
                 continue;
             };
@@ -219,10 +230,10 @@ impl ReclaimReport {
         self.shortfall == 0
     }
 
-    pub(super) fn progress(&self, tasks: &TaskScope) -> ReclaimProgress {
+    pub(super) fn progress(&self, stopped: impl Fn() -> bool) -> ReclaimProgress {
         if self.released != 0 {
             ReclaimProgress::Released
-        } else if tasks.stopped() {
+        } else if stopped() {
             ReclaimProgress::Stopped
         } else {
             ReclaimProgress::Exhausted

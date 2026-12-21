@@ -72,10 +72,12 @@ impl Residents {
         drop(removed);
     }
 
-    pub(super) fn parked(&self) -> Vec<ParkBoundary> {
+    /// A closed generation can still be resident until its last work drains.
+    pub(super) fn parked(&self, eligible: impl Fn(&Registration) -> bool) -> Vec<ParkBoundary> {
         self.entries
             .lock()
             .values()
+            .filter(|resident| eligible(&resident.registration))
             .filter_map(|resident| resident.slot.park_boundary(resident.registration.id()))
             .collect()
     }
@@ -86,19 +88,6 @@ impl Residents {
             .values()
             .filter(|r| Arc::ptr_eq(&r.registration, entry))
             .map(|r| r.slot.clone())
-            .collect()
-    }
-
-    /// Include older generations which have left the publication index.
-    pub(super) fn siblings(&self, entry: &Arc<Registration>) -> Vec<Resident> {
-        self.entries
-            .lock()
-            .values()
-            .filter(|r| {
-                !Arc::ptr_eq(&r.registration, entry)
-                    && r.registration.revision().app == entry.revision().app
-            })
-            .cloned()
             .collect()
     }
 

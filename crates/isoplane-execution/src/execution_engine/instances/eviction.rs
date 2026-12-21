@@ -17,7 +17,7 @@ impl ReleaseResident for InstanceManager {
         &self,
         sample: ReclaimSample,
         places: Option<ReturnReservation>,
-        cause: &'static str,
+        shortage: Shortage<'_>,
     ) -> Option<u64> {
         let id = sample.instance;
         let super::Resident {
@@ -52,10 +52,12 @@ impl ReleaseResident for InstanceManager {
         drop(placement);
         slot.discard();
         self.residents.forget(&slot);
-        let revision = entry.revision();
-        tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
+        if let Some(cause) = shortage.transition_cause() {
+            let revision = entry.revision();
+            tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
             event = "instance_transition", tenant = %entry.tenant(), app = %revision.app,
             version = %revision.version, instance = id.sequence(), previous = "parked", current = "discarded", cause);
+        }
         drop(execution);
         if let Some((places, jobs)) = returning {
             places.publish(jobs.collect());
@@ -65,9 +67,14 @@ impl ReleaseResident for InstanceManager {
 }
 
 impl InstanceManager {
-    fn candidates(&self) -> Vec<ReclaimCandidate<'_>> {
+    fn candidates(&self, shortage: Shortage<'_>) -> Vec<ReclaimCandidate<'_>> {
         self.residents
-            .parked()
+            .parked(|entry| match shortage {
+                Shortage::Application { name, current } => {
+                    entry.id() != current && entry.revision().app == name
+                }
+                _ => true,
+            })
             .into_iter()
             .filter_map(|observed| {
                 let sample = ReclaimSample {
@@ -86,40 +93,32 @@ impl InstanceManager {
         self.pressure.fence();
     }
 
-    pub(in crate::execution_engine) fn reclaim_step(&self) -> ReclaimProgress {
-        if self.tasks.stopped() {
+    pub(in crate::execution_engine) fn reclaim_one(
+        &self,
+        shortage: Shortage<'_>,
+    ) -> ReclaimProgress {
+        let stopped = || self.tasks.stopped();
+        if stopped() {
             return ReclaimProgress::Stopped;
         }
         let report = self
             .pressure
-            .reclaim(|| self.candidates(), 0, &self.tasks, Shortage::Host);
-        tracing::debug!(
-            skipped = report.skipped,
-            released = report.released,
-            bytes = report.bytes,
-            shortfall = report.shortfall,
-            "memory reclamation step"
-        );
-        report.progress(&self.tasks)
-    }
-
-    pub(super) fn reclaim_pool_slot(&self) -> bool {
-        self.pressure
-            .reclaim(|| self.candidates(), 0, &self.tasks, Shortage::StorePool)
-            .released
-            != 0
-    }
-
-    pub(super) fn reclaim_idle_engine_slot(&self) -> bool {
-        self.pressure
-            .reclaim(|| self.candidates(), 0, &self.tasks, Shortage::Residency)
-            .released
-            != 0
+            .reclaim(|| self.candidates(shortage), 0, stopped, shortage);
+        if shortage == Shortage::Host {
+            tracing::debug!(
+                skipped = report.skipped,
+                released = report.released,
+                bytes = report.bytes,
+                shortfall = report.shortfall,
+                "memory reclamation step"
+            );
+        }
+        report.progress(stopped)
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub(in crate::execution_engine) fn samples(&self) -> Vec<ReclaimSample> {
-        let mut samples = self.candidates();
+        let mut samples = self.candidates(Shortage::Host);
         ReclaimCandidate::prioritize(&mut samples);
         samples
             .into_iter()
@@ -130,6 +129,7 @@ impl InstanceManager {
     #[cfg(any(test, feature = "test-util"))]
     pub(in crate::execution_engine) fn reclaim_sample(&self, sample: ReclaimSample) -> bool {
         let candidate = self.pressure.candidate(sample, self);
-        self.pressure.reclaim_sample(candidate, &self.tasks)
+        self.pressure
+            .reclaim_sample(candidate, || self.tasks.stopped())
     }
 }

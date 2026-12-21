@@ -182,32 +182,6 @@ impl InstanceManager {
         self.acquire_resident(entry, idle, None)
     }
 
-    fn discard_idle_sibling(&self, entry: &Arc<Registration>) -> bool {
-        let mut siblings = self.residents.siblings(entry);
-        siblings.sort_by_key(|r| (r.slot.last_used_ms(), r.slot.id()));
-        for Resident {
-            registration: sibling,
-            slot,
-        } in siblings
-        {
-            let Some(_execution) = slot.try_lock_execution() else {
-                continue;
-            };
-            let placement = self.placement(&sibling);
-            if self.occupied(slot.id()) {
-                continue;
-            }
-            if let Some(idle) = placement.take_parked(slot.id()) {
-                drop(placement);
-                self.discard(&idle);
-                return true;
-            }
-        }
-        false
-    }
-}
-
-impl InstanceManager {
     #[cfg(any(test, feature = "test-util"))]
     pub(super) fn resident(&self, id: InstanceId) -> Option<Arc<ResidentInstance>> {
         self.residents.locate(id)

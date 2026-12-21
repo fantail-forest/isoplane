@@ -11,6 +11,7 @@ use isoplane_contracts::{
 use super::{resident::ResidentInstance, InstanceManager};
 use crate::execution_engine::{
     lifecycle::Registration,
+    reclamation::{ReclaimProgress, Shortage},
     state::{PlacementError, PlacementRequest},
 };
 
@@ -78,16 +79,20 @@ impl InstanceManager {
         })
     }
 
-    fn recover_room(&self, entry: &Arc<Registration>) -> bool {
+    fn recover_room(&self, entry: &Registration) -> bool {
         let limit = self.policy.instances_per_application;
         if limit == 0 {
             return false;
         }
-        if self.discard_idle_sibling(entry) {
+        let shortage = Shortage::Application {
+            name: &entry.revision().app,
+            current: entry.id(),
+        };
+        if self.reclaim_one(shortage) == ReclaimProgress::Released {
             return true;
         }
         let count = self.residents.count_application(entry);
-        count < limit as usize && self.reclaim_idle_engine_slot()
+        count < limit as usize && self.reclaim_one(Shortage::Residency) == ReclaimProgress::Released
     }
 
     pub(super) fn reserve_request(
