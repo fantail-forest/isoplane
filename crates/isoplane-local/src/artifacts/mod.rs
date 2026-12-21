@@ -14,6 +14,8 @@ pub(crate) use receipt::StoredInputs;
 mod writer;
 #[cfg(all(unix, feature = "offline-publication"))]
 pub use store::offline::{offline, OfflineRelease};
+#[cfg(unix)]
+pub(crate) use writer::SealTarget;
 
 #[cfg(unix)]
 mod lease;

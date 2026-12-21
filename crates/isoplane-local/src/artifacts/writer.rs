@@ -11,7 +11,7 @@ use crate::{
     artifacts::DeploymentPin,
     catalog::{record_io, DeploymentLock, RecordError},
     protected,
-    settings::{SealTarget, SettingsDigest},
+    settings::SettingsDigest,
 };
 use isoplane_providers::artifact_manager::ArtifactError;
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
@@ -38,9 +38,52 @@ pub(super) struct StagedCapture {
     directory: tempfile::TempDir,
 }
 
+/// This borrow pins the publication and its exact manifest until the
+/// envelope digest has been installed in the pending receipt.
+pub(crate) struct SealTarget<'a> {
+    owner: &'a str,
+    publication: &'a ArtifactLease,
+    receipt: &'a mut StagedReceipt,
+}
+
+impl<'a> SealTarget<'a> {
+    #[cfg(test)]
+    pub(crate) fn new(
+        owner: &'a str,
+        publication: &'a ArtifactLease,
+        receipt: &'a mut StagedReceipt,
+    ) -> Self {
+        Self {
+            owner,
+            publication,
+            receipt,
+        }
+    }
+
+    pub(crate) fn binding(&self) -> (&str, &StagedReceipt) {
+        (self.owner, self.receipt)
+    }
+
+    pub(crate) fn directory(&self) -> Result<&std::path::Path, protected::PrivateFileError> {
+        self.publication.verify()?;
+        Ok(self.publication.directory())
+    }
+
+    /// Record the settings writer's result only on this live publication.
+    pub(crate) fn sealed(self, digest: SettingsDigest) -> Result<(), protected::PrivateFileError> {
+        self.publication.verify()?;
+        self.receipt.settings_digest = Some(digest);
+        Ok(())
+    }
+}
+
 impl StagedCapture {
     pub(super) fn seal_target(&mut self) -> SealTarget<'_> {
-        SealTarget::new(&self.owner, &self.lock, &mut self.receipt)
+        SealTarget {
+            owner: &self.owner,
+            publication: &self.lock,
+            receipt: &mut self.receipt,
+        }
     }
 }
 

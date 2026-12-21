@@ -1,5 +1,5 @@
 use super::*;
-use crate::artifacts::StagedReceipt;
+use crate::artifacts::SealTarget;
 use crate::protected::{self, PrivateFileError};
 use isoplane_providers::application_secret_source::GuestSettings;
 use serde::{Deserialize, Serialize};
@@ -45,41 +45,14 @@ fn classify(error: PrivateFileError) -> SettingsError {
     }
 }
 
-/// This borrow pins the publication and its exact manifest until the
-/// envelope digest has been installed in the pending receipt.
-pub(crate) struct SealTarget<'a> {
-    owner: &'a str,
-    publication: &'a crate::artifacts::ArtifactLease,
-    receipt: &'a mut StagedReceipt,
-}
-
-impl<'a> SealTarget<'a> {
-    pub(crate) fn new(
-        owner: &'a str,
-        publication: &'a crate::artifacts::ArtifactLease,
-        receipt: &'a mut StagedReceipt,
-    ) -> Self {
-        Self {
-            owner,
-            publication,
-            receipt,
-        }
-    }
-}
-
 impl SettingsCapture {
     pub(crate) fn seal(
         settings: &SettingsSnapshot,
         target: SealTarget<'_>,
     ) -> Result<SettingsDigest, SettingsError> {
-        let SealTarget {
-            owner,
-            publication,
-            receipt,
-        } = target;
+        let (owner, receipt) = target.binding();
         settings.authorize(owner, &receipt.revision())?;
-        publication.verify().map_err(classify)?;
-        let directory = publication.directory();
+        let directory = target.directory().map_err(classify)?;
         if settings.epoch() != receipt.condition().settings
             || receipt.settings_digest.is_some()
             || directory.file_name() != Some(std::ffi::OsStr::new(receipt.artifact_key.as_str()))
@@ -107,8 +80,7 @@ impl SettingsCapture {
         }
         let digest = SettingsDigest(*blake3::hash(&encoded).as_bytes());
         protected::write_new(&directory.join(FILE), &encoded).map_err(classify)?;
-        publication.verify().map_err(classify)?;
-        receipt.settings_digest = Some(digest);
+        target.sealed(digest).map_err(classify)?;
         Ok(digest)
     }
 }

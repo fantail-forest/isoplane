@@ -1,5 +1,5 @@
 use super::*;
-use crate::artifacts::ArtifactLease;
+use crate::artifacts::{ArtifactLease, StagedReceipt};
 use crate::catalog::DeploymentInstallation;
 fn bytes(settings: &GuestSettings) -> Vec<u8> {
     let mut bytes = vec![];

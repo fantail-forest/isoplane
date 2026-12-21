@@ -2,8 +2,6 @@
 #[cfg(unix)]
 mod envelope;
 #[cfg(unix)]
-pub(crate) use envelope::SealTarget;
-#[cfg(unix)]
 pub(crate) use isoplane_contracts::lifecycle::SettingsDigest;
 mod reader;
 
@@ -29,7 +27,7 @@ use {
 /// Held only by the installation path.
 #[cfg(unix)]
 pub(crate) struct SettingsCapture {
-    reader: SettingsReader,
+    reader: SettingsReader<reader::Sources>,
 }
 
 #[cfg(unix)]
@@ -59,24 +57,13 @@ impl SettingsCapture {
     }
 }
 
-enum Binding {
-    Frozen {
-        settings: SettingsSnapshot,
-        session_owner: Option<String>,
-    },
-    #[cfg(unix)]
-    Sealed(std::sync::Arc<envelope::Installed>),
-}
-
 /// No serving binding can read a source file or issue a preparation snapshot.
-pub(crate) struct LocalSecretStore(Binding);
+pub(crate) struct LocalSecretStore(SettingsReader);
 
 impl LocalSecretStore {
     pub(crate) fn frozen(owner: &str, settings: SettingsSnapshot, scope: TemplateScope) -> Self {
-        Self(Binding::Frozen {
-            settings,
-            session_owner: (scope == TemplateScope::Session).then(|| owner.into()),
-        })
+        let session_owner = (scope == TemplateScope::Session).then(|| owner.into());
+        Self(SettingsReader::frozen(settings, session_owner))
     }
 
     /// A reload can only revalidate the grant for the pinned publication.
@@ -94,7 +81,7 @@ impl LocalSecretStore {
         SettingsError,
     > {
         let installed = std::sync::Arc::new(envelope::Installed::bind(owner, registry, receipt)?);
-        let reader = Self(Binding::Sealed(installed.clone()));
+        let reader = Self(SettingsReader::sealed(installed.clone()));
         Ok((reader, move || installed.revalidate()))
     }
 }
@@ -102,7 +89,7 @@ impl LocalSecretStore {
 #[async_trait::async_trait]
 impl ApplicationSecretSource for LocalSecretStore {
     async fn snapshot(&self, revision: &Revision) -> Result<SettingsSnapshot, SettingsError> {
-        SettingsReader::read(&self.0, revision)
+        self.0.read(revision)
     }
 
     async fn host_grant(
@@ -110,6 +97,6 @@ impl ApplicationSecretSource for LocalSecretStore {
         revision: &Revision,
         receipt: &TemplateReference,
     ) -> Result<HostGrant, SettingsError> {
-        SettingsReader::host_grant(&self.0, revision, receipt).await
+        self.0.host_grant(revision, receipt).await
     }
 }

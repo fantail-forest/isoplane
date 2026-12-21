@@ -1,9 +1,13 @@
-use super::{Binding, HostGrant, Revision, SettingsError, SettingsSnapshot, TemplateReference};
+use isoplane_contracts::{
+    identity::{HostGrant, Revision},
+    lifecycle::TemplateReference,
+};
 #[cfg(any(unix, test))]
 use isoplane_providers::application_secret_source::valid_destination;
 #[cfg(unix)]
 use isoplane_providers::application_secret_source::GuestSettings;
 use isoplane_providers::application_secret_source::InvalidSettings;
+use isoplane_providers::application_secret_source::{SettingsError, SettingsSnapshot};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -96,24 +100,43 @@ pub(super) struct Input {
     pub(super) allowed_destinations: Vec<SocketAddr>,
 }
 
-/// Only a deployment producer holds source paths. Opening the store does
-/// not read siblings or access an existing deployment's source again.
-pub(super) struct SettingsReader {
-    #[cfg(unix)]
+/// A reader is bound once. Only a producer's reader has operations
+/// that can reach declared source paths.
+pub(super) struct SettingsReader<Access = RevisionInput>(Access);
+
+#[cfg(unix)]
+pub(super) struct Sources {
     owner: String,
-    #[cfg(unix)]
     entries: Vec<ApplicationSettings>,
 }
 
+pub(super) enum RevisionInput {
+    Frozen {
+        settings: SettingsSnapshot,
+        session_owner: Option<String>,
+    },
+    #[cfg(unix)]
+    Sealed(std::sync::Arc<super::envelope::Installed>),
+}
+
 impl SettingsReader {
-    pub(super) fn read(
-        binding: &Binding,
-        revision: &Revision,
-    ) -> Result<SettingsSnapshot, SettingsError> {
-        let settings = match binding {
-            Binding::Frozen { settings, .. } => settings,
+    pub(super) fn frozen(settings: SettingsSnapshot, session_owner: Option<String>) -> Self {
+        Self(RevisionInput::Frozen {
+            settings,
+            session_owner,
+        })
+    }
+
+    #[cfg(unix)]
+    pub(super) fn sealed(installed: std::sync::Arc<super::envelope::Installed>) -> Self {
+        Self(RevisionInput::Sealed(installed))
+    }
+
+    pub(super) fn read(&self, revision: &Revision) -> Result<SettingsSnapshot, SettingsError> {
+        let settings = match &self.0 {
+            RevisionInput::Frozen { settings, .. } => settings,
             #[cfg(unix)]
-            Binding::Sealed(_) => return Err(SettingsError::Denied),
+            RevisionInput::Sealed(_) => return Err(SettingsError::Denied),
         };
         if settings.revision().app != revision.app {
             return Err(SettingsError::Denied);
@@ -125,13 +148,13 @@ impl SettingsReader {
     }
 
     pub(super) async fn host_grant(
-        binding: &Binding,
+        &self,
         revision: &Revision,
         receipt: &TemplateReference,
     ) -> Result<HostGrant, SettingsError> {
-        match binding {
+        match &self.0 {
             #[cfg(unix)]
-            Binding::Sealed(installed) => {
+            RevisionInput::Sealed(installed) => {
                 let installed = installed.clone();
                 let receipt = receipt.clone();
                 let revision = revision.clone();
@@ -139,7 +162,7 @@ impl SettingsReader {
                     .await
                     .map_err(|_| SettingsError::Unavailable)?
             }
-            Binding::Frozen {
+            RevisionInput::Frozen {
                 session_owner: Some(owner),
                 settings,
             } => {
@@ -147,29 +170,30 @@ impl SettingsReader {
                 grant.verify(owner, receipt)?;
                 Ok(grant)
             }
-            Binding::Frozen { .. } => Err(SettingsError::Denied),
+            RevisionInput::Frozen { .. } => Err(SettingsError::Denied),
         }
     }
 }
 
 #[cfg(unix)]
-impl SettingsReader {
+impl SettingsReader<Sources> {
     pub(super) fn configured(sources: ValidatedSources<'_>) -> Self {
-        Self {
+        Self(Sources {
             owner: sources.owner.to_owned(),
             entries: sources.entries.to_vec(),
-        }
+        })
     }
 
     pub(super) fn owner(&self) -> &str {
-        &self.owner
+        &self.0.owner
     }
 
     pub(super) fn source(&self, owner: PrivateSource<'_>) -> Result<Input, SourceError> {
-        if owner.tenant != self.owner || owner.application.trim().is_empty() {
+        if owner.tenant != self.0.owner || owner.application.trim().is_empty() {
             return Err(SourceError::Owner);
         }
         let entry = self
+            .0
             .entries
             .iter()
             .find(|entry| entry.application == owner.application);
