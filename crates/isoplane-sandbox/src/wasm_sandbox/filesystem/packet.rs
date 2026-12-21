@@ -35,15 +35,7 @@ impl<'a, M: Memory> FileRequest<'a, M> {
                 "filesystem argument count mismatch",
             ));
         }
-        let mut arguments = [0; MAX_ARGUMENTS];
-        let mut packet = [0; MAX_ARGUMENTS * 8];
-        let input = &mut packet[..count as usize * 8];
-        memory
-            .read(pointer, input)
-            .map_err(|_| AbiFault::InvalidMemory("filesystem arguments outside linear memory"))?;
-        for (slot, word) in arguments.iter_mut().zip(input.as_chunks::<8>().0) {
-            *slot = u64::from_le_bytes(*word);
-        }
+        let arguments = memory.arguments(pointer, count)?;
         Ok(Self {
             memory,
             definition,
@@ -410,12 +402,12 @@ mod tests {
             Ok(())
         }
 
-        fn read(&mut self, pointer: u32, bytes: &mut [u8]) -> Result<()> {
+        fn read(&mut self, pointer: u32, bytes: &mut [u8]) -> Result<(), AbiFault> {
             let start = pointer as usize;
             let source = self
                 .bytes
                 .get(start..start + bytes.len())
-                .ok_or_else(|| anyhow::anyhow!("read outside flat memory"))?;
+                .ok_or(AbiFault::InvalidMemory("read outside flat memory"))?;
             bytes.copy_from_slice(source);
             Ok(())
         }

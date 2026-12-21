@@ -48,7 +48,22 @@ pub(in crate::wasm_sandbox) trait Memory {
     /// Preflight the complete output before any allocation or cursor change.
     fn check(&mut self, ptr: u32, len: usize) -> Result<(), AbiFault>;
     /// Copy bytes from guest memory, rejecting out-of-bounds addresses.
-    fn read(&mut self, pointer: u32, bytes: &mut [u8]) -> Result<()>;
+    fn read(&mut self, pointer: u32, bytes: &mut [u8]) -> Result<(), AbiFault>;
+    /// Native and filesystem packets carry the same little-endian words.
+    /// The caller has already matched the argument count against its registry.
+    fn arguments<const N: usize>(
+        &mut self,
+        pointer: u32,
+        count: u32,
+    ) -> Result<[u64; N], AbiFault> {
+        let mut words = [[0; 8]; N];
+        let input = words
+            .get_mut(..count as usize)
+            .ok_or(AbiFault::InvalidStatus("too many guest arguments"))?;
+        self.read(pointer, input.as_flattened_mut())?;
+        Ok(words.map(u64::from_le_bytes))
+    }
+
     /// Copy bytes into guest memory, rejecting out-of-bounds addresses.
     fn write(&mut self, pointer: u32, bytes: &[u8]) -> Result<()>;
     /// Allocate guest memory aligned to at least four bytes.
@@ -104,6 +119,16 @@ impl<'a> ImportContext<'a> {
         Ok(self.exports()?.linear)
     }
 
+    /// A guest can grow memory on its next call. Keep the view inside this borrow.
+    pub(in crate::wasm_sandbox) fn bytes(
+        &self,
+        pointer: u32,
+        length: usize,
+    ) -> Result<&[u8], AbiFault> {
+        let data = self.memory()?.data(&self.caller);
+        Ok(&data[region(pointer as usize, length, data.len())?])
+    }
+
     /// Split the store and its checked byte range. Neither borrow can survive
     /// another guest call or asynchronous suspension.
     pub(in crate::wasm_sandbox) fn window(
@@ -123,9 +148,8 @@ impl Memory for ImportContext<'_> {
         Ok(())
     }
 
-    fn read(&mut self, pointer: u32, bytes: &mut [u8]) -> Result<()> {
-        let data = self.memory()?.data(&self.caller);
-        bytes.copy_from_slice(&data[region(pointer as usize, bytes.len(), data.len())?]);
+    fn read(&mut self, pointer: u32, bytes: &mut [u8]) -> Result<(), AbiFault> {
+        bytes.copy_from_slice(self.bytes(pointer, bytes.len())?);
         Ok(())
     }
 
