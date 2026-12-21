@@ -22,12 +22,18 @@ pub(in crate::execution_engine) trait PollAccount: Send + Sync {
 }
 
 /// Operations and their children follow this scope; an active poll retains its owner.
-#[derive(Clone, Default)]
+#[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-util"), derive(Default))]
 pub(in crate::execution_engine) struct Attribution(Arc<Mutex<Option<Weak<dyn PollAccount>>>>);
 
 impl Attribution {
-    pub(in crate::execution_engine) fn set(&self, observer: Arc<dyn PollAccount>) {
-        *self.0.lock() = Some(Arc::downgrade(&observer));
+    pub(in crate::execution_engine) fn new<T: PollAccount + 'static>(owner: &Arc<T>) -> Self {
+        let account: Weak<dyn PollAccount> = Arc::<T>::downgrade(owner);
+        Self(Arc::new(Mutex::new(Some(account))))
+    }
+
+    pub(super) fn transfer<T: PollAccount + 'static>(&self, owner: &Arc<T>) {
+        *self.0.lock() = Some(Arc::<T>::downgrade(owner));
     }
 
     fn begin_poll<'a>(&self, meters: &'a ApplicationUsage) -> Result<PollUsage<'a>, PollBlocked> {
@@ -149,9 +155,7 @@ mod tests {
             None,
             Default::default(),
         ));
-        let observer: Arc<dyn PollAccount> = background.clone();
-        let attribution = Attribution::default();
-        attribution.set(observer.clone());
+        let attribution = Attribution::new(&background);
         let task = TaskUsage::new(Arc::new(ApplicationUsage::new()), attribution);
         let ran = std::cell::Cell::new(0);
         let attempt = || {
@@ -166,7 +170,6 @@ mod tests {
         background.retire();
         attempt();
         assert_eq!(ran.get(), 1, "a retired owner cannot join a poll");
-        drop(observer);
         drop(background);
         attempt();
         assert_eq!(ran.get(), 1, "an expired owner cannot join a poll");
@@ -176,9 +179,7 @@ mod tests {
     fn child_tasks_keep_attribution_after_the_parent_finishes() {
         let meters = Arc::new(ApplicationUsage::new());
         let observed = Arc::new(Observed::default());
-        let attribution = Attribution::default();
-        let observer: Arc<dyn PollAccount> = observed.clone();
-        attribution.set(observer.clone());
+        let attribution = Attribution::new(&observed);
         let task = TaskUsage::new(meters.clone(), attribution);
         let mut child = None;
         let mut parent = Box::pin(task.measure(async {
@@ -207,9 +208,7 @@ mod tests {
     fn only_active_polls_are_measured_and_cancellation_releases_the_task() {
         let meters = Arc::new(ApplicationUsage::new());
         let observed = Arc::new(Observed::default());
-        let attribution = Attribution::default();
-        let observer: Arc<dyn PollAccount> = observed.clone();
-        attribution.set(observer.clone());
+        let attribution = Attribution::new(&observed);
         let task = TaskUsage::new(meters.clone(), attribution);
         let mut future = Box::pin(task.measure(std::future::pending()));
         let mut context = Context::from_waker(Waker::noop());

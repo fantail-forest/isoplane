@@ -214,6 +214,7 @@ impl GenerationAccounting {
 /// all of its dispatch rights and response handles have already gone.
 pub(super) struct ExecutionAccounting {
     source: Arc<GenerationAccounting>,
+    attribution: std::sync::OnceLock<reactor::Attribution>,
     work: ExecutionWork,
     token: DispatchToken,
     dispatch_id: DispatchId,
@@ -238,6 +239,7 @@ impl ExecutionAccounting {
             version=%revision.version,dispatch_id=record.dispatch_id.number(),dispatch_token=token.sequence(),
             dispatch_kind=record.kind.label(),instance=tracing::field::Empty);
         Ok(Self {
+            attribution: Default::default(),
             started_ns: source.timestamp(),
             source,
             work,
@@ -248,6 +250,23 @@ impl ExecutionAccounting {
             subscriber: tracing::dispatcher::get_default(Clone::clone),
             budget,
         })
+    }
+
+    /// All jobs and their children share one binding. A later request for
+    /// attribution cannot move a transferred operation back to the request.
+    pub(super) fn attribution<T: reactor::PollAccount + 'static>(
+        &self,
+        owner: &Arc<T>,
+    ) -> reactor::Attribution {
+        self.attribution
+            .get_or_init(|| reactor::Attribution::new(owner))
+            .clone()
+    }
+
+    pub(super) fn transfer_polls<T: reactor::PollAccount + 'static>(&self, retained: &Arc<T>) {
+        if let Some(binding) = self.attribution.get() {
+            binding.transfer(retained);
+        }
     }
 
     pub(super) fn dispatch_id(&self) -> DispatchId {

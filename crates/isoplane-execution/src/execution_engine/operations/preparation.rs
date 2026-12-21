@@ -32,12 +32,9 @@ impl PreparationReceiver {
     ) -> Result<Self, CaptureError> {
         let wake = Arc::new(Notify::new());
         let polls = Arc::new(PreparationPolls::default());
-        let observer: Arc<dyn PollAccount> = polls.clone();
-        let attribution = Attribution::default();
-        attribution.set(observer.clone());
         let usage = TaskUsage::new(
             Arc::new(crate::execution_engine::accounting::ApplicationUsage::new()),
-            attribution,
+            Attribution::new(&polls),
         );
         let instance = id.instance();
         let account = operations.open(

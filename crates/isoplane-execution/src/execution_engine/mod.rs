@@ -295,7 +295,7 @@ impl ExecutionEngine {
             cfg,
             services,
             capacity,
-            observer,
+            accounting::ExecutionReports::new(observer),
             EngineSource::Registered(images),
         )
     }
@@ -311,7 +311,13 @@ impl ExecutionEngine {
     ) -> Result<Arc<Self>, EngineStartError> {
         cfg.slice_wall_ms_cap = DEBUG_BUDGET_MS;
         cfg.validate()?;
-        Self::launch(cfg, services, capacity, observer, EngineSource::Debug)
+        Self::launch(
+            cfg,
+            services,
+            capacity,
+            accounting::ExecutionReports::new(observer),
+            EngineSource::Debug,
+        )
     }
 
     /// Consume a session capability and register one module on its dedicated debug engine.
@@ -329,18 +335,12 @@ impl ExecutionEngine {
         cfg: ExecutionConfig,
         services: Arc<OperationServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
-        observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
+        reports: accounting::ExecutionReports,
         source: EngineSource,
     ) -> Result<Arc<Self>, EngineStartError> {
         let sweep =
             (!source.debug_only()).then(|| Duration::from_millis(cfg.sweep_interval_ms.max(1)));
-        let executor = Self::assemble(
-            cfg,
-            services,
-            capacity,
-            accounting::ExecutionReports(observer),
-            source,
-        )?;
+        let executor = Self::assemble(cfg, services, capacity, reports, source)?;
         executor
             .scheduler
             .start_workers()
@@ -364,7 +364,7 @@ impl ExecutionEngine {
             cfg,
             services,
             capacity,
-            accounting::ExecutionReports::default().0,
+            accounting::ExecutionReports::default(),
             EngineSource::Isolated,
         )
     }

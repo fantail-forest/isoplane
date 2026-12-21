@@ -359,7 +359,7 @@ fn contended(depth: usize) -> (Arc<ExecutionEngine>, Arc<Contended>) {
         },
         services(),
         capacity.clone(),
-        crate::execution_engine::accounting::ExecutionReports::default().0,
+        crate::execution_engine::accounting::ExecutionReports::default(),
         EngineSource::Isolated,
     )
     .unwrap();
@@ -458,7 +458,7 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
         config,
         services(),
         capacity,
-        accounting::ExecutionReports(Arc::new(sender)),
+        accounting::ExecutionReports::new(Arc::new(sender)),
         EngineSource::Isolated,
     )
     .unwrap();
@@ -549,7 +549,7 @@ async fn panicking_observers_cannot_change_admission_or_settlement() {
         config,
         services(),
         capacity,
-        Arc::new(Broken),
+        accounting::ExecutionReports::new(Arc::new(Broken)),
         EngineSource::Isolated,
     )
     .unwrap();
@@ -1092,7 +1092,7 @@ async fn terminal_reporting_follows_store_release_and_precedes_return_of_the_per
         config,
         services(),
         capacity,
-        accounting::ExecutionReports(observer.clone()),
+        accounting::ExecutionReports::new(observer.clone()),
         EngineSource::Isolated,
     )
     .unwrap();

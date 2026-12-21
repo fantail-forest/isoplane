@@ -4,11 +4,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Clone)]
-pub(in crate::execution_engine) struct ExecutionReports(
-    pub(in crate::execution_engine) Arc<dyn ExecutionObserver>,
-);
+pub(in crate::execution_engine) struct ExecutionReports(Arc<dyn ExecutionObserver>);
 
 impl ExecutionReports {
+    pub(in crate::execution_engine) fn new(observer: Arc<dyn ExecutionObserver>) -> Self {
+        Self(observer)
+    }
+
     /// A failing observer cannot turn successful execution into a host
     /// failure. The provider counts refusals at its own intake.
     pub(in crate::execution_engine) fn publish(

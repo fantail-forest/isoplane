@@ -190,8 +190,7 @@ impl InstanceExecution {
             idle,
         ));
         let retained = operations.as_ref().and_then(|account| {
-            let attribution = Attribution::default();
-            attribution.set(background.clone());
+            let attribution = Attribution::new(&background);
             let turn = Arc::downgrade(&background);
             account.retained(turn, attribution)
         });

@@ -538,14 +538,12 @@ mod tests {
     }
     #[tokio::test(start_paused = true)]
     async fn background_reactor_polls_wait_for_credit_and_resume_on_a_donation() {
-        use crate::execution_engine::accounting::reactor::{Attribution, PollAccount, TaskUsage};
+        use crate::execution_engine::accounting::reactor::{Attribution, TaskUsage};
         use std::future::{poll_fn, Future};
         use std::task::{Context, Poll, Waker};
         let pool = Arc::new(BackgroundWork::new(InstanceId(1), None, Default::default()));
         pool.charge(Duration::from_secs(6));
-        let attribution = Attribution::default();
-        let observer: Arc<dyn PollAccount> = pool.clone();
-        attribution.set(observer.clone());
+        let attribution = Attribution::new(&pool);
         let meters = Arc::new(crate::execution_engine::accounting::ApplicationUsage::new());
         let polls = std::cell::Cell::new(0);
         let mut operation = Box::pin(TaskUsage::new(meters.clone(), attribution).measure(poll_fn(
