@@ -288,10 +288,10 @@ impl InstancePlatform {
         self.retained.clone()
     }
 
-    pub(in crate::wasm_sandbox::platform) fn context_for(
+    pub(in crate::wasm_sandbox::platform) fn context_for<'a>(
         &self,
-        owner: &DispatchScope,
-    ) -> Option<OperationContext> {
+        owner: &'a DispatchScope,
+    ) -> Option<&'a OperationContext> {
         let live = self.dispatches.lock();
         if live.closed
             || !(std::ptr::eq(owner, &*self.retained)
@@ -302,7 +302,7 @@ impl InstancePlatform {
         {
             return None;
         }
-        owner.operations.clone()
+        owner.operations.as_ref()
     }
 
     pub(in crate::wasm_sandbox::platform) fn begin_slice(&self) {
@@ -345,7 +345,7 @@ impl InstancePlatform {
 
     #[cfg(feature = "test-util")]
     pub fn test_context(&self, scope: &DispatchScope) -> Option<OperationContext> {
-        self.context_for(scope)
+        self.context_for(scope).cloned()
     }
 
     #[cfg(feature = "test-util")]

@@ -229,7 +229,7 @@ impl ReplyStream {
     pub(super) fn send_initial(
         self: &Arc<Self>,
         body: bytes::Bytes,
-        executor: super::OperationExecutor,
+        executor: &super::OperationExecutor,
     ) {
         if body.is_empty() {
             return;

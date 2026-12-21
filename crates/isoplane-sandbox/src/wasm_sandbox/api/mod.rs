@@ -157,6 +157,8 @@ mod context;
 pub(in crate::wasm_sandbox) use context::{NativeIo, NativeReactor};
 pub use context::{OperationContext, OperationServices};
 
+#[cfg(feature = "rust-guests")]
+pub(super) use context::Registration;
 pub(super) use context::{Operation, OperationExecutor, ReactorWork};
 pub use operation::{OperationValue, ReadReservation, ResultDelivery};
 

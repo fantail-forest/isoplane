@@ -1,16 +1,17 @@
 use super::{OutboundBody, OutboundResponse};
 use crate::wasm_sandbox::{
     api::{
-        FetchError, Operation, OperationError, OperationResult, OperationValue, ReadReservation,
-        ResponseBody, ResultDelivery, RetainedBytes,
+        FetchError, HttpTransport, Operation, OperationError, OperationResult, OperationValue,
+        ReadReservation, Registration, ResponseBody, ResultDelivery, RetainedBytes,
     },
-    network::{ConnectionOwner, DenyReason, NetworkError},
+    network::{ConnectionOwner, DenyReason, NetworkError, NetworkLifetime, OutboundConnections},
     resources::{BodyClaim, BodyHandle, GuestResourceTable, ResourceError},
 };
 use isoplane_contracts::guest::{
     calls::FetchRequest,
     result::{BodyChunk, FetchResponse},
 };
+use std::sync::Arc;
 
 struct PendingFetch {
     request: FetchRequest<bytes::Bytes>,
@@ -93,19 +94,26 @@ impl<T: serde::Serialize> Delivery<T> {
 pub(in crate::wasm_sandbox) struct OutboundHttp<'a> {
     owner: &'a ConnectionOwner,
     resources: &'a GuestResourceTable,
+    connections: &'a OutboundConnections,
 }
 
 impl<'a> OutboundHttp<'a> {
     pub(in crate::wasm_sandbox) fn new(
         owner: &'a ConnectionOwner,
         resources: &'a GuestResourceTable,
+        connections: &'a OutboundConnections,
     ) -> Self {
-        Self { owner, resources }
+        Self {
+            owner,
+            resources,
+            connections,
+        }
     }
 
     pub(in crate::wasm_sandbox) fn fetch(
         &self,
-        operation: Operation,
+        operation: Operation<'_>,
+        transport: Arc<dyn HttpTransport>,
         request: FetchRequest,
         budget: RetainedBytes,
     ) {
@@ -119,8 +127,10 @@ impl<'a> OutboundHttp<'a> {
             Err(error) => return operation.settle(Err(FetchError::from(error).into())),
         };
         let attachment = claim.attachment();
+        let connections = self.connections.clone();
         let task = operation.spawn(move |completion| async move {
-            let response = Self::request(&completion, owner, pending, claim).await;
+            let response =
+                Self::request(&connections, transport.as_ref(), owner, pending, claim).await;
             if let Err(FetchError::Denied(reason)) = &response {
                 tracing::warn!(%reason, "egress denied");
             }
@@ -134,21 +144,20 @@ impl<'a> OutboundHttp<'a> {
     }
 
     async fn request(
-        operation: &Operation,
+        connections: &OutboundConnections,
+        transport: &dyn HttpTransport,
         owner: ConnectionOwner,
         pending: PendingFetch,
         claim: BodyClaim,
     ) -> Result<Delivery<FetchResponse>, FetchError> {
         let PendingFetch { request, metadata } = pending;
-        let context = operation.connections();
-        let transport = operation.http().ok_or(FetchError::Cancelled)?;
         let (destination, request) = super::destination::prepare(request)?;
-        let connection = context.pin(owner, destination).await?;
+        let connection = connections.pin(owner, destination).await?;
         let OutboundResponse {
             status,
             headers,
             body,
-        } = context
+        } = connections
             .lifetime()
             .guard(transport.send(connection, request))
             .await??;
@@ -168,15 +177,21 @@ impl<'a> OutboundHttp<'a> {
         })
     }
 
-    pub(in crate::wasm_sandbox) fn read(&self, operation: Operation, handle: BodyHandle, max: u32) {
+    pub(in crate::wasm_sandbox) fn read(
+        &self,
+        operation: Operation<'_>,
+        handle: BodyHandle,
+        max: u32,
+    ) {
         let borrowed = self.resources.read_body(self.owner.instance(), handle);
         let (claim, body) = match borrowed {
             Ok(read) => read,
             Err(error) => return operation.settle(Err(FetchError::from(error).into())),
         };
         let attachment = claim.attachment();
+        let lifetime = self.connections.lifetime().clone();
         let task = operation.spawn(move |completion| async move {
-            match Self::chunk(&completion, claim, body, max as usize).await {
+            match Self::chunk(&completion, &lifetime, claim, body, max as usize).await {
                 Ok((space, chunk)) => {
                     space.complete(chunk.encode());
                 }
@@ -189,13 +204,13 @@ impl<'a> OutboundHttp<'a> {
     }
 
     async fn chunk(
-        operation: &Operation,
+        operation: &Registration,
+        lifetime: &NetworkLifetime,
         claim: BodyClaim,
         mut body: Box<dyn ResponseBody>,
         max: usize,
     ) -> Result<(Box<dyn ReadReservation>, Delivery<BodyChunk>), OperationError> {
         // A quiet peer must not monopolize the instance's result budget.
-        let lifetime = operation.connections().lifetime();
         let available = lifetime
             .guard(body.available())
             .await

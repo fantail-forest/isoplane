@@ -7,6 +7,8 @@ use isoplane_contracts::identity::InstanceId;
 use std::sync::Arc;
 
 mod registration;
+#[cfg(feature = "rust-guests")]
+pub(in crate::wasm_sandbox) use registration::Registration;
 pub(in crate::wasm_sandbox) use registration::{Operation, ReactorWork};
 
 /// A serving host binds its network once. All dispatches on that host
@@ -170,8 +172,22 @@ impl OperationContext {
         self.operations.clone()
     }
 
-    pub(in crate::wasm_sandbox) fn into_executor(self) -> OperationExecutor {
-        self.executor
+    pub(in crate::wasm_sandbox) fn executor(&self) -> &OperationExecutor {
+        &self.executor
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub(in crate::wasm_sandbox) fn pending_deadlines(&self) -> usize {
+        self.operations.pending_deadlines()
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub(in crate::wasm_sandbox) fn http(&self) -> Option<Arc<dyn super::HttpTransport>> {
+        self.http.clone()
+    }
+
+    pub(in crate::wasm_sandbox) fn connections(&self) -> &OutboundConnections {
+        &self.connections
     }
 }
 
@@ -204,10 +220,10 @@ impl NativeReactor<'_> {
 
     #[cfg(feature = "rust-guests")]
     pub fn pending_deadlines(&self) -> usize {
-        self.0.operations.pending_deadlines()
+        self.0.pending_deadlines()
     }
 
     pub fn connections(&self) -> &OutboundConnections {
-        &self.0.connections
+        self.0.connections()
     }
 }

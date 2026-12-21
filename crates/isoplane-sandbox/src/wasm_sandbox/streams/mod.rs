@@ -157,7 +157,7 @@ impl RequestStreams {
         self.replies.lock().finish(*handle)
     }
 
-    pub(super) fn begin_read(exchange: &Exchange, operation: Operation, requested: i32) {
+    pub(super) fn begin_read(exchange: &Exchange, operation: Operation<'_>, requested: i32) {
         let Some(max) = requested
             .try_into()
             .ok()
@@ -208,7 +208,7 @@ impl RequestStreams {
     pub(super) fn write(
         &self,
         exchange: &Exchange,
-        operation: Operation,
+        operation: Operation<'_>,
         handle: &ResponseHandle,
         payload: &[u8],
     ) {
@@ -251,7 +251,7 @@ impl RequestStreams {
         exchange: &Exchange,
         cancellation_observed: bool,
         payload: &[u8],
-        executor: Option<OperationExecutor>,
+        executor: Option<&OperationExecutor>,
     ) -> Result<ResponseHandle, ResponseError> {
         let stream = exchange.reply();
         let mut responses = self.replies.lock();

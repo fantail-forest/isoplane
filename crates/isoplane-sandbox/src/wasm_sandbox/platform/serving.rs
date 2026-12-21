@@ -47,8 +47,13 @@ impl ServingPlatform {
         }
     }
 
-    fn native_context(&self) -> Option<OperationContext> {
-        self.platform.context_for(&*self.native_dispatch()?)
+    #[cfg(feature = "rust-guests")]
+    fn outbound<'a>(&'a self, context: &'a OperationContext) -> OutboundHttp<'a> {
+        OutboundHttp::new(
+            self.platform.connection_owner(),
+            &self.platform.resources,
+            context.connections(),
+        )
     }
 
     fn request_turn(&self, dispatch: DispatchId) -> Option<OperationId> {
@@ -69,7 +74,7 @@ impl ServingPlatform {
         &self,
         owner: Option<Arc<DispatchScope>>,
         kind: OperationKind,
-        start: impl FnOnce(Operation, &DispatchScope),
+        start: impl FnOnce(Operation<'_>, &DispatchScope, &OperationContext),
     ) -> Option<OperationId> {
         let owner = owner?;
         let context = self.platform.context_for(&owner)?;
@@ -87,7 +92,7 @@ impl ServingPlatform {
         if self.work_cancelled(&owner) {
             operation.settle(Err(OperationError::Cancelled));
         } else {
-            start(operation, &owner);
+            start(operation, &owner, context);
         }
         Some(id)
     }
@@ -111,8 +116,9 @@ impl PlatformServices for ServingPlatform {
         prepared: &isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<(), crate::wasm_sandbox::api::BindingError> {
         let now = self
-            .native_context()
-            .as_ref()
+            .native_dispatch()
+            .as_deref()
+            .and_then(|owner| self.platform.context_for(owner))
             .map_or_else(tokio::time::Instant::now, OperationContext::reactor_now);
         self.platform.resources.restore_prepared(prepared, now).map_err(|error| {
             tracing::warn!(tenant = %self.platform.tenant(), instance = %self.platform.instance(), %error, "prepared native resources refused");
@@ -172,7 +178,7 @@ impl PlatformServices for ServingPlatform {
         super::native::apply(
             &self.platform.resources,
             request,
-            NativeIo::bind(self.platform.connection_owner(), context.as_ref()),
+            NativeIo::bind(self.platform.connection_owner(), context),
         )
     }
 
@@ -185,7 +191,7 @@ impl PlatformServices for ServingPlatform {
                 self.platform
                     .dispatch(DispatchId::from_number(call.scalars[1])),
                 OperationKind::UploadRead,
-                |operation, owner| {
+                |operation, owner, _| {
                     RequestStreams::begin_read(owner.exchange(), operation, call.scalars[0] as i32)
                 },
             ),
@@ -195,19 +201,23 @@ impl PlatformServices for ServingPlatform {
                 let owner = streams
                     .owner(&handle)
                     .and_then(|id| self.platform.dispatch(id));
-                self.launch(owner, OperationKind::ResponseWrite, |operation, owner| {
-                    streams.write(owner.exchange(), operation, &handle, call.payload)
-                })
+                self.launch(
+                    owner,
+                    OperationKind::ResponseWrite,
+                    |operation, owner, _| {
+                        streams.write(owner.exchange(), operation, &handle, call.payload)
+                    },
+                )
             }
             #[cfg(feature = "rust-guests")]
             HostImport::ClockDeadlineIn => self.launch(
                 Some(self.platform.current()),
                 OperationKind::Deadline,
-                |operation, _| {
+                |operation, _, context| {
                     let now = match self
                         .platform
                         .resources
-                        .timer_start(operation.pending_deadlines())
+                        .timer_start(context.pending_deadlines())
                     {
                         Ok(start) => start,
                         Err(error) => return operation.settle(Err(error)),
@@ -228,7 +238,7 @@ impl PlatformServices for ServingPlatform {
             HostImport::HttpFetch => self.launch(
                 Some(self.platform.current()),
                 OperationKind::Fetch,
-                |operation, _| {
+                |operation, _, context| {
                     let Some(req) =
                         self.decode::<isoplane_contracts::guest::calls::FetchRequest>(call.payload)
                     else {
@@ -236,21 +246,27 @@ impl PlatformServices for ServingPlatform {
                             "malformed fetch request".into(),
                         )));
                     };
-                    OutboundHttp::new(self.platform.connection_owner(), &self.platform.resources)
-                        .fetch(operation, req, self.platform.outbound_buffers())
+                    let Some(transport) = context.http() else {
+                        return operation.settle(Err(OperationError::Cancelled));
+                    };
+                    self.outbound(context).fetch(
+                        operation,
+                        transport,
+                        req,
+                        self.platform.outbound_buffers(),
+                    )
                 },
             ),
             #[cfg(feature = "rust-guests")]
             HostImport::HttpBodyRead => self.launch(
                 Some(self.platform.current()),
                 OperationKind::BodyRead,
-                |operation, _| {
-                    OutboundHttp::new(self.platform.connection_owner(), &self.platform.resources)
-                        .read(
-                            operation,
-                            BodyHandle(call.scalars[0] as u32),
-                            call.scalars[1] as u32,
-                        )
+                |operation, _, context| {
+                    self.outbound(context).read(
+                        operation,
+                        BodyHandle(call.scalars[0] as u32),
+                        call.scalars[1] as u32,
+                    )
                 },
             ),
             _ => {
@@ -368,11 +384,11 @@ impl ServingPlatform {
         self.platform.instance()
     }
     pub(super) fn test_native_io<T>(&self, call: impl FnOnce(NativeIo<'_>) -> T) -> T {
-        let context = self.native_context();
-        call(NativeIo::bind(
-            self.platform.connection_owner(),
-            context.as_ref(),
-        ))
+        let owner = self.native_dispatch();
+        let context = owner
+            .as_deref()
+            .and_then(|scope| self.platform.context_for(scope));
+        call(NativeIo::bind(self.platform.connection_owner(), context))
     }
 }
 
@@ -400,7 +416,7 @@ impl ServingPlatform {
             payload,
             self.platform
                 .context_for(&dispatch)
-                .map(OperationContext::into_executor),
+                .map(OperationContext::executor),
         ) {
             Ok(handle) => i64::from(handle.number()),
             Err(error) => self.response_refused(owner, error),

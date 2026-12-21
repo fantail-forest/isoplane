@@ -8,33 +8,24 @@ use crate::wasm_sandbox::api::{
 use std::{future::Future, sync::Arc};
 use tokio::task::AbortHandle;
 
+/// What a spawned job can do after leaving the guest call. Only this
+/// ticket can receive its result or supply a reservation for a read.
 #[derive(Clone)]
-struct Registration {
+pub(in crate::wasm_sandbox) struct Registration {
     ticket: OperationTicket,
     receiver: Arc<dyn OperationCompletion>,
 }
 
 impl Registration {
-    fn open(
-        receiver: Arc<dyn OperationCompletion>,
-        kind: OperationKind,
-    ) -> Result<Self, OperationError> {
-        let ticket = receiver.register(kind)?;
-        Ok(Self { ticket, receiver })
-    }
-
-    fn spawn(
-        &self,
-        executor: &OperationExecutor,
-        task: impl Future<Output = ()> + Send + 'static,
-    ) -> AbortHandle {
-        let handle = executor.spawn(task);
-        self.receiver.attach(self.ticket, handle.clone());
-        handle
-    }
-
-    fn ready(&self, result: OperationResult) {
+    pub(in crate::wasm_sandbox) fn settle(self, result: OperationResult) {
         self.receiver.ready(self.ticket, result);
+    }
+
+    pub(in crate::wasm_sandbox) async fn reserve_read(
+        &self,
+        available: usize,
+    ) -> Result<Box<dyn ReadReservation>, OperationError> {
+        self.receiver.reserve_read(self.ticket, available).await
     }
 
     fn pending(&self) -> bool {
@@ -42,30 +33,24 @@ impl Registration {
     }
 }
 
-/// A launch consumes the supplied context. The resulting operation can
-/// report only against its own registration.
-pub(in crate::wasm_sandbox) struct Operation {
+/// The guest call borrows its executor only until it launches or settles.
+pub(in crate::wasm_sandbox) struct Operation<'a> {
     registration: Registration,
-    executor: OperationExecutor,
-    #[cfg(feature = "rust-guests")]
-    connections: super::OutboundConnections,
-    #[cfg(feature = "rust-guests")]
-    http: Option<Arc<dyn crate::wasm_sandbox::api::HttpTransport>>,
+    executor: &'a OperationExecutor,
 }
 
-impl Operation {
+impl<'a> Operation<'a> {
     pub(in crate::wasm_sandbox) fn begin(
-        context: OperationContext,
+        context: &'a OperationContext,
         kind: OperationKind,
     ) -> Result<Self, OperationError> {
-        let registration = Registration::open(context.operations, kind)?;
+        let ticket = context.operations.register(kind)?;
         Ok(Self {
-            registration,
-            executor: context.executor,
-            #[cfg(feature = "rust-guests")]
-            connections: context.connections,
-            #[cfg(feature = "rust-guests")]
-            http: context.http,
+            registration: Registration {
+                ticket,
+                receiver: context.operations.clone(),
+            },
+            executor: &context.executor,
         })
     }
 
@@ -74,41 +59,19 @@ impl Operation {
     }
 
     pub(in crate::wasm_sandbox) fn settle(self, result: OperationResult) {
-        self.registration.ready(result);
+        self.registration.settle(result);
     }
 
     pub(in crate::wasm_sandbox) fn spawn<F: Future<Output = ()> + Send + 'static>(
         self,
-        start: impl FnOnce(Self) -> F,
+        start: impl FnOnce(Registration) -> F,
     ) -> AbortHandle {
-        let registration = self.registration.clone();
-        let executor = self.executor.clone();
-        registration.spawn(&executor, start(self))
-    }
-
-    pub(in crate::wasm_sandbox) async fn reserve_read(
-        &self,
-        available: usize,
-    ) -> Result<Box<dyn ReadReservation>, OperationError> {
-        let Registration { receiver, ticket } = &self.registration;
-        receiver.reserve_read(*ticket, available).await
-    }
-
-    #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox) fn pending_deadlines(&self) -> usize {
-        self.registration.receiver.pending_deadlines()
-    }
-
-    #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox) fn connections(&self) -> &super::OutboundConnections {
-        &self.connections
-    }
-
-    #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox) fn http(
-        &self,
-    ) -> Option<&dyn crate::wasm_sandbox::api::HttpTransport> {
-        self.http.as_deref()
+        let registration = self.registration;
+        let handle = self.executor.spawn(start(registration.clone()));
+        registration
+            .receiver
+            .attach(registration.ticket, handle.clone());
+        handle
     }
 }
 
@@ -125,8 +88,8 @@ impl ReactorWork {
         kind: OperationKind,
         work: impl Future<Output = bool> + Send + 'static,
     ) -> Result<Option<Self>, isoplane_contracts::guest::native_io::Error> {
-        let registration = match Registration::open(runtime.0.operations.clone(), kind) {
-            Ok(registration) => registration,
+        let operation = match Operation::begin(runtime.0, kind) {
+            Ok(operation) => operation,
             Err(OperationError::Quota) => return Ok(None),
             Err(_) => {
                 return Err(isoplane_contracts::guest::native_io::Error::InvalidState(
@@ -134,10 +97,10 @@ impl ReactorWork {
                 ))
             }
         };
-        let completion = registration.clone();
-        let task = registration.spawn(&runtime.0.executor, async move {
+        let registration = operation.registration.clone();
+        let task = operation.spawn(move |completion| async move {
             if completion.pending() && work.await {
-                completion.ready(Ok(OperationValue::default()));
+                completion.settle(Ok(OperationValue::default()));
             }
         });
         Ok(Some(Self { registration, task }))
