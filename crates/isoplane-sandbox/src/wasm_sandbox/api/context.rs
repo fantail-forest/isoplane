@@ -163,15 +163,6 @@ impl OperationContext {
         crate::wasm_sandbox::resources::reactor_now_on(&self.executor.reactor)
     }
 
-    #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox) fn pending_deadlines(&self) -> usize {
-        self.operations.pending_deadlines()
-    }
-
-    pub(in crate::wasm_sandbox) fn connections(&self) -> &OutboundConnections {
-        &self.connections
-    }
-
     #[cfg(feature = "test-util")]
     pub fn callbacks(&self) -> Arc<dyn OperationCompletion> {
         self.operations.clone()
@@ -185,13 +176,39 @@ impl OperationContext {
     }
 }
 
-pub trait ResourceOwner {
-    fn runtime(&self) -> Option<OperationContext>;
-    fn connection_owner(&self) -> &ConnectionOwner;
-    fn tenant(&self) -> &str {
-        self.connection_owner().tenant()
+/// Borrow the dispatch chosen at PAL entry for one nonblocking call.
+/// Only a registered job can carry work beyond the end of this borrow.
+#[derive(Clone, Copy)]
+pub(in crate::wasm_sandbox) struct NativeIo<'a> {
+    pub connection: &'a ConnectionOwner,
+    pub reactor: Option<NativeReactor<'a>>,
+}
+
+impl<'a> NativeIo<'a> {
+    pub fn bind(owner: &'a ConnectionOwner, dispatch: Option<&'a OperationContext>) -> Self {
+        Self {
+            connection: owner,
+            reactor: dispatch.map(NativeReactor),
+        }
     }
-    fn instance(&self) -> InstanceId {
-        self.connection_owner().instance()
+}
+
+/// A native job may register and await timers or socket readiness. It has
+/// no authority to signal the guest or discard another operation.
+#[derive(Clone, Copy)]
+pub(in crate::wasm_sandbox) struct NativeReactor<'a>(&'a OperationContext);
+
+impl NativeReactor<'_> {
+    pub fn now(&self) -> tokio::time::Instant {
+        self.0.reactor_now()
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub fn pending_deadlines(&self) -> usize {
+        self.0.operations.pending_deadlines()
+    }
+
+    pub fn connections(&self) -> &OutboundConnections {
+        &self.0.connections
     }
 }

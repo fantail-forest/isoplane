@@ -4,8 +4,8 @@
 use super::NativeRequest;
 use crate::wasm_sandbox::{
     api::{
-        task::OperationScope, CaptureError, OperationContext, PreparationCompletion,
-        PreparationConnections, PreparationId, PreparationNetwork, ResourceOwner,
+        task::OperationScope, CaptureError, NativeIo, OperationContext, PreparationCompletion,
+        PreparationConnections, PreparationId, PreparationNetwork,
     },
     network::{ConnectionOwner, ConnectionSettings, NetworkLifetime},
     resources::{GuestResourceTable, ResourceCount, ResourceLimits},
@@ -61,7 +61,11 @@ impl PreparationOperations {
     }
 
     pub(super) fn call(&self, request: NativeRequest) -> Result<Response, Error> {
-        super::native::apply(&self.resources, request, self)
+        super::native::apply(
+            &self.resources,
+            request,
+            NativeIo::bind(&self.owner, Some(&self.runtime)),
+        )
     }
 
     pub(super) fn finish(&self) -> Result<PreparedResources, Error> {
@@ -86,16 +90,12 @@ impl PreparationOperations {
     }
 
     #[cfg(feature = "test-util")]
+    pub fn callbacks(&self) -> Arc<dyn PreparationCompletion> {
+        self.completion.clone()
+    }
+
+    #[cfg(feature = "test-util")]
     pub fn prepared(&self) -> Result<PreparedResources, Error> {
         self.finish()
-    }
-}
-
-impl ResourceOwner for PreparationOperations {
-    fn runtime(&self) -> Option<OperationContext> {
-        Some(self.runtime.clone())
-    }
-    fn connection_owner(&self) -> &ConnectionOwner {
-        &self.owner
     }
 }

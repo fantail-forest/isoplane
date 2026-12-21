@@ -1,5 +1,5 @@
 use super::{Generation, Resource, ResourceCount, ResourceError, StreamFailure};
-use crate::wasm_sandbox::api::ResourceOwner;
+use crate::wasm_sandbox::api::NativeIo;
 use isoplane_contracts::guest::native_io::{Error, ResourceHandle, ResourceKind, Response};
 use std::any::Any;
 use std::net::IpAddr;
@@ -9,7 +9,7 @@ use std::net::IpAddr;
 pub(in crate::wasm_sandbox) trait Readiness: Any + Send {
     fn kind(&self) -> ResourceKind;
     fn ready(&self) -> Result<bool, Error>;
-    fn arm(&mut self, owner: &dyn ResourceOwner) -> Result<(), Error>;
+    fn arm(&mut self, owner: NativeIo<'_>) -> Result<(), Error>;
 }
 
 impl Resource {

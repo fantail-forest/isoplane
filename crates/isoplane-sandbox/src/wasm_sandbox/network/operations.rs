@@ -7,7 +7,7 @@ use super::{
     transfer::{Input, Output},
     OutboundConnections,
 };
-use crate::wasm_sandbox::{api::ResourceOwner, resources::GuestResourceTable};
+use crate::wasm_sandbox::{api::NativeIo, resources::GuestResourceTable};
 use isoplane_contracts::guest::native_io::{
     AddressFamily, ByteCount, Error, KeepAliveChange, ResourceHandle, Response, SocketBuffer,
 };
@@ -99,10 +99,10 @@ impl OutboundConnections {
     pub(in crate::wasm_sandbox) fn operate(
         table: &GuestResourceTable,
         request: SocketOperation,
-        owner: &dyn ResourceOwner,
+        owner: NativeIo<'_>,
     ) -> Result<Response, Error> {
         table.with_handles(
-            owner.instance(),
+            owner.connection.instance(),
             request.target(),
             |mut handles| match request {
                 SocketOperation::Resolve { network, name } => {
@@ -141,7 +141,7 @@ impl OutboundConnections {
                     Ok(result)
                 }
                 SocketOperation::Read { stream, length } => {
-                    match handles.borrow::<Input>(stream)?.read(length, owner) {
+                    match handles.borrow::<Input>(stream)?.try_read(length, owner) {
                         Ok(response) => Ok(response),
                         Err(error) => {
                             tracing::warn!(%error,"native stream read failed");
@@ -149,9 +149,9 @@ impl OutboundConnections {
                         }
                     }
                 }
-                SocketOperation::TrySend { pollables, bytes } => {
-                    handles.output::<Output>(&pollables)?.send(&bytes, owner)
-                }
+                SocketOperation::TrySend { pollables, bytes } => handles
+                    .output::<Output>(&pollables)?
+                    .try_send(&bytes, owner),
                 SocketOperation::NoDelay { socket, enabled } => handles
                     .borrow::<TcpSocket>(socket)?
                     .no_delay(enabled)

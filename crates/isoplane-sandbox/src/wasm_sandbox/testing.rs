@@ -8,7 +8,7 @@ pub use super::network::fixture::{ConnectedPeer, Output};
 pub use super::store::DebugProgram;
 pub use super::{
     admission::{ModuleAdmission, ENGINE_FEATURES},
-    api::{BindingError, GuestImport, InitializationBindings, PlatformServices, ResourceOwner},
+    api::{BindingError, GuestImport, InitializationBindings, PlatformServices},
     entry::clock::with_clock_failure,
     image::{
         checkpoint,

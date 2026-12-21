@@ -11,11 +11,10 @@ pub(super) use bodies::{BodyClaim, BodyHandle};
 
 pub(super) use access::{HandleAccess, Readiness};
 pub use limits::{GuestResourceLimits, ResourceCount, ResourceLimits};
-pub(super) use timers::reactor_now;
 pub use timers::reactor_now_on;
 use timers::{arm_timer, quantized, Timer};
 
-use crate::wasm_sandbox::api::ResourceOwner;
+use crate::wasm_sandbox::api::NativeIo;
 use isoplane_contracts::guest::native_io::PreparedResources;
 use isoplane_contracts::{
     guest::native_io::{DurationNanos, Error, ResourceHandle, ResourceKind, Response},
@@ -157,11 +156,11 @@ impl GuestResourceTable {
     #[cfg(feature = "rust-guests")]
     pub(super) fn timer_start(
         &self,
-        owner: &dyn ResourceOwner,
+        deadlines: usize,
     ) -> Result<Instant, crate::wasm_sandbox::api::OperationError> {
         let resources = self.generation.lock();
         // Includes the operation registered by the caller.
-        if resources.timers(owner) > isoplane_contracts::guest::native_io::MAX_TIMERS {
+        if resources.over_timer_limit(deadlines) {
             return Err(crate::wasm_sandbox::api::OperationError::Denied(format!(
                 "an instance holds at most {} timers",
                 isoplane_contracts::guest::native_io::MAX_TIMERS
@@ -173,9 +172,9 @@ impl GuestResourceTable {
     pub(super) fn apply(
         &self,
         request: HandleRequest,
-        owner: &dyn ResourceOwner,
+        owner: NativeIo<'_>,
     ) -> Result<Response, Error> {
-        self.with_handles(owner.instance(), request.target(), |access| {
+        self.with_handles(owner.connection.instance(), request.target(), |access| {
             access.0.apply(request, owner)
         })
     }
@@ -214,32 +213,22 @@ impl HandleRequest {
 }
 
 impl Generation {
-    /// The timers the instance holds against
-    /// [`isoplane_contracts::guest::native_io::MAX_TIMERS`]: its native timers and, for a
-    /// Rust guest, its pending `clock_deadline_in` futures.
-    #[cfg_attr(
-        not(feature = "rust-guests"),
-        expect(unused_variables, reason = "only a Rust guest holds deadline futures")
-    )]
-    fn timers(&self, bindings: &dyn ResourceOwner) -> usize {
-        let timers = self
-            .entries
+    /// Both native timers and pending Rust deadline operations draw from
+    /// the same instance limit. Include the operation being admitted once.
+    fn over_timer_limit(&self, pending: usize) -> bool {
+        self.entries
             .values()
             .filter(|resource| matches!(resource, Resource::Timer(_)))
-            .count();
-        #[cfg(feature = "rust-guests")]
-        let timers = timers
-            + bindings
-                .runtime()
-                .map_or(0, |runtime| runtime.pending_deadlines());
-        timers
+            .count()
+            .saturating_add(pending)
+            > isoplane_contracts::guest::native_io::MAX_TIMERS
     }
 
     /// The current slice's start. A caller that never began one, such as a
     /// test driving resources directly, gets a slice that begins now.
-    fn slice(&mut self, bindings: &dyn ResourceOwner) -> tokio::time::Instant {
-        *self.slice.get_or_insert_with(|| match bindings.runtime() {
-            Some(runtime) => reactor_now(&runtime),
+    fn slice(&mut self, bindings: NativeIo<'_>) -> tokio::time::Instant {
+        *self.slice.get_or_insert_with(|| match bindings.reactor {
+            Some(runtime) => runtime.now(),
             None => tokio::time::Instant::now(),
         })
     }
@@ -317,11 +306,7 @@ impl Generation {
         Ok(handle)
     }
 
-    fn apply(
-        &mut self,
-        request: HandleRequest,
-        bindings: &dyn ResourceOwner,
-    ) -> Result<Response, Error> {
+    fn apply(&mut self, request: HandleRequest, bindings: NativeIo<'_>) -> Result<Response, Error> {
         match request {
             HandleRequest::Network => {
                 if let Some(handle) = self.network {
@@ -348,7 +333,11 @@ impl Generation {
             }
             HandleRequest::Timer(duration) => {
                 self.reserve(ResourceCount(1))?;
-                if self.timers(bindings) >= isoplane_contracts::guest::native_io::MAX_TIMERS {
+                #[cfg(feature = "rust-guests")]
+                let deadlines = bindings.reactor.map_or(0, |r| r.pending_deadlines());
+                #[cfg(not(feature = "rust-guests"))]
+                let deadlines = 0_usize;
+                if self.over_timer_limit(deadlines.saturating_add(1)) {
                     return Err(Error::ResourceLimit);
                 }
                 let timer = if duration.0 == 0 {
@@ -358,7 +347,7 @@ impl Generation {
                     }
                 } else {
                     let runtime = bindings
-                        .runtime()
+                        .reactor
                         .ok_or(Error::Unsupported("native timer without reactor"))?;
                     // SECURITY: side-channel mitigation. Counted from the
                     // slice's start, not from when the guest asked: two timers
@@ -368,7 +357,7 @@ impl Generation {
                         .slice(bindings)
                         .checked_add(quantized(duration))
                         .ok_or(Error::InvalidArgument("timer deadline overflow"))?;
-                    let wake = arm_timer(deadline, &runtime)?;
+                    let wake = arm_timer(deadline, runtime)?;
                     Timer {
                         deadline: Some(deadline),
                         wake,
@@ -417,7 +406,7 @@ impl Generation {
         &mut self,
         handle: ResourceHandle,
         slice: tokio::time::Instant,
-        owner: &dyn ResourceOwner,
+        owner: NativeIo<'_>,
     ) -> Result<(), Error> {
         match self.entries.get_mut(&handle) {
             Some(Resource::Timer(timer)) => timer.refresh(slice, owner),

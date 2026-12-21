@@ -1,5 +1,5 @@
 use crate::wasm_sandbox::{
-    api::{OperationKind, ReactorWork, ResourceOwner},
+    api::{NativeIo, OperationKind, ReactorWork},
     resources::{Readiness, ResourceCount},
 };
 use isoplane_contracts::guest::native_io::{Error, ResourceKind};
@@ -23,7 +23,7 @@ impl Lookup {
     pub(super) fn start(
         name: String,
         maximum: ResourceCount,
-        owner: &dyn ResourceOwner,
+        owner: NativeIo<'_>,
     ) -> Result<Self, Error> {
         let mut lookup = Self {
             answer: Arc::new(Mutex::new(Answer::Waiting)),
@@ -60,19 +60,19 @@ impl Readiness for Lookup {
         Ok(!matches!(*self.answer.lock(), Answer::Waiting))
     }
 
-    fn arm(&mut self, owner: &dyn ResourceOwner) -> Result<(), Error> {
+    fn arm(&mut self, scope: NativeIo<'_>) -> Result<(), Error> {
         if self.registration.is_some() {
             return Ok(());
         }
-        let runtime = owner
-            .runtime()
+        let runtime = scope
+            .reactor
             .ok_or(Error::Unsupported("DNS without reactor"))?;
         let answer = self.answer.clone();
-        let owner = owner.connection_owner().clone();
+        let owner = scope.connection.clone();
         let name = self.name.clone();
         let maximum = self.maximum;
         let context = runtime.connections().clone();
-        self.registration = ReactorWork::launch(&runtime, OperationKind::Socket, async move {
+        self.registration = ReactorWork::launch(runtime, OperationKind::Socket, async move {
             let result = context
                 .resolve_name(&name, &owner)
                 .await

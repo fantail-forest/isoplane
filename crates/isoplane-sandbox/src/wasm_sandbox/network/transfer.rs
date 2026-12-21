@@ -2,7 +2,7 @@
 //! holds no connection permit. Every operation rechecks the socket on use.
 use super::tcp::Endpoint;
 use crate::wasm_sandbox::{
-    api::{OperationKind, ReactorWork, ResourceOwner},
+    api::{NativeIo, OperationKind, ReactorWork},
     resources::Readiness,
 };
 use isoplane_contracts::guest::native_io::{ByteCount, Error, ResourceKind, Response};
@@ -25,19 +25,19 @@ impl Direction {
         }
     }
 
-    fn arm(&mut self, owner: &dyn ResourceOwner) -> Result<(), Error> {
+    fn arm(&mut self, owner: NativeIo<'_>) -> Result<(), Error> {
         if self.wake.as_ref().is_some_and(ReactorWork::is_pending) {
             return Ok(());
         }
         let stream = self.endpoint.stream()?;
         let interest = self.interest;
         let runtime = owner
-            .runtime()
+            .reactor
             .ok_or(Error::Unsupported("stream operation without reactor"))?;
-        let span = tracing::info_span!("native_readiness", tenant=%owner.tenant(), instance=%owner.instance());
+        let span = tracing::info_span!("native_readiness", tenant=%owner.connection.tenant(), instance=%owner.connection.instance());
         let lifetime = runtime.connections().lifetime.clone();
         self.wake = ReactorWork::launch(
-            &runtime,
+            runtime,
             OperationKind::SocketPoll,
             async move {
                 if let Err(error) = lifetime
@@ -72,10 +72,10 @@ impl Input {
         self.0.wake.as_ref().map(ReactorWork::task)
     }
 
-    pub fn read(
+    pub(in crate::wasm_sandbox) fn try_read(
         &mut self,
         length: ByteCount,
-        owner: &dyn ResourceOwner,
+        owner: NativeIo<'_>,
     ) -> Result<Response, Error> {
         let stream = self.0.endpoint.stream()?;
         let length = usize::try_from(length.0)
@@ -107,7 +107,7 @@ impl Readiness for Input {
     fn ready(&self) -> Result<bool, Error> {
         self.0.ready()
     }
-    fn arm(&mut self, owner: &dyn ResourceOwner) -> Result<(), Error> {
+    fn arm(&mut self, owner: NativeIo<'_>) -> Result<(), Error> {
         self.0.arm(owner)
     }
 }
@@ -126,7 +126,11 @@ impl Output {
         self.0.wake.as_ref().map(ReactorWork::task)
     }
 
-    pub fn send(&mut self, bytes: &[u8], owner: &dyn ResourceOwner) -> Result<Response, Error> {
+    pub(in crate::wasm_sandbox) fn try_send(
+        &mut self,
+        bytes: &[u8],
+        owner: NativeIo<'_>,
+    ) -> Result<Response, Error> {
         let stream = self.0.endpoint.stream()?;
         match stream.try_write(bytes) {
             Ok(count) => Ok(Response::Capacity(ByteCount(count as u64))),
@@ -146,7 +150,7 @@ impl Readiness for Output {
     fn ready(&self) -> Result<bool, Error> {
         self.0.ready()
     }
-    fn arm(&mut self, owner: &dyn ResourceOwner) -> Result<(), Error> {
+    fn arm(&mut self, owner: NativeIo<'_>) -> Result<(), Error> {
         self.0.arm(owner)
     }
 }

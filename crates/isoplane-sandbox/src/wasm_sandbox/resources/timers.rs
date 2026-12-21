@@ -1,4 +1,4 @@
-use crate::wasm_sandbox::api::{OperationContext, OperationKind, ReactorWork, ResourceOwner};
+use crate::wasm_sandbox::api::{NativeIo, NativeReactor, OperationKind, ReactorWork};
 use isoplane_contracts::guest::native_io::Error;
 
 pub(super) struct Timer {
@@ -29,16 +29,16 @@ impl Timer {
     pub(super) fn refresh(
         &mut self,
         slice: tokio::time::Instant,
-        bindings: &dyn ResourceOwner,
+        bindings: NativeIo<'_>,
     ) -> Result<(), Error> {
         let Some(deadline) = self.deadline.filter(|_| !self.ready_in(slice)) else {
             return Ok(());
         };
         if !self.wake.as_ref().is_some_and(ReactorWork::is_pending) {
             let runtime = bindings
-                .runtime()
+                .reactor
                 .ok_or(Error::Unsupported("native timer without reactor"))?;
-            self.wake = arm_timer(deadline, &runtime)?;
+            self.wake = arm_timer(deadline, runtime)?;
         }
         Ok(())
     }
@@ -55,10 +55,6 @@ pub(super) fn quantized(
     std::time::Duration::from_nanos(duration.0.div_ceil(quantum_ns).saturating_mul(quantum_ns))
 }
 
-pub(in crate::wasm_sandbox) fn reactor_now(runtime: &OperationContext) -> tokio::time::Instant {
-    runtime.reactor_now()
-}
-
 /// Now, on the reactor's clock, which tests pause and advance.
 pub fn reactor_now_on(reactor: &tokio::runtime::Handle) -> tokio::time::Instant {
     let _reactor = reactor.enter();
@@ -69,7 +65,7 @@ pub fn reactor_now_on(reactor: &tokio::runtime::Handle) -> tokio::time::Instant 
 /// future to spare: the timer keeps its deadline and the next poll arms it.
 pub(super) fn arm_timer(
     deadline: tokio::time::Instant,
-    runtime: &OperationContext,
+    runtime: NativeReactor<'_>,
 ) -> Result<Option<ReactorWork>, Error> {
     ReactorWork::launch(runtime, OperationKind::TimerPoll, async move {
         tokio::time::sleep_until(deadline).await;

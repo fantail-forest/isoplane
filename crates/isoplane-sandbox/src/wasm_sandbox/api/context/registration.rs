@@ -95,6 +95,11 @@ impl Operation {
     }
 
     #[cfg(feature = "rust-guests")]
+    pub(in crate::wasm_sandbox) fn pending_deadlines(&self) -> usize {
+        self.registration.receiver.pending_deadlines()
+    }
+
+    #[cfg(feature = "rust-guests")]
     pub(in crate::wasm_sandbox) fn connections(&self) -> &super::OutboundConnections {
         &self.connections
     }
@@ -116,11 +121,11 @@ pub(in crate::wasm_sandbox) struct ReactorWork {
 
 impl ReactorWork {
     pub(in crate::wasm_sandbox) fn launch(
-        runtime: &OperationContext,
+        runtime: super::NativeReactor<'_>,
         kind: OperationKind,
         work: impl Future<Output = bool> + Send + 'static,
     ) -> Result<Option<Self>, isoplane_contracts::guest::native_io::Error> {
-        let registration = match Registration::open(runtime.operations.clone(), kind) {
+        let registration = match Registration::open(runtime.0.operations.clone(), kind) {
             Ok(registration) => registration,
             Err(OperationError::Quota) => return Ok(None),
             Err(_) => {
@@ -130,7 +135,7 @@ impl ReactorWork {
             }
         };
         let completion = registration.clone();
-        let task = registration.spawn(&runtime.executor, async move {
+        let task = registration.spawn(&runtime.0.executor, async move {
             if completion.pending() && work.await {
                 completion.ready(Ok(OperationValue::default()));
             }

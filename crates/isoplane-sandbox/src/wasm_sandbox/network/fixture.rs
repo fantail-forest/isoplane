@@ -1,5 +1,4 @@
-use super::transfer::Input;
-pub use super::transfer::Output;
+pub use super::transfer::{Input, Output};
 use super::{
     tcp::{Endpoint, TcpSocket},
     ConnectionPermit,

@@ -319,9 +319,7 @@ mod tests {
         guest::native_io::{Error, PreparedResources, Response},
         identity::InstanceId,
     };
-    use isoplane_sandbox::wasm_sandbox::{
-        testing::ResourceOwner, ConnectionSettings, NetworkAuthority,
-    };
+    use isoplane_sandbox::wasm_sandbox::{ConnectionSettings, NetworkAuthority};
 
     fn network_policy() -> PreparationNetwork {
         PreparationNetwork {
@@ -658,7 +656,7 @@ mod tests {
     #[tokio::test]
     async fn preparation_refuses_capture_with_an_undelivered_completion() {
         let io = preparation(network_policy());
-        let completion = io.platform.runtime().unwrap().callbacks();
+        let completion = io.platform.callbacks();
         let ticket = completion
             .register(isoplane_sandbox::wasm_sandbox::OperationKind::Socket)
             .unwrap();

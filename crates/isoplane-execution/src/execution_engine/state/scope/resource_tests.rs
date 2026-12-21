@@ -7,7 +7,7 @@ use isoplane_contracts::guest::native_io::{
 };
 use isoplane_contracts::identity::DispatchId;
 use isoplane_sandbox::wasm_sandbox::testing::{
-    ConnectedPeer, GuestResourceTable, Output, ResourceCount, ResourceLimits, ResourceOwner,
+    ConnectedPeer, GuestResourceTable, Output, ResourceCount, ResourceLimits,
 };
 use isoplane_sandbox::wasm_sandbox::testing::{
     HandleRequest,

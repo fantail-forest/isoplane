@@ -2,7 +2,7 @@
 //! initialization. An operation borrows exactly one live table until its
 //! synchronous phase ends. Reactor work never borrows that table.
 use crate::wasm_sandbox::{
-    api::ResourceOwner,
+    api::NativeIo,
     network::{OutboundConnections, SocketOperation},
     resources::{GuestResourceTable, HandleRequest},
 };
@@ -20,7 +20,7 @@ use NativeRequest::{Handle, Socket};
 pub(super) fn apply(
     resources: &GuestResourceTable,
     request: NativeRequest,
-    bindings: &dyn ResourceOwner,
+    bindings: NativeIo<'_>,
 ) -> Result<Response, Error> {
     let operation = match &request {
         Handle(HandleRequest::Network) => "network",
@@ -48,7 +48,7 @@ pub(super) fn apply(
         &request,
         Socket(SocketOperation::NextAddress(_) | SocketOperation::FinishConnect(_))
     );
-    let span = tracing::info_span!("native_io", tenant = %bindings.tenant(), instance = %bindings.instance(), operation);
+    let span = tracing::info_span!("native_io", tenant = %bindings.connection.tenant(), instance = %bindings.connection.instance(), operation);
     let _entered = span.enter();
     let result = match request {
         Handle(request) => resources.apply(request, bindings),
@@ -70,16 +70,35 @@ pub(super) fn apply(
 #[cfg(feature = "test-util")]
 mod fixture {
     use super::*;
-    use crate::wasm_sandbox::network::fixture::ConnectedPeer;
-    use isoplane_contracts::guest::native_io::{AddressFamily, ResourceHandle};
+    use crate::wasm_sandbox::{
+        network::fixture::{ConnectedPeer, Input, Output},
+        platform::ServingPlatform,
+    };
+    use isoplane_contracts::guest::native_io::{AddressFamily, ByteCount, ResourceHandle};
+
+    impl Input {
+        pub fn read(
+            &mut self,
+            length: ByteCount,
+            owner: &ServingPlatform,
+        ) -> Result<Response, Error> {
+            owner.test_native_io(|scope| self.try_read(length, scope))
+        }
+    }
+
+    impl Output {
+        pub fn send(&mut self, bytes: &[u8], owner: &ServingPlatform) -> Result<Response, Error> {
+            owner.test_native_io(|scope| self.try_send(bytes, scope))
+        }
+    }
 
     impl GuestResourceTable {
         pub fn native_io(
             &self,
             request: NativeRequest,
-            owner: &dyn ResourceOwner,
+            owner: &ServingPlatform,
         ) -> Result<Response, Error> {
-            apply(self, request, owner)
+            owner.test_native_io(|scope| apply(self, request, scope))
         }
     }
 

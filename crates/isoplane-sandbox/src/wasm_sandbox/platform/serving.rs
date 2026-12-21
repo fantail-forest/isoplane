@@ -15,7 +15,7 @@ use isoplane_contracts::guest::status::TrapCode;
 use crate::wasm_sandbox::api::{
     ControlSignal, Operation, OperationError, OperationKind, SignalResult,
 };
-use crate::wasm_sandbox::api::{OperationContext, ResourceOwner};
+use crate::wasm_sandbox::api::{NativeIo, OperationContext};
 use isoplane_contracts::identity::{DispatchId, OperationId};
 
 /// One per instance, moved into the engine at activation.
@@ -45,6 +45,10 @@ impl ServingPlatform {
             DispatchId::BACKGROUND => Some(self.platform.retained()),
             owner => self.platform.dispatch(owner),
         }
+    }
+
+    fn native_context(&self) -> Option<OperationContext> {
+        self.platform.context_for(&*self.native_dispatch()?)
     }
 
     fn request_turn(&self, dispatch: DispatchId) -> Option<OperationId> {
@@ -106,10 +110,10 @@ impl PlatformServices for ServingPlatform {
         &mut self,
         prepared: &isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<(), crate::wasm_sandbox::api::BindingError> {
-        let now = crate::wasm_sandbox::api::ResourceOwner::runtime(self)
-            .map_or_else(tokio::time::Instant::now, |runtime| {
-                crate::wasm_sandbox::resources::reactor_now(&runtime)
-            });
+        let now = self
+            .native_context()
+            .as_ref()
+            .map_or_else(tokio::time::Instant::now, OperationContext::reactor_now);
         self.platform.resources.restore_prepared(prepared, now).map_err(|error| {
             tracing::warn!(tenant = %self.platform.tenant(), instance = %self.platform.instance(), %error, "prepared native resources refused");
             crate::wasm_sandbox::api::BindingError::InvalidRequest("invalid prepared native resources")
@@ -164,7 +168,12 @@ impl PlatformServices for ServingPlatform {
                 "dispatch is cancelled".into(),
             ));
         }
-        super::native::apply(&self.platform.resources, request, self)
+        let context = self.platform.context_for(&owner);
+        super::native::apply(
+            &self.platform.resources,
+            request,
+            NativeIo::bind(self.platform.connection_owner(), context.as_ref()),
+        )
     }
 
     fn call_future(&mut self, call: GuestImport<'_>) -> Option<OperationId> {
@@ -195,7 +204,11 @@ impl PlatformServices for ServingPlatform {
                 Some(self.platform.current()),
                 OperationKind::Deadline,
                 |operation, _| {
-                    let now = match self.platform.resources.timer_start(self) {
+                    let now = match self
+                        .platform
+                        .resources
+                        .timer_start(operation.pending_deadlines())
+                    {
                         Ok(start) => start,
                         Err(error) => return operation.settle(Err(error)),
                     };
@@ -349,12 +362,17 @@ impl PlatformServices for ServingPlatform {
     }
 }
 
-impl ResourceOwner for ServingPlatform {
-    fn runtime(&self) -> Option<OperationContext> {
-        self.platform.context_for(&*self.native_dispatch()?)
+#[cfg(feature = "test-util")]
+impl ServingPlatform {
+    pub fn instance(&self) -> isoplane_contracts::identity::InstanceId {
+        self.platform.instance()
     }
-    fn connection_owner(&self) -> &crate::wasm_sandbox::ConnectionOwner {
-        self.platform.connection_owner()
+    pub(super) fn test_native_io<T>(&self, call: impl FnOnce(NativeIo<'_>) -> T) -> T {
+        let context = self.native_context();
+        call(NativeIo::bind(
+            self.platform.connection_owner(),
+            context.as_ref(),
+        ))
     }
 }
 

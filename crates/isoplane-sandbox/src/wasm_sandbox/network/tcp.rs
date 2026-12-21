@@ -6,7 +6,7 @@ use super::{
     ConnectionOwner, ConnectionPermit, OutboundConnections,
 };
 use crate::wasm_sandbox::{
-    api::{OperationKind, ReactorWork, ResourceOwner},
+    api::{NativeIo, OperationKind, ReactorWork},
     resources::Readiness,
 };
 use isoplane_contracts::guest::native_io::{
@@ -146,7 +146,7 @@ impl TcpSocket {
 
     pub(super) fn connect(
         &mut self,
-        bindings: &dyn ResourceOwner,
+        bindings: NativeIo<'_>,
         destination: SocketAddr,
         yielded: bool,
     ) -> Result<(), Error> {
@@ -162,11 +162,11 @@ impl TcpSocket {
             ));
         }
         let runtime = bindings
-            .runtime()
+            .reactor
             .ok_or(Error::Unsupported("outbound connect without reactor"))?;
         runtime
             .connections()
-            .check_socket(destination, bindings.connection_owner(), yielded)
+            .check_socket(destination, bindings.connection, yielded)
             .map_err(|reason| Error::Denied(reason.to_string()))?;
         self.deferred = Some(destination);
         self.endpoint.0.lock().phase = Phase::Opening;
@@ -268,17 +268,17 @@ impl Readiness for TcpSocket {
         ))
     }
 
-    fn arm(&mut self, bindings: &dyn ResourceOwner) -> Result<(), Error> {
+    fn arm(&mut self, bindings: NativeIo<'_>) -> Result<(), Error> {
         let Some(destination) = self.deferred else {
             return Ok(());
         };
-        let owner = bindings.connection_owner().clone();
+        let owner = bindings.connection.clone();
         let runtime = bindings
-            .runtime()
+            .reactor
             .ok_or(Error::Unsupported("outbound connect without reactor"))?;
         let context = runtime.connections().clone();
         let endpoint = self.endpoint.clone();
-        let registration = ReactorWork::launch(&runtime, OperationKind::Socket, async move {
+        let registration = ReactorWork::launch(runtime, OperationKind::Socket, async move {
             let opened = context
                 .connect(owner, destination)
                 .await

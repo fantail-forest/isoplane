@@ -154,7 +154,8 @@ pub use operation::{
 mod buffers;
 pub(in crate::wasm_sandbox) use buffers::RetainedBytes;
 mod context;
-pub use context::{OperationContext, OperationServices, ResourceOwner};
+pub(in crate::wasm_sandbox) use context::{NativeIo, NativeReactor};
+pub use context::{OperationContext, OperationServices};
 
 pub(super) use context::{Operation, ReactorWork};
 pub use operation::{OperationValue, ReadReservation, ResultDelivery};
