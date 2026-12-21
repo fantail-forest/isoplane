@@ -140,10 +140,10 @@ impl NetworkAuthority {
             Self::Public {
                 baseline,
                 exceptions,
-            } => Arc::new(AdditionalDestinations {
-                endpoints: exceptions.clone(),
-                baseline: Arc::new(baseline.clone()),
-            }),
+            } => Arc::new(AdditionalDestinations::new(
+                Arc::new(baseline.clone()),
+                exceptions.clone(),
+            )),
             Self::LocalDevelopment => Arc::new(LocalDevelopmentDestinations),
         };
         Ok(ConnectionSettings::system(limits)?.with_destinations(destinations))

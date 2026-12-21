@@ -195,10 +195,10 @@ pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugP
 /// A reactor whose guest may connect to the debugger at `endpoint`, with its
 /// first dispatch begun.
 pub(super) fn debug_reactor(endpoint: SocketAddr) -> Reactor {
-    let network = Network::default().with_destinations(Arc::new(AdditionalDestinations {
-        endpoints: vec![endpoint],
-        baseline: Arc::new(PublicDestinations::default()),
-    }));
+    let network = Network::default().with_destinations(Arc::new(AdditionalDestinations::new(
+        Arc::new(PublicDestinations::default()),
+        vec![endpoint],
+    )));
     let reactor = Reactor::with_network(InstanceId::issue().unwrap(), network);
     reactor.context.begin_dispatch(1, 1);
     reactor

@@ -251,17 +251,11 @@ impl OutboundConnections {
             return Err(DnsError::NoAddress.into());
         }
         for &ip in &addresses {
-            if !owner
-                .exceptions()
-                .iter()
-                .any(|exception| exception.ip() == ip)
-            {
-                self.shared
-                    .settings
-                    .destinations
-                    .authorize_resolution(ip)
-                    .map_err(|reason| self.refusal(reason))?;
-            }
+            self.shared
+                .settings
+                .destinations
+                .check_answer(ip, owner.exceptions())
+                .map_err(|reason| self.refusal(reason))?;
         }
         Ok(addresses)
     }
@@ -363,15 +357,11 @@ impl OutboundConnections {
     }
 
     fn authorize(&self, address: SocketAddr, exceptions: &[SocketAddr]) -> Result<(), DenyReason> {
-        if exceptions.contains(&address) {
-            Ok(())
-        } else {
-            self.shared
-                .settings
-                .destinations
-                .authorize(address)
-                .map_err(|reason| self.refusal(reason))
-        }
+        self.shared
+            .settings
+            .destinations
+            .check_peer(address, exceptions)
+            .map_err(|reason| self.refusal(reason))
     }
 
     /// Checks a numeric socket destination, without performing DNS.
