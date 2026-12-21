@@ -194,37 +194,46 @@ fn a_full_export_queue_discards_whole_traces() {
 
 #[test]
 fn a_stalled_exporter_does_not_make_flush_wait_indefinitely() {
-    let (entered, waiting) = mpsc::sync_channel(1);
-    let (resume, resumed) = mpsc::sync_channel(1);
-    let provider = provider(
-        PausedExporter {
-            collected: Collected::default(),
-            entered,
-            resume: Mutex::new(Some(resumed)),
-        },
-        TraceLimits {
-            flush_timeout_ms: NonZeroU64::new(1).unwrap(),
-            ..Default::default()
-        },
-    );
-    complete(&provider.tracer("test"), "blocked-transport");
-    waiting
-        .recv_timeout(Duration::from_secs(10))
-        .expect("transport must reach its controlled barrier");
-    let result = provider.force_flush();
-    resume
-        .send(Err(OTelSdkError::InternalFailure("rejected batch".into())))
-        .expect("release transport before any assertion");
-    complete(&provider.tracer("test"), "next-success");
-    let shutdown = provider.shutdown();
-    assert!(
-        shutdown.is_err(),
-        "a timed-out flush cannot acknowledge a rejection or lose it on later success"
-    );
-    assert!(
-        result.is_err(),
-        "flush must fail while transport is held beyond its configured deadline"
-    );
+    for outcome in [
+        Ok(()),
+        Err(OTelSdkError::InternalFailure("rejected batch".into())),
+    ] {
+        let (entered, waiting) = mpsc::sync_channel(1);
+        let (resume, resumed) = mpsc::sync_channel(1);
+        let provider = provider(
+            PausedExporter {
+                collected: Collected::default(),
+                entered,
+                resume: Mutex::new(Some(resumed)),
+            },
+            TraceLimits {
+                flush_timeout_ms: NonZeroU64::new(1).unwrap(),
+                ..Default::default()
+            },
+        );
+        complete(&provider.tracer("test"), "blocked-transport");
+        waiting
+            .recv_timeout(Duration::from_secs(10))
+            .expect("transport must reach its controlled barrier");
+        let result = provider.force_flush();
+        let rejected = outcome.is_err();
+        resume
+            .send(outcome)
+            .expect("release transport before any assertion");
+        if rejected {
+            complete(&provider.tracer("test"), "next-success");
+            assert!(
+                provider.shutdown().is_err(),
+                "a timed-out flush cannot acknowledge a rejection or lose it on later success"
+            );
+        } else {
+            provider.shutdown().expect("shutdown after release");
+        }
+        assert!(
+            result.is_err(),
+            "flush must fail while transport is held beyond its configured deadline"
+        );
+    }
 }
 
 #[test]
