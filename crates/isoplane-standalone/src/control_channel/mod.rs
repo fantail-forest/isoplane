@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 mod socket;
 pub(crate) use socket::OperatorBinding;
-pub use socket::{Client, OperatorSocket};
+pub use socket::OperatorSocket;
 mod listener;
 use listener::CommandListener;
 mod startup;

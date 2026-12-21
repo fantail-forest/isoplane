@@ -36,9 +36,7 @@ impl Endpoint {
             .unwrap()
             .deployment()
             .unwrap();
-        ControlChannel::client(producer.operator())
-            .exchange(&frame(&"version-1").unwrap(), stop)
-            .await
+        exchange(producer.operator(), &frame(&"version-1").unwrap(), stop).await
     }
 }
 

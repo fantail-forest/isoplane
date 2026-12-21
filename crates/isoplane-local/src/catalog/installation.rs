@@ -45,4 +45,4 @@ pub struct AdmittedPackage {
 mod failure;
 pub use failure::{InputError, InstallationError, InstallationStorage, UnconfirmedWrite};
 mod selection;
-pub use selection::{InstallationLease, OfflineSelection, StagedRevision};
+pub use selection::{InstallationLease, LiveHandoff, OfflineSelection, StagedRevision};

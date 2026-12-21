@@ -1,7 +1,7 @@
 //! The directory handle keeps the short Linux address valid across
 //! rename. Socket cleanup is subordinate to daemon ownership.
 use super::{Activation, ActivationReply, ControlCause, ControlChannel, ControlError};
-use isoplane_local::catalog::{DaemonLease, OperatorDirectory};
+use isoplane_local::catalog::{DaemonLease, LiveHandoff, OperatorDirectory};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
     fs::{self, File},
@@ -143,63 +143,64 @@ pub(super) fn authorize(stream: &UnixStream) -> Result<(), ControlError> {
     Ok(())
 }
 
-/// Operator client borrowing one deployment's directory authority.
-pub struct Client<'a> {
-    root: OperatorDirectory<'a>,
-}
-
-impl<'a> ControlChannel<Client<'a>> {
-    /// Use the installation endpoint for this lease only.
-    pub fn client(root: OperatorDirectory<'a>) -> Self {
-        Self(Client { root })
+impl ControlChannel<LiveHandoff> {
+    /// Only the verified live selection grants access to the client endpoint.
+    pub fn client(handoff: LiveHandoff) -> Self {
+        Self(handoff)
     }
 
-    /// Send one request and retry a failed exchange at most once with the same frame. A
-    /// lost acknowledgement after sending remains unconfirmed unless a definite reply
-    /// follows.
+    /// Consume one handoff, including its one permitted retry. Only the
+    /// transport knows whether a complete frame may still be acted on.
     pub async fn activate(
-        &self,
+        self,
         command: Activation,
         stop: &CancellationToken,
     ) -> Result<ActivationReply, ControlError> {
-        self.exchange(&frame(&command)?, stop).await
+        let result = match frame(&command) {
+            Ok(bytes) => exchange(self.0.operator(), &bytes, stop).await,
+            Err(error) => Err(error),
+        };
+        if !matches!(result, Err(ControlError::Unconfirmed(_))) {
+            self.0.resolved();
+        }
+        result
     }
+}
 
-    async fn exchange(
-        &self,
-        bytes: &[u8],
-        stop: &CancellationToken,
-    ) -> Result<ActivationReply, ControlError> {
-        let try_once = || async {
-            let address = Address::open(&self.0.root).map_err(ControlCause::Transport)?;
-            // A partial frame cannot be dispatched. Once all bytes are
-            // written a lost reply is ambiguous, including at shutdown.
-            let mut stream = tokio::select! {
-                biased;
-                ()=stop.cancelled()=>return Err(ControlError::Shutdown),
-                sent=send(&address,bytes)=>sent?,
-            };
-            tokio::select! {
-                biased;
-                result=receive::<Reply>(&mut stream)=>result,
-                ()=stop.cancelled()=>Err(ControlError::Shutdown),
-            }
-            .map_err(|error| ControlError::Unconfirmed(Box::new(error)))
+async fn exchange(
+    root: OperatorDirectory<'_>,
+    bytes: &[u8],
+    stop: &CancellationToken,
+) -> Result<ActivationReply, ControlError> {
+    let try_once = || async {
+        let address = Address::open(&root).map_err(ControlCause::Transport)?;
+        // A partial frame cannot be dispatched. Once all bytes are
+        // written a lost reply is ambiguous, including at shutdown.
+        let mut stream = tokio::select! {
+            biased;
+            ()=stop.cancelled()=>return Err(ControlError::Shutdown),
+            sent=send(&address,bytes)=>sent?,
         };
-        let reply = match try_once().await {
-            Ok(reply) => reply,
-            Err(ControlError::Shutdown) => return Err(ControlError::Shutdown),
-            Err(first) => {
-                tracing::debug!(%first,"retrying activation on a fresh connection");
-                match try_once().await {
-                    Ok(reply) => reply,
-                    Err(_) if matches!(first, ControlError::Unconfirmed(_)) => return Err(first),
-                    Err(error) => return Err(error),
-                }
+        tokio::select! {
+            biased;
+            result=receive::<Reply>(&mut stream)=>result,
+            ()=stop.cancelled()=>Err(ControlError::Shutdown),
+        }
+        .map_err(|error| ControlError::Unconfirmed(Box::new(error)))
+    };
+    let reply = match try_once().await {
+        Ok(reply) => reply,
+        Err(ControlError::Shutdown) => return Err(ControlError::Shutdown),
+        Err(first) => {
+            tracing::debug!(%first,"retrying activation on a fresh connection");
+            match try_once().await {
+                Ok(reply) => reply,
+                Err(_) if matches!(first, ControlError::Unconfirmed(_)) => return Err(first),
+                Err(error) => return Err(error),
             }
-        };
-        reply.map_err(|reason| ControlCause::Remote(reason).into())
-    }
+        }
+    };
+    reply.map_err(|reason| ControlCause::Remote(reason).into())
 }
 
 async fn send(address: &Address, bytes: &[u8]) -> Result<UnixStream, ControlError> {

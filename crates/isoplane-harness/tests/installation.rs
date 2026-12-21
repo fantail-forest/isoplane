@@ -260,11 +260,13 @@ async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offl
         .select_offline(&lease, stage, &report.template, &CancellationToken::new())
         .await
         .unwrap();
-    let OfflineSelection::LiveOwner(receipt) = outcome else {
+    let OfflineSelection::LiveOwner { receipt, handoff } = outcome else {
         panic!("active daemon")
     };
     assert!(matches!(site.begin().await, Err(InstallationError::Busy)));
     drop(lease);
+    // Model a client that loses its acknowledgement with the frame in flight.
+    drop(handoff);
     assert_eq!(
         artifacts(&site.root()),
         1,

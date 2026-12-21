@@ -105,7 +105,12 @@ pub enum OfflineSelection {
     /// The exact receipt is durable and will take effect at startup.
     Committed,
     /// The daemon owns selection. Hand off this receipt while keeping the lease.
-    LiveOwner(Box<DeploymentReceipt>),
+    LiveOwner {
+        /// Exact verified receipt, ready for transmission after publication release.
+        receipt: Box<DeploymentReceipt>,
+        /// One attempt, including any protocol retry, under the producer lock.
+        handoff: LiveHandoff,
+    },
 }
 
 impl DeploymentInstallation {
@@ -237,7 +242,7 @@ impl DeploymentInstallation {
 
 impl ActiveInstallation {
     fn select(
-        &self,
+        self: Arc<Self>,
         owner: &str,
         pin: DeploymentPin,
         reference: &TemplateReference,
@@ -258,7 +263,10 @@ impl ActiveInstallation {
                     .store(true, std::sync::atomic::Ordering::Release);
                 let receipt = pin.receipt().clone();
                 drop(pin);
-                Ok(OfflineSelection::LiveOwner(Box::new(receipt)))
+                Ok(OfflineSelection::LiveOwner {
+                    receipt: Box::new(receipt),
+                    handoff: LiveHandoff(self),
+                })
             }
             Err(error) => Err(error.into()),
         }
@@ -276,17 +284,22 @@ impl InstallationLease {
             tracing::warn!("deployment cleanup stopped before reporting completion");
         }
     }
+}
 
-    /// Borrow the operator endpoint for this installation's live handoff.
+/// Issued only on a live lock conflict. Dropping this without a definite
+/// outcome leaves the receipt available for the daemon and later recovery.
+pub struct LiveHandoff(Arc<ActiveInstallation>);
+
+impl LiveHandoff {
+    /// Keep the producer lock while borrowing the live installation's socket.
     pub fn operator(&self) -> crate::catalog::OperatorDirectory<'_> {
-        self.active.producer.operator()
+        self.0.producer.operator()
     }
 
-    /// A definite control reply means the daemon either pinned the image
-    /// or refused it. An unanswered exchange must defer collection.
-    pub fn confirmed_handoff(&self) {
-        self.active
+    /// A definite reply or failure before transmission permits collection.
+    pub fn resolved(self) {
+        self.0
             .live_exchange
-            .store(false, std::sync::atomic::Ordering::Release)
+            .store(false, std::sync::atomic::Ordering::Release);
     }
 }

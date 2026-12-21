@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     configuration::{CommandInputs, ServerConfiguration},
-    control_channel::{Activation, ControlChannel, ControlError},
+    control_channel::{Activation, ControlChannel},
     package::{ApplicationPackageReader, PackageInput},
     runtime_assembly,
 };
@@ -149,16 +149,12 @@ impl DeploymentProducer {
             .map_err(DeployError::selection)?;
         let live = match selection {
             OfflineSelection::Committed => None,
-            OfflineSelection::LiveOwner(receipt) => {
-                let command = Activation::new(owner, hosts, *receipt);
-                let result = ControlChannel::client(self.lease.operator())
-                    .activate(command, stop)
-                    .await;
-                if !matches!(result, Err(ControlError::Unconfirmed(_))) {
-                    self.lease.confirmed_handoff();
-                }
-                Some(result.map_err(DeployError::control)?)
-            }
+            OfflineSelection::LiveOwner { receipt, handoff } => Some(
+                ControlChannel::client(handoff)
+                    .activate(Activation::new(owner, hosts, *receipt), stop)
+                    .await
+                    .map_err(DeployError::control)?,
+            ),
         };
         Ok(DeployReport::from_preparation(report, live))
     }
