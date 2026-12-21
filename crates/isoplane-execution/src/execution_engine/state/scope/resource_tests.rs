@@ -1252,7 +1252,7 @@ mod timer_tests {
 #[cfg(test)]
 mod readiness {
     use super::*;
-    use crate::execution_engine::state::scope::{OperationRuntime, ReadySignal};
+    use crate::execution_engine::{operations::ServingOperations, state::ReadySignal};
     use crate::fakes::FakeFetcher;
     use isoplane_sandbox::wasm_sandbox::{ConnectionSettings, DestinationPolicy, Resolver};
     use parking_lot::Mutex;
@@ -1347,7 +1347,7 @@ mod readiness {
             .await
             .expect("the instance must acquire its open permit")
             .established();
-        let runtime = OperationRuntime::for_test(
+        let runtime = ServingOperations::for_test(
             Arc::new(policy),
             Arc::new(PendingOperations::new(1 << 20)),
             wake.clone(),

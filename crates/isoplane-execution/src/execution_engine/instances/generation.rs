@@ -373,8 +373,7 @@ impl InstanceManager {
         if !slot.state().is_resident() {
             return None;
         }
-        let limit = slot.scopes().pending_futures_limit(DispatchId::BACKGROUND);
-        let (record, budget) = slot.background().plan(wall_cap, limit)?;
+        let (record, budget) = slot.background().plan(wall_cap)?;
         let entry = self.residents.registration(slot.id())?;
         Some(BackgroundPlan {
             manager: self,

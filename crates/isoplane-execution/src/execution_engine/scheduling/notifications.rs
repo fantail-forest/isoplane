@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak};
 use crate::execution_engine::accounting::statistics::{Count, ExecutionMetrics};
 use crate::execution_engine::{
     instances,
-    state::{self, scope::ReadySignal},
+    state::{self, ReadySignal},
 };
 
 /// Routes completions onto the exec pool. Weak references, so a discarded

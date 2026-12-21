@@ -29,7 +29,7 @@ use isoplane_sandbox::wasm_sandbox::testing::Response;
 use isoplane_sandbox::wasm_sandbox::ConnectionSettings;
 use {
     isoplane_execution::execution_engine::testing::{
-        InstanceExecution, OperationRuntime, ReadySignal,
+        InstanceExecution, ReadySignal, ServingOperations,
     },
     isoplane_sandbox::wasm_sandbox::{testing::ApplicationPolicy, OperationServices},
 };
@@ -184,7 +184,7 @@ impl Reactor {
             isoplane_execution::execution_engine::ExecutionConfig::default().buffered_future_bytes,
         ));
         let wake = Arc::new(Wake(tokio::sync::Notify::new()));
-        let runtime = OperationRuntime::for_test(
+        let runtime = ServingOperations::for_test(
             Arc::new(OperationServices::new(egress)),
             futures.clone(),
             wake.clone(),
@@ -213,7 +213,7 @@ impl Reactor {
     }
 
     /// The runtime this reactor's context carries.
-    pub fn runtime(&self) -> &OperationRuntime {
+    pub fn runtime(&self) -> &ServingOperations {
         self.context.test_runtime()
     }
 
@@ -236,7 +236,7 @@ impl Reactor {
 fn context(
     owner: InstanceId,
     policy: ApplicationPolicy,
-    runtime: Arc<OperationRuntime>,
+    runtime: Arc<ServingOperations>,
 ) -> Arc<InstanceExecution> {
     Arc::new(InstanceExecution::new(
         owner,

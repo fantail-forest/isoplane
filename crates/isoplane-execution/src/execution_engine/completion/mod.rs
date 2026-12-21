@@ -25,7 +25,7 @@ use super::{
     lifecycle::Registration,
     operations::PendingOperations,
     route_breaker::{RouteOutcome, RouteTicket},
-    state::{self, scope::ReadySignal, InvalidStart, PlacementRequest},
+    state::{self, InvalidStart, PlacementRequest, ReadySignal},
 };
 
 /// Ownership at an empty guest stack. A parked invocation keeps all its

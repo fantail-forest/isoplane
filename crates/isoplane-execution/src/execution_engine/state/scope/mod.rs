@@ -5,14 +5,11 @@ mod instance;
 mod observability;
 #[cfg(test)]
 mod resource_tests;
-mod runtime;
 #[cfg(all(test, feature = "rust-guests"))]
 mod trace_spans;
 
 pub use instance::InstanceExecution;
 pub(in crate::execution_engine) use instance::ParkedScope;
-pub(in crate::execution_engine) use runtime::RequestBackgroundTurn;
-pub use runtime::{OperationRuntime, ReadySignal};
 
 /// Serving import adapter specialized for execution's invocation scopes.
 #[cfg(any(test, feature = "test-util"))]
@@ -28,14 +25,13 @@ use std::sync::Arc;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_contracts::identity::DispatchId;
     use isoplane_contracts::identity::InstanceId;
 
     use isoplane_contracts::guest::imports::IMPORTS;
 
     pub(super) struct Woken(pub(super) parking_lot::Mutex<Vec<InstanceId>>);
 
-    impl crate::execution_engine::state::scope::ReadySignal for Woken {
+    impl crate::execution_engine::state::ReadySignal for Woken {
         fn wake(
             &self,
             ready: crate::execution_engine::state::ReadyWork,
@@ -67,7 +63,7 @@ mod tests {
         Arc<Woken>,
     ) {
         let woken = Arc::new(Woken(parking_lot::Mutex::new(Vec::new())));
-        let runtime = crate::execution_engine::state::scope::OperationRuntime::for_test(
+        let runtime = crate::execution_engine::operations::ServingOperations::for_test(
             Arc::new(
                 isoplane_sandbox::wasm_sandbox::OperationServices::with_http(
                     egress,
@@ -111,7 +107,10 @@ mod tests {
         let owner = execution.instance();
         let table = execution.test_runtime().futures();
         let next = execution.start_dispatch(51, 2);
-        let limit = execution.pending_futures_limit(DispatchId::from_number(2));
+        let limit = execution
+            .test_platform()
+            .limits()
+            .pending_futures_per_dispatch;
         for _ in 0..limit {
             table.alloc(owner, 2, "blocked", limit).unwrap();
         }

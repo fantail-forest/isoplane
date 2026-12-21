@@ -8,8 +8,8 @@ use tokio::time::Instant;
 use crate::execution_engine::accounting::reactor::{PollAccount, PollBlocked};
 use crate::execution_engine::instances::{IdleDeadline, IdleWindow};
 use crate::execution_engine::operations::{RetainedOperations, RetainedWork};
-use crate::execution_engine::state::scope::{ReadySignal, RequestBackgroundTurn};
 use crate::execution_engine::state::tasks::TaskScope;
+use crate::execution_engine::state::{ReadySignal, RequestBackgroundTurn};
 use isoplane_contracts::{
     guest::invocation::{DispatchKind, GuestDispatch},
     identity::{DispatchId, InstanceId},
@@ -213,8 +213,8 @@ impl BackgroundWork {
     pub(in crate::execution_engine) fn plan(
         &self,
         slice_wall_ms_cap: u32,
-        pending_futures_limit: u32,
     ) -> Option<(GuestDispatch, RemainingBudget)> {
+        let pending_futures_limit = self.signals.as_ref()?.pending.limit;
         if !self.ready() || self.credit.lock().retired {
             return None;
         }

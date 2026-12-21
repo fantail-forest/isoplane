@@ -84,7 +84,7 @@ pub fn instance_ctx(
 pub fn instance_on(
     instance: isoplane_contracts::identity::InstanceId,
     limits: isoplane_contracts::config::Limits,
-    runtime: Option<Arc<isoplane_execution::execution_engine::testing::OperationRuntime>>,
+    runtime: Option<Arc<isoplane_execution::execution_engine::testing::ServingOperations>>,
 ) -> isoplane_execution::execution_engine::testing::InstanceExecution {
     isoplane_execution::execution_engine::testing::InstanceExecution::new(
         instance,

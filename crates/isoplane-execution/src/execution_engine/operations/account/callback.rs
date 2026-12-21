@@ -12,7 +12,7 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 
 use super::{ByteCharge, OperationAccount, OperationKey, OperationNotice, OperationSet, ReadSpace};
-use crate::execution_engine::state::scope::{ReadySignal, RequestBackgroundTurn};
+use crate::execution_engine::state::{ReadySignal, RequestBackgroundTurn};
 
 #[cfg(test)]
 use isoplane_sandbox::wasm_sandbox::OperationValue;
@@ -32,7 +32,7 @@ pub(in crate::execution_engine::operations) enum Destination {
 
 /// Only the execution owner can mint a scope. A callback can release or
 /// settle its own transferred ticket after handoff, but cannot launch new work.
-pub(in crate::execution_engine) struct CompletionPort {
+pub(in crate::execution_engine::operations) struct CompletionPort {
     account: Arc<OperationAccount>,
     owner: OperationOwner,
     generation: OperationGeneration,
@@ -66,7 +66,7 @@ impl CompletionPort {
         state.generation(self.owner) == Some(self.generation)
     }
 
-    pub(in crate::execution_engine) fn cancellation_id(&self) -> Option<OperationId> {
+    pub(in crate::execution_engine::operations) fn cancellation_id(&self) -> Option<OperationId> {
         self.arm(ControlSignal::Cancellation).map(OperationKey::id)
     }
 

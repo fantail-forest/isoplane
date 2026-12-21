@@ -29,7 +29,7 @@ use super::{
     instances::{InstanceManager, ResidentLookup},
     operations::PendingOperations,
     state::{
-        scope::ReadySignal, tasks::TaskScope, InvalidStart, ReserveReturns, UnstartedCause,
+        tasks::TaskScope, InvalidStart, ReadySignal, ReserveReturns, UnstartedCause,
         UnstartedInvocation,
     },
     InvalidExecutionConfig,

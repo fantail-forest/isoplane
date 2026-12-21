@@ -19,7 +19,7 @@ use {
 };
 use {
     isoplane_execution::execution_engine::testing::{
-        InstanceExecution, LivePlatform, OperationRuntime,
+        InstanceExecution, LivePlatform, ServingOperations,
     },
     isoplane_sandbox::wasm_sandbox::{testing::ApplicationPolicy, OperationServices},
 };
@@ -69,7 +69,7 @@ fn vtable_with_resolver(
     let futures = Arc::new(PendingOperations::new(256 * 1024));
     let wake = Arc::new(RecordingWake::default());
     let meters = Arc::new(ApplicationUsage::new());
-    let rt = OperationRuntime::for_test(services, futures.clone(), wake.clone());
+    let rt = ServingOperations::for_test(services, futures.clone(), wake.clone());
     let ctx = Arc::new(InstanceExecution::new(
         InstanceId(1),
         ApplicationPolicy {

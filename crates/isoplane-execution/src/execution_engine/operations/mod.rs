@@ -6,22 +6,21 @@ use std::sync::{
     Arc,
 };
 
-use isoplane_contracts::identity::{DispatchId, InstanceId};
-use isoplane_sandbox::wasm_sandbox::{OperationId, OperationOwner};
+use isoplane_contracts::identity::InstanceId;
+use isoplane_sandbox::wasm_sandbox::OperationId;
 
-use super::state::{
-    index::ShardedMap,
-    scope::{ReadySignal, RequestBackgroundTurn},
-    WakeClass,
-};
+use super::state::{index::ShardedMap, WakeClass};
 
 mod account;
 pub(super) mod preparation;
+mod serving;
+pub use serving::ServingOperations;
+pub(super) use serving::{ResidentOperations, RetainedReadiness};
 
 pub(super) use account::OperationNotice;
 pub use account::Ready;
-pub(super) use account::{CompletionPort, OperationRead, RetainedOperations, RetainedWork};
 use account::{Destination, OperationAccount};
+pub(super) use account::{OperationRead, RetainedOperations, RetainedWork};
 #[cfg(any(test, feature = "test-util"))]
 pub use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 #[cfg(any(test, feature = "test-util"))]
@@ -97,25 +96,6 @@ impl PendingOperations {
         }
     }
 
-    /// Bind the allocation ceiling when the first scope on a resident
-    /// opens. A join or a background turn cannot change existing grants.
-    pub(super) fn open_instance(
-        &self,
-        instance: InstanceId,
-        native_handles: usize,
-        pending_per_request: u32,
-        requests: std::num::NonZeroU16,
-        queue: Arc<dyn ReadySignal>,
-    ) -> InstanceOperations {
-        let entries = retained_entry_limit(native_handles, pending_per_request, requests);
-        InstanceOperations {
-            account: self.open(instance, entries),
-            queue,
-            request_limit: pending_per_request,
-            retained_limit: native_handles.min(u32::MAX as usize) as u32,
-        }
-    }
-
     fn open(&self, instance: InstanceId, entries: u32) -> Arc<OperationAccount> {
         self.accounts.get_or_insert_with(instance, || {
             OperationAccount::new(
@@ -147,65 +127,5 @@ impl PendingOperations {
         if let Some(account) = self.accounts.remove(&instance) {
             account.close();
         }
-    }
-}
-
-/// Launch authority is scoped to one resident account. A closed account
-/// stays closed even if a caller holds this handle past retirement.
-pub(super) struct InstanceOperations {
-    account: Arc<OperationAccount>,
-    queue: Arc<dyn ReadySignal>,
-    request_limit: u32,
-    retained_limit: u32,
-}
-
-/// Observe a single resident without extending its lifetime.
-pub(super) struct RetainedReadiness(std::sync::Weak<OperationAccount>);
-
-impl RetainedReadiness {
-    pub(super) fn ready(&self) -> bool {
-        self.0
-            .upgrade()
-            .is_some_and(|a| a.has_result(WakeClass::Background))
-    }
-}
-
-impl InstanceOperations {
-    pub(super) fn readiness(&self) -> RetainedReadiness {
-        RetainedReadiness(Arc::downgrade(&self.account))
-    }
-
-    pub(super) fn has_runnable(&self) -> bool {
-        self.account.has_result(WakeClass::Foreground)
-    }
-
-    pub(super) fn has_retained(&self) -> bool {
-        self.account.has_retained()
-    }
-
-    pub(super) fn request(&self, dispatch: DispatchId) -> Option<Arc<CompletionPort>> {
-        let instance = self.account.instance();
-        self.account.authorize(
-            OperationOwner::Dispatch { instance, dispatch },
-            self.request_limit,
-            Destination::Serving {
-                queue: self.queue.clone(),
-                background: None,
-            },
-        )
-    }
-
-    pub(super) fn retained(
-        &self,
-        turn: std::sync::Weak<dyn RequestBackgroundTurn>,
-    ) -> Option<Arc<CompletionPort>> {
-        self.account.authorize(
-            OperationOwner::Retained(self.account.instance()),
-            self.retained_limit,
-            Destination::Serving {
-                queue: self.queue.clone(),
-                background: Some(turn),
-            },
-        )
     }
 }

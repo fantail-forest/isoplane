@@ -2,9 +2,8 @@ use std::sync::Arc;
 
 use isoplane_contracts::guest::status::TrapCode;
 
-use super::runtime::ResidentOperations;
-use super::OperationRuntime;
 use crate::execution_engine::accounting::{reactor::Attribution, ApplicationUsage};
+use crate::execution_engine::operations::{ResidentOperations, ServingOperations};
 use crate::execution_engine::state::DispatchAddress;
 use isoplane_contracts::identity::{DispatchId, InstanceId, OperationId, Revision};
 use isoplane_sandbox::wasm_sandbox::DispatchScope;
@@ -90,7 +89,7 @@ impl InstanceExecution {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub fn test_runtime(&self) -> &Arc<OperationRuntime> {
+    pub fn test_runtime(&self) -> &Arc<ServingOperations> {
         self.operations
             .as_ref()
             .expect("reactor-backed fixture")
@@ -148,7 +147,7 @@ impl InstanceExecution {
         instance: InstanceId,
         tenancy: ApplicationPolicy,
         meters: Arc<ApplicationUsage>,
-        runtime: Option<Arc<OperationRuntime>>,
+        runtime: Option<Arc<ServingOperations>>,
     ) -> Self {
         let platform = InstancePlatform::isolated(instance, tenancy)
             .expect("test fixtures provide a nonempty owner and revision");
@@ -164,7 +163,7 @@ impl InstanceExecution {
     pub(in crate::execution_engine) fn on_platform(
         platform: InstancePlatform,
         meters: Arc<ApplicationUsage>,
-        runtime: Arc<OperationRuntime>,
+        runtime: Arc<ServingOperations>,
         requests_per_instance: std::num::NonZeroU16,
         idle: Arc<crate::execution_engine::instances::IdleDeadline>,
     ) -> Self {
@@ -174,14 +173,20 @@ impl InstanceExecution {
     fn assemble(
         platform: InstancePlatform,
         meters: Arc<ApplicationUsage>,
-        runtime: Option<Arc<OperationRuntime>>,
+        runtime: Option<Arc<ServingOperations>>,
         requests_per_instance: std::num::NonZeroU16,
         idle: Arc<crate::execution_engine::instances::IdleDeadline>,
     ) -> Self {
         let instance = platform.instance();
-        let operations = runtime
-            .as_ref()
-            .map(|host| host.open(&platform, requests_per_instance, meters));
+        let operations = runtime.as_ref().map(|host| {
+            host.open(
+                instance,
+                platform.resource_limits().native_handles,
+                platform.limits().pending_futures_per_dispatch,
+                requests_per_instance,
+                meters,
+            )
+        });
         let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
             instance,
             operations
@@ -279,8 +284,7 @@ impl InstanceExecution {
         let operations = self
             .operations
             .as_ref()
-            .and_then(|account| account.bind(&scope, Attribution::default()))
-            .map(|(work, _)| work);
+            .and_then(|account| account.scripted(dispatch, scope.lifetime()));
         self.platform.start_dispatch(now_ms, scope, operations)
     }
 
@@ -291,17 +295,19 @@ impl InstanceExecution {
         scope: DispatchScope,
         attribution: Attribution,
     ) -> OperationId {
-        let bound = self
+        let (work, cancellation) = self
             .operations
             .as_ref()
-            .and_then(|account| account.bind(&scope, attribution));
-        let cancellation = bound.as_ref().and_then(|(_, port)| port.cancellation_id());
+            .and_then(|account| account.request(scope.id(), scope.lifetime(), attribution))
+            .map_or((None, OperationId::NONE), |(context, id)| {
+                (Some(context), id)
+            });
         self.platform.start_dispatch(
             crate::execution_engine::accounting::wall_millis(),
             scope,
-            bound.map(|(work, _)| work),
+            work,
         );
-        cancellation.unwrap_or(OperationId::NONE)
+        cancellation
     }
 
     pub(in crate::execution_engine) fn start_background(&self) {
@@ -332,20 +338,6 @@ impl InstanceExecution {
     /// The dispatch the current slice runs; 0 outside any dispatch.
     pub fn dispatch_id(&self) -> DispatchId {
         self.platform.current().id()
-    }
-    /// The most host operations `dispatch` may have pending at once: the
-    /// application's per-dispatch limit for a request, and for the instance's
-    /// own work the native handles it may retain, since that work waits on
-    /// those handles rather than fanning out on a request's behalf.
-    pub fn pending_futures_limit(&self, dispatch: DispatchId) -> u32 {
-        if dispatch == DispatchId::BACKGROUND {
-            self.platform
-                .resource_limits()
-                .native_handles
-                .min(u32::MAX as usize) as u32
-        } else {
-            self.platform.limits().pending_futures_per_dispatch
-        }
     }
 
     pub fn take_trap(&self) -> Option<TrapCode> {

@@ -438,7 +438,7 @@ mod tests {
     /// template's captured resources are restored.
     fn activated(native_handles: usize) -> (LivePlatform, Arc<PendingOperations>) {
         let futures = Arc::new(PendingOperations::new(1024));
-        let runtime = crate::execution_engine::state::scope::OperationRuntime::for_test(
+        let runtime = crate::execution_engine::operations::ServingOperations::for_test(
             Arc::new(
                 isoplane_sandbox::wasm_sandbox::OperationServices::with_http(
                     system_policy(),

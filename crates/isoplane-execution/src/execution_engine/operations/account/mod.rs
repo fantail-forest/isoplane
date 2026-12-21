@@ -23,8 +23,7 @@ mod retention;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::execution_engine) use callback::CompletionPort;
-pub(super) use callback::Destination;
+pub(super) use callback::{CompletionPort, Destination};
 pub(in crate::execution_engine) use delivery::OperationRead;
 pub(in crate::execution_engine) use retention::{RetainedOperations, RetainedWork};
 

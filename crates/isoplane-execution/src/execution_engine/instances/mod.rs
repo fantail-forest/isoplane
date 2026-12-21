@@ -70,8 +70,9 @@ use self::{
 use super::{
     accounting::statistics::ExecutionMetrics,
     lifecycle::Registration,
+    operations::ServingOperations,
     reclamation,
-    state::{self, scope::OperationRuntime, PlacementError},
+    state::{self, PlacementError},
 };
 
 mod eviction;
@@ -103,7 +104,7 @@ pub(super) struct InstanceManager {
     residents: Arc<Residents>,
     occupancy: Arc<Occupancy>,
     policy: PlacementPolicy,
-    runtime: Arc<OperationRuntime>,
+    runtime: Arc<ServingOperations>,
     capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
     tasks: state::tasks::TaskScope,
     metrics: Arc<ExecutionMetrics>,
@@ -134,7 +135,7 @@ impl PlacementSetup {
 
     pub(super) fn bind(
         self,
-        runtime: Arc<OperationRuntime>,
+        runtime: Arc<ServingOperations>,
         tasks: state::tasks::TaskScope,
         returns: state::ReserveReturns,
     ) -> Arc<InstanceManager> {

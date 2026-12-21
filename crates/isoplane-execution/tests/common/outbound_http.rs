@@ -16,7 +16,7 @@ use isoplane_sandbox::wasm_sandbox::{
 use tokio::sync::{mpsc, oneshot, Notify};
 use {
     isoplane_execution::execution_engine::testing::{
-        InstanceExecution, LivePlatform, OperationRuntime, ReadySignal,
+        InstanceExecution, LivePlatform, ReadySignal, ServingOperations,
     },
     isoplane_sandbox::wasm_sandbox::{testing::ApplicationPolicy, OperationServices},
 };
@@ -140,7 +140,7 @@ impl ReadySignal for Wake {
 pub struct Rig {
     pub ctx: Arc<InstanceExecution>,
     pub bindings: LivePlatform,
-    pub runtime: Arc<OperationRuntime>,
+    pub runtime: Arc<ServingOperations>,
     wake: Arc<Wake>,
 }
 impl Rig {
@@ -165,7 +165,7 @@ impl Rig {
         limits: isoplane_contracts::config::Limits,
     ) -> Self {
         let wake = Arc::new(Wake::default());
-        let runtime = OperationRuntime::for_test(
+        let runtime = ServingOperations::for_test(
             services,
             Arc::new(PendingOperations::new(result_bytes)),
             wake.clone(),

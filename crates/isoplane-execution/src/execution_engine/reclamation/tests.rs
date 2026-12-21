@@ -10,7 +10,7 @@ use crate::{
         completion::InvocationReply,
         fixtures::{http, manifest, services},
         instances::fixtures::{LifecycleTier, ResidentInstance},
-        state::scope::RequestBackgroundTurn,
+        state::RequestBackgroundTurn,
         ExecutionConfig, ExecutionEngine, PressureRelief,
     },
     fakes::{FakeActivator, FakeBehaviour, Step},

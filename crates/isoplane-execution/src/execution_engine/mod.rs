@@ -12,8 +12,8 @@ use accounting::statistics::ExecutionMetrics;
 pub use accounting::statistics::{ExecutionCounters, ExecutionSnapshot};
 use isoplane_sandbox::wasm_sandbox::OperationServices;
 use operations::PendingOperations;
+use operations::ServingOperations;
 pub use route_breaker::RouteBreakerConfig;
-use state::scope::OperationRuntime;
 
 mod accounting;
 mod admission;
@@ -87,13 +87,15 @@ pub mod testing {
     pub use super::accounting::{wall_millis, ApplicationUsage, OccupancyInterval};
     pub use super::admission::fixtures::RequestRoute;
     pub use super::completion::InvocationReply;
+    pub use super::operations::ServingOperations;
     pub use super::operations::{
         PendingOperations, Ready, WakeTarget, INSTANCE_WORK, INVALID_FUTURE,
     };
     pub use super::reclamation::{ReclaimKind, ReclaimSample};
     #[cfg(feature = "test-util")]
     pub use super::scheduling::with_requested_handoff;
-    pub use super::state::scope::{InstanceExecution, LivePlatform, OperationRuntime, ReadySignal};
+    pub use super::state::scope::{InstanceExecution, LivePlatform};
+    pub use super::state::ReadySignal;
     pub use super::state::{BackgroundTurn, ReadyWork, ScheduleResult};
 }
 
@@ -413,7 +415,7 @@ impl ExecutionEngine {
             metrics.clone(),
         );
         let tasks = reactor.scope(scheduling.cancellation(), shutdown.clone());
-        let runtime = Arc::new(OperationRuntime::new(
+        let runtime = Arc::new(ServingOperations::new(
             services,
             operations.clone(),
             scheduling.wake(),

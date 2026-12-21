@@ -2,7 +2,7 @@
 //! numeric handles only in tests. Production producers hold the account
 //! and ticket they received before launching work.
 use super::*;
-use crate::execution_engine::state::scope::ReadySignal;
+use crate::execution_engine::state::ReadySignal;
 use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 use isoplane_contracts::identity::DispatchId;
 #[cfg(test)]

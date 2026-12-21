@@ -310,6 +310,22 @@ impl ReturnReservation {
 pub(super) type ReserveReturns =
     Box<dyn Fn(usize) -> Result<ReturnReservation, ReturnError> + Send + Sync>;
 
+/// How a completed host future gets back to an execution-pool thread.
+pub trait ReadySignal: Send + Sync + 'static {
+    fn wake(&self, ready: ReadyWork) -> ScheduleResult;
+    fn schedule_background(&self, turn: BackgroundTurn) -> ScheduleResult {
+        self.wake(ReadyWork::Background(turn))
+    }
+}
+
+/// Bound to one instance. A retained callback can request a turn but
+/// cannot consume the allowance or choose when the turn runs.
+pub(in crate::execution_engine) trait RequestBackgroundTurn:
+    Send + Sync + 'static
+{
+    fn request_turn(&self) -> bool;
+}
+
 /// A wake carries no result ownership. The operation remains in its
 /// generation until a matching store claims delivery or the owner closes.
 pub enum ReadyWork {
