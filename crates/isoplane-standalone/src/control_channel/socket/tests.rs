@@ -116,9 +116,16 @@ async fn framing_rejects_overflow_and_truncation_and_keeps_the_reply_shape() {
     });
     assert_eq!(&frame(&reply).unwrap()[4..], br#"{"Ok":[false,null]}"#);
     let limit = u32::try_from(MAX_MESSAGE_BYTES).unwrap();
-    for length in [0, limit + 1, u32::MAX, 5] {
+    let prefixes: [&[u8]; 5] = [
+        &0u32.to_be_bytes(),
+        &(limit + 1).to_be_bytes(),
+        &u32::MAX.to_be_bytes(),
+        &5u32.to_be_bytes(),
+        &[0, 0, 0],
+    ];
+    for prefix in prefixes {
         let (mut reader, mut writer) = UnixStream::pair().unwrap();
-        writer.write_u32(length).await.unwrap();
+        writer.write_all(prefix).await.unwrap();
         drop(writer);
         assert!(matches!(
             receive::<Activation>(&mut reader).await,

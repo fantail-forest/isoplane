@@ -85,15 +85,19 @@ fn frame(value: &impl Serialize) -> Result<Vec<u8>, ControlError> {
 }
 
 async fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T, ControlError> {
-    let len = stream.read_u32().await.map_err(ControlCause::Transport)? as usize;
+    fn read_error(error: io::Error) -> ControlError {
+        match error.kind() {
+            ErrorKind::UnexpectedEof => ControlError::InvalidFrame,
+            _ => ControlCause::Transport(error).into(),
+        }
+    }
+
+    let len = stream.read_u32().await.map_err(read_error)? as usize;
     if len == 0 || len > MAX_MESSAGE_BYTES {
         return Err(ControlError::InvalidFrame);
     }
     let mut bytes = vec![0; len];
-    stream
-        .read_exact(&mut bytes)
-        .await
-        .map_err(|_| ControlError::InvalidFrame)?;
+    stream.read_exact(&mut bytes).await.map_err(read_error)?;
     serde_json::from_slice(&bytes).map_err(|_| ControlError::InvalidFrame)
 }
 
