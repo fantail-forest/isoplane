@@ -353,7 +353,7 @@ impl InstanceManager {
             drop(permit);
             drop(placement);
             if idle {
-                self.stop_idle(&entry, slot.clone());
+                self.evict(execution, super::eviction::Eviction::IdleDeadline);
             }
             return None;
         }

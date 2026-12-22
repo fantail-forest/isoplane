@@ -191,25 +191,16 @@ impl InstanceManager {
         slot: &Arc<ResidentInstance>,
         window: &Arc<IdleWindow>,
     ) {
-        let _execution = slot.lock_execution();
+        let execution = slot.lock_execution();
         if !slot.idle.if_current(window, |now| now >= window.deadline()) {
             return;
         }
-        let Some(idle) = self.placement(entry).take_parked(slot.id()) else {
+        if self.placement(entry).take_parked(slot.id()).is_none() {
             // A pending reservation was removed from the idle list. Its
             // owner must revalidate the deadline at entry.
             return;
-        };
-        self.stop_idle(entry, idle);
-    }
-    pub(super) fn stop_idle(&self, entry: &Arc<Registration>, slot: Arc<ResidentInstance>) {
-        let revision = entry.revision();
-        tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
-            event = "instance_transition", tenant = %entry.tenant(),
-            app = %revision.app, version = %revision.version,
-            instance = slot.id().sequence(), previous = slot.state().as_str(), current = "discarded",
-            cause = "no_request_for_background");
-        self.discard(&slot);
+        }
+        self.evict(&execution, super::eviction::Eviction::IdleDeadline);
     }
 }
 

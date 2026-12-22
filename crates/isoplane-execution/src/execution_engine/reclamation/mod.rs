@@ -110,16 +110,6 @@ pub(super) enum Shortage<'a> {
     },
 }
 
-impl Shortage<'_> {
-    pub(super) fn transition_cause(self) -> Option<&'static str> {
-        match self {
-            Self::Host => Some("memory_pressure"),
-            Self::StorePool | Self::Residency => Some("engine_capacity"),
-            Self::Application { .. } => None,
-        }
-    }
-}
-
 pub(super) struct MemoryReclamation<M> {
     pass: Mutex<()>,
     returns: ReserveReturns,

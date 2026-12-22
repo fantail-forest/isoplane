@@ -1,7 +1,7 @@
 //! Sample without retaining a resident. A ticket grants one attempt to
 //! revalidate the exact generation and park boundary under the entry guard.
 
-use super::{resident::LifecycleTier, InstanceManager};
+use super::{resident::LifecycleTier, ExecutionLease, InstanceManager};
 use crate::execution_engine::{
     reclamation::{
         ReclaimCandidate, ReclaimKind, ReclaimProgress, ReclaimSample, ReleaseResident, Shortage,
@@ -50,14 +50,7 @@ impl ReleaseResident for InstanceManager {
         let bytes = slot.memory_bytes();
         slot.retire();
         drop(placement);
-        slot.discard();
-        self.residents.forget(&slot);
-        if let Some(cause) = shortage.transition_cause() {
-            let revision = entry.revision();
-            tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
-            event = "instance_transition", tenant = %entry.tenant(), app = %revision.app,
-            version = %revision.version, instance = id.sequence(), previous = "parked", current = "discarded", cause);
-        }
+        self.evict(&execution, Eviction::Shortage(shortage));
         drop(execution);
         if let Some((places, jobs)) = returning {
             places.publish(jobs.collect());
@@ -66,7 +59,32 @@ impl ReleaseResident for InstanceManager {
     }
 }
 
+pub(super) enum Eviction<'a> {
+    IdleDeadline,
+    Shortage(Shortage<'a>),
+}
+
 impl InstanceManager {
+    /// The caller has detached this resident from placement. Keep its
+    /// exclusive lease through disposal and the transition report.
+    pub(super) fn evict(&self, execution: &ExecutionLease<'_>, reason: Eviction<'_>) {
+        let slot = execution.resident();
+        let previous = slot.state();
+        slot.discard();
+        self.residents.forget(slot);
+        let cause = match reason {
+            Eviction::IdleDeadline => "no_request_for_background",
+            Eviction::Shortage(Shortage::Host) => "memory_pressure",
+            Eviction::Shortage(Shortage::StorePool | Shortage::Residency) => "engine_capacity",
+            Eviction::Shortage(Shortage::Application { .. }) => return,
+        };
+        let revision = slot.revision();
+        tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
+            event = "instance_transition", tenant = %slot.tenant(),
+            app = %revision.app, version = %revision.version, instance = slot.id().sequence(),
+            previous = previous.as_str(), current = LifecycleTier::Discarded.as_str(), cause);
+    }
+
     fn candidates(&self, shortage: Shortage<'_>) -> Vec<ReclaimCandidate<'_>> {
         self.residents
             .parked(|entry| match shortage {
