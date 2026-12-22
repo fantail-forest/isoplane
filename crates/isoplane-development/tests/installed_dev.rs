@@ -290,7 +290,7 @@ fn start_debug_session(app: &std::path::Path, cli: &std::path::Path, mode: &str)
     }
 }
 
-fn installed_debug_acceptance(mode: &str) {
+fn installed_debug_acceptance(mode: &str) -> std::process::Output {
     let python = isoplane_fixtures::debugger_python();
     let directory = tempfile::tempdir().unwrap();
     let app = isoplane_fixtures::handler_project(directory.path());
@@ -362,6 +362,7 @@ fn installed_debug_acceptance(mode: &str) {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
+    result
 }
 
 #[test]
@@ -376,7 +377,12 @@ fn source_reloads_preserve_the_paused_request_and_rebind_the_next_request() {
 
 #[test]
 fn an_editor_launches_and_debugs_multiple_requests_without_a_manual_port() {
-    installed_debug_acceptance("launch");
+    let result = installed_debug_acceptance("launch");
+    let diagnostics = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !diagnostics.contains("Loading assembly symbols failed:"),
+        "local debugging must load bundled symbols without symbol server errors: {diagnostics}"
+    );
 }
 
 #[test]
