@@ -279,8 +279,13 @@ impl InstancePlatform {
         self.advance(now_ms);
     }
 
-    /// The invocation running at the current boundary, or an empty scope.
-    pub fn current(&self) -> Arc<DispatchScope> {
+    /// Identify the running dispatch for queue observations without
+    /// retaining the request or its cancellation and delivery rights.
+    pub fn current_dispatch(&self) -> DispatchId {
+        self.dispatches.lock().current.id()
+    }
+
+    pub(in crate::wasm_sandbox::platform) fn current(&self) -> Arc<DispatchScope> {
         self.dispatches.lock().current.clone()
     }
 
@@ -357,6 +362,11 @@ impl InstancePlatform {
     #[cfg(feature = "test-util")]
     pub fn test_revoke(&self) {
         self.revoke();
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn test_current(&self) -> Arc<DispatchScope> {
+        self.current()
     }
 
     #[cfg(feature = "test-util")]

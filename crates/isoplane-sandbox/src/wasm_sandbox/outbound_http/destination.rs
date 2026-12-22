@@ -6,7 +6,7 @@ use crate::wasm_sandbox::network::{DenyReason, Destination};
 use std::net::SocketAddr;
 
 /// Parses an HTTP(S) fetch URL, refusing credentials in its authority.
-pub(super) fn parse_url(url: &str) -> Result<url::Url, DenyReason> {
+fn parse_url(url: &str) -> Result<url::Url, DenyReason> {
     // Empty userinfo is normalized away, but fetch policy refuses it too.
     let has_userinfo = std::cell::Cell::new(false);
     let on_violation = |violation| {

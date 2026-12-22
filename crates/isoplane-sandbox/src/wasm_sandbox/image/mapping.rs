@@ -162,7 +162,7 @@ fn within_memory_limit(bytes: u64, store: &Store<StoreState>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn restore_globals(
+fn restore_globals(
     store: &mut Store<StoreState>,
     globals: &[wasmtime::Global],
     template: &ImageBacking,

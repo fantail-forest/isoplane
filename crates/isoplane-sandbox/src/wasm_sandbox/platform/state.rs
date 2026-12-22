@@ -209,10 +209,10 @@ impl InstancePlatform {
     }
 
     /// Advance at a slice boundary only. A backwards host step stays invisible.
-    pub fn advance(&self, now_ms: u64) {
+    fn advance(&self, now_ms: u64) {
         self.clock_ms.fetch_max(now_ms, Ordering::Relaxed);
     }
-    pub fn slice_clock_ms(&self) -> u64 {
+    pub(super) fn slice_clock_ms(&self) -> u64 {
         self.clock_ms.load(Ordering::Relaxed)
     }
     pub fn take_trap(&self) -> Option<TrapCode> {
@@ -223,11 +223,21 @@ impl InstancePlatform {
     pub(in crate::wasm_sandbox) fn has_trap(&self) -> bool {
         self.trap_latch.lock().is_some()
     }
-    pub fn latch_trap(&self, code: TrapCode) {
+    pub(super) fn latch_trap(&self, code: TrapCode) {
         let mut g = self.trap_latch.lock();
         if g.is_none() {
             *g = Some(code);
         }
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn test_clock_ms(&self) -> u64 {
+        self.slice_clock_ms()
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn test_latch_trap(&self, code: TrapCode) {
+        self.latch_trap(code);
     }
 
     #[cfg(all(feature = "rust-guests", feature = "test-util"))]

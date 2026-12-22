@@ -299,16 +299,16 @@ impl ResidentBindings {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn current(&self) -> Arc<DispatchScope> {
-        self.platform.current()
+        self.platform.test_current()
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn slice_clock_ms(&self) -> u64 {
-        self.platform.slice_clock_ms()
+        self.platform.test_clock_ms()
     }
     /// The dispatch the current slice runs; 0 outside any dispatch.
     pub fn dispatch_id(&self) -> DispatchId {
-        self.platform.current().id()
+        self.platform.current_dispatch()
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -318,7 +318,7 @@ impl ResidentBindings {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn latch_trap(&self, code: TrapCode) {
-        self.platform.latch_trap(code)
+        self.platform.test_latch_trap(code)
     }
 }
 

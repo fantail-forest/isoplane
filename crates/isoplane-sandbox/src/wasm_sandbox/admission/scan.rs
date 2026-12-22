@@ -33,7 +33,7 @@ pub(super) struct Scan<'a> {
     pub(super) table_elements: u128,
     pub(super) max_locals: u32,
     pub(super) max_locals_fn: u32,
-    pub(super) code_entries: u32,
+    code_entries: u32,
     pub(super) custom_section_bytes: u64,
     pub(super) largest_custom: CustomSection<'a>,
     pub(super) type_count: u32,

@@ -364,7 +364,7 @@ impl ServingPlatform {
 }
 
 impl ServingPlatform {
-    pub(super) fn req_body_can_have_body(&self, owner: DispatchId) -> i64 {
+    fn req_body_can_have_body(&self, owner: DispatchId) -> i64 {
         if let Some(present) = self
             .platform
             .dispatch(owner)
@@ -377,7 +377,7 @@ impl ServingPlatform {
         0
     }
 
-    pub(super) fn resp_new(&self, payload: &[u8], owner: DispatchId) -> i64 {
+    fn resp_new(&self, payload: &[u8], owner: DispatchId) -> i64 {
         let Some(dispatch) = self.platform.dispatch(owner) else {
             return 0;
         };
