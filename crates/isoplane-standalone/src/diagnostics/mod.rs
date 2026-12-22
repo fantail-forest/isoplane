@@ -13,7 +13,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use tokio::net::TcpListener;
 
 use crate::configuration::{DiagnosticListener, StopSignal};
-use crate::observation::LocalExecutionObserver;
+use crate::observation::MetricsReader;
 use isoplane_ingress::http_server::{
     default_body_idle_secs, IncomingConnections, ListenerSettings,
 };
@@ -34,7 +34,7 @@ pub(crate) struct DiagnosticsServer {
 
 struct Endpoint {
     node: String,
-    observer: Arc<LocalExecutionObserver>,
+    snapshot: MetricsReader,
 }
 
 impl DiagnosticsServer {
@@ -42,7 +42,7 @@ impl DiagnosticsServer {
         listener: TcpListener,
         config: &DiagnosticListener,
         node: &str,
-        observer: Arc<LocalExecutionObserver>,
+        snapshot: MetricsReader,
     ) -> Self {
         Self {
             listener: IncomingConnections::new(ListenerSettings {
@@ -53,7 +53,7 @@ impl DiagnosticsServer {
             active: TaskTracker::new(),
             endpoint: Arc::new(Endpoint {
                 node: node.to_owned(),
-                observer,
+                snapshot,
             }),
         }
     }
@@ -99,7 +99,7 @@ impl Endpoint {
             (&Method::GET, "/metrics") => (
                 StatusCode::OK,
                 "text/plain; version=0.0.4",
-                prometheus::render(&self.node, self.observer.snapshot()),
+                prometheus::render(&self.node, (self.snapshot)()),
             ),
             _ => json(
                 StatusCode::NOT_FOUND,

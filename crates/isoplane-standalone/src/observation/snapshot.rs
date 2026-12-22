@@ -3,6 +3,10 @@ use crate::capacity::StartGauge;
 use isoplane_execution::execution_engine::ExecutionCounters;
 use isoplane_ingress::{IngressSnapshot, LatencySnapshot};
 
+/// Only the host can attach sources and seal observation. Diagnostics
+/// receives the bound read operation for the lifetime of its listener.
+pub(crate) type MetricsReader = Box<dyn Fn() -> MetricsSnapshot + Send + Sync>;
+
 pub(super) struct Sources {
     engine: ExecutionCounters,
     ingress: Box<dyn Fn() -> IngressSnapshot + Send + Sync>,
@@ -48,8 +52,13 @@ impl LocalExecutionObserver {
             .map_err(|_| TelemetryError::AlreadyAttached)
     }
 
+    pub(crate) fn reader(self: &std::sync::Arc<Self>) -> MetricsReader {
+        let observer = self.clone();
+        Box::new(move || observer.snapshot())
+    }
+
     /// Copies lifetime totals and gauges without resetting them or consulting live stores.
-    pub fn snapshot(&self) -> MetricsSnapshot {
+    pub(crate) fn snapshot(&self) -> MetricsSnapshot {
         let execution = self.events();
         let Some(sources) = self.sources.get() else {
             return MetricsSnapshot {

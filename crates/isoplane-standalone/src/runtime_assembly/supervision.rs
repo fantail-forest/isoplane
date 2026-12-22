@@ -69,7 +69,7 @@ impl RuntimeAssembly {
             diagnostic,
             &self.diagnostics,
             &self.node,
-            self.observer.clone(),
+            self.observer.reader(),
         ));
         let monitor = self.pressure.clone();
         let stopping = self.stop.child_token();

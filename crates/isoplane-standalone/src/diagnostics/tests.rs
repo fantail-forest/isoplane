@@ -1,4 +1,5 @@
 use super::*;
+use crate::observation::LocalExecutionObserver;
 use std::time::{Duration, Instant};
 
 #[tokio::test]
@@ -10,7 +11,7 @@ async fn a_live_diagnostics_port_needs_no_routes_and_joins_idle_scrapers() {
         listener,
         &Default::default(),
         "trusted-node",
-        observer.clone(),
+        observer.reader(),
     ));
     let stop = StopSignal::new();
     let task = server.clone();

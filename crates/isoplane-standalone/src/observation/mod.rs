@@ -3,7 +3,7 @@
 //! the tracing pipeline, which has separate collection and console filters.
 mod events;
 mod snapshot;
-pub(crate) use snapshot::MetricsSnapshot;
+pub(crate) use snapshot::{MetricsReader, MetricsSnapshot};
 
 use events::{EventTotals, Outcomes};
 use isoplane_contracts::observation::{ExecutionEvent, ExecutionObserver, ObservationError};
