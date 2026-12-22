@@ -173,15 +173,13 @@ impl Entry {
             .ok_or(ArtifactError::Corrupt)?;
         for entry in std::fs::read_dir(root).map_err(storage)? {
             let entry = entry.map_err(storage)?;
-            if !entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with("artifact-"))
+            let path = entry.path();
+            if crate::artifacts::ArtifactLocator::from_path(&path).is_none()
                 || !entry.file_type().map_err(storage)?.is_dir()
             {
                 continue;
             }
-            match crate::protected::read(&entry.path().join("baseline"), expected.len() + 1) {
+            match crate::protected::read(&path.join("baseline"), expected.len() + 1) {
                 Ok(name) if name == expected.as_bytes() => return Ok(true),
                 Ok(_) | Err(crate::protected::PrivateFileError::Missing(_)) => {}
                 Err(_) => return Err(ArtifactError::Corrupt),

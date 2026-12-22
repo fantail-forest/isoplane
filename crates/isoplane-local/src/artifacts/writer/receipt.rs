@@ -13,11 +13,26 @@ use isoplane_providers::application_secret_source::SettingsError;
 #[serde(try_from = "String", into = "String")]
 pub(crate) struct ArtifactLocator(String);
 
+impl ArtifactLocator {
+    pub(super) const PREFIX: &str = "artifact-";
+
+    #[cfg(unix)]
+    pub(in crate::artifacts) fn from_path(path: &std::path::Path) -> Option<Self> {
+        path.file_name()?.to_str()?.to_owned().try_into().ok()
+    }
+
+    /// A checked single directory component, independent of storage roots.
+    #[cfg(unix)]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl TryFrom<String> for ArtifactLocator {
     type Error = &'static str;
     fn try_from(value: String) -> Result<Self, Self::Error> {
         if !value
-            .strip_prefix("artifact-")
+            .strip_prefix(Self::PREFIX)
             .is_some_and(|tail| !tail.is_empty())
             || value.len() > 128
             || !value
@@ -64,14 +79,6 @@ pub struct Receipt<Seal> {
     pub(super) runtime_profile: isoplane_contracts::identity::RuntimeVersion,
     /// Runtime policy and application registration data.
     pub(super) manifest: AppManifest,
-}
-
-#[cfg(unix)]
-impl ArtifactLocator {
-    /// A checked single directory component, independent of storage roots.
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
 /// The protected envelope authenticates these hashes and their exact

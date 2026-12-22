@@ -517,7 +517,7 @@ fn collection_reclaims_a_crash_before_marker_creation_but_never_an_allocated_own
         let _transaction = store.transaction().unwrap();
         protected::directory(&abandoned).unwrap();
     }
-    let (active, owner) = new_publication(&store.deployment().unwrap()).unwrap();
+    let (active, owner, _) = new_publication(&store.deployment().unwrap()).unwrap();
     store.collect().unwrap();
     assert!(!abandoned.exists());
     assert!(active.path().is_dir());

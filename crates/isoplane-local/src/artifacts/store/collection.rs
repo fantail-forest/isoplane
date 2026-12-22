@@ -75,7 +75,7 @@ impl ArtifactCollection {
                 .registry()
                 .entries()?
                 .iter()
-                .filter_map(|path| path.file_name()?.to_str()?.to_owned().try_into().ok())
+                .filter_map(|path| ArtifactLocator::from_path(path))
                 .collect(),
         };
         for key in candidates {

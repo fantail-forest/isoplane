@@ -1,6 +1,6 @@
 //! A writer owns private staging only. Selection is impossible until the
 //! provider reopens the frozen settings and the persisted application.
-use super::receipt::{SettingsBinding, StagedReceipt, StoredBase, StoredInputs};
+use super::receipt::{ArtifactLocator, SettingsBinding, StagedReceipt, StoredBase, StoredInputs};
 use super::{write_image, ArtifactWriter};
 use crate::artifacts::{
     failure::{read_error, storage},
@@ -93,20 +93,18 @@ impl StagedCapture {
 /// Missing markers become eligible only after this transaction has ended.
 pub(crate) fn new_publication(
     producer: &DeploymentLock,
-) -> Result<(tempfile::TempDir, ArtifactLease), RecordError> {
+) -> Result<(tempfile::TempDir, ArtifactLease, ArtifactLocator), RecordError> {
     let records = producer.verify()?;
     let transaction = records.transaction()?;
     let registry = records.artifacts();
-    let directory = crate::artifacts::directory::temporary(Some(registry.path()), "artifact-")
-        .map_err(|error| record_io("allocating publication", registry.path(), error))?;
-    let name = directory
-        .path()
-        .file_name()
-        .and_then(|value| value.to_str())
+    let directory =
+        crate::artifacts::directory::temporary(Some(registry.path()), ArtifactLocator::PREFIX)
+            .map_err(|error| record_io("allocating publication", registry.path(), error))?;
+    let locator = ArtifactLocator::from_path(directory.path())
         .ok_or_else(|| RecordError::Identity("publication".into()))?;
-    let lease = ArtifactLease::reserve(registry.child(name, false)?)?;
+    let lease = ArtifactLease::reserve(registry.child(locator.as_str(), false)?)?;
     transaction.verify(records)?;
-    Ok((directory, lease))
+    Ok((directory, lease, locator))
 }
 
 impl ArtifactWriter {
@@ -137,7 +135,7 @@ impl ArtifactWriter {
             return Err(ArtifactError::Conflict);
         }
         let inputs = StoredInputs::bind(expected, self.authority.baseline.clone())?;
-        let (directory, lock) =
+        let (directory, lock, artifact_key) =
             new_publication(&self.authority.producer).map_err(|_| ArtifactError::Storage)?;
         if let Some(source) = &inputs.baseline {
             protected::write_new(&directory.path().join("baseline"), source.name().as_bytes())
@@ -149,21 +147,13 @@ impl ArtifactWriter {
         if expected_digest != digest {
             return Err(ArtifactError::Corrupt);
         }
-        let key = directory
-            .path()
-            .file_name()
-            .and_then(|value| value.to_str())
-            .ok_or(ArtifactError::Storage)?;
         let receipt = StagedReceipt {
             version: expected.revision.version.clone(),
             manifest: descriptor.policy,
             runtime_profile: expected.runtime.clone(),
             settings_digest: None,
             manifest_sha256: digest,
-            artifact_key: key
-                .to_owned()
-                .try_into()
-                .map_err(|_| ArtifactError::Storage)?,
+            artifact_key,
             inputs,
         };
         Ok(StagedCapture {
@@ -229,7 +219,7 @@ mod tests {
         )
         .unwrap();
         let make = || {
-            let (directory, lock) = new_publication(&owner).unwrap();
+            let (directory, lock, _) = new_publication(&owner).unwrap();
             let receipt = StagedReceipt::fixture(
                 Revision::new("app", "one"),
                 directory.path(),
