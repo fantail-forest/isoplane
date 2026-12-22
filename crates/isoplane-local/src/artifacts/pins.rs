@@ -3,7 +3,7 @@
 use super::store::{ArtifactRetirements, ImageLease, LastReader};
 use super::{ArtifactLease, DeploymentReceipt, PendingClaim};
 use crate::{
-    catalog::{DeploymentLock, DeploymentRecords, RecordError, SelectionRead},
+    catalog::{DeploymentRecords, PublisherProof, RecordError, SelectionRead},
     protected::{Directory, PrivateFileError},
 };
 use isoplane_contracts::identity::Revision;
@@ -22,7 +22,7 @@ pub struct DeploymentPin {
 enum PinAuthority {
     Publisher {
         owner: String,
-        producer: Weak<DeploymentLock>,
+        proof: PublisherProof,
     },
     Readback,
     Candidate(DeploymentRecords),
@@ -30,19 +30,22 @@ enum PinAuthority {
 }
 
 impl DeploymentPin {
-    pub(crate) fn publisher(&self, owner: &str) -> Option<Arc<DeploymentLock>> {
+    pub(crate) fn publication(
+        &self,
+        owner: &str,
+        registry: &Directory,
+    ) -> Option<(&PublisherProof, PendingClaim)> {
         let PinAuthority::Publisher {
             owner: issued,
-            producer,
+            proof,
         } = &self.authority
         else {
             return None;
         };
-        let producer = producer.upgrade()?;
-        if owner != issued || self.verify(producer.registry()).is_err() {
+        if owner != issued || self.verify(registry).is_err() {
             return None;
         }
-        Some(producer)
+        Some((proof, self.lease.pending()))
     }
 
     fn verify(&self, registry: &Directory) -> Result<(), PrivateFileError> {
@@ -54,14 +57,14 @@ impl DeploymentPin {
         Ok(())
     }
 
-    pub(crate) fn pending(&self) -> PendingClaim {
-        self.lease.pending()
+    pub(crate) fn into_receipt(self) -> DeploymentReceipt {
+        self.receipt
     }
 
     /// Pin the artifact produced under an exclusive staging lease.
     pub(crate) fn from_publication(
         owner: &str,
-        producer: &Arc<DeploymentLock>,
+        proof: PublisherProof,
         receipt: DeploymentReceipt,
         lease: ArtifactLease,
     ) -> Self {
@@ -70,7 +73,7 @@ impl DeploymentPin {
             lease: lease.into(),
             authority: PinAuthority::Publisher {
                 owner: owner.to_owned(),
-                producer: Arc::downgrade(producer),
+                proof,
             },
         }
     }
@@ -123,7 +126,7 @@ impl RegistrationPin {
             return Err(RecordError::Identity(receipt.policy().name.clone()));
         }
         self.verify(records.artifacts())?;
-        Ok(self.pin.pending())
+        Ok(self.pin.lease.pending())
     }
 
     /// Borrow the receipt for this exact registration, even after route replacement.

@@ -51,11 +51,11 @@ impl ArtifactLease {
     pub(super) fn id(&self) -> FileId {
         self.directory.id()
     }
-    pub(crate) fn directory(&self) -> &Path {
+    pub(super) fn directory(&self) -> &Path {
         self.directory.path()
     }
 
-    pub(crate) fn verify(&self) -> Result<(), Error> {
+    pub(super) fn verify(&self) -> Result<(), Error> {
         self.lock.file.verify()
     }
 

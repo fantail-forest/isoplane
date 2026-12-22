@@ -199,7 +199,7 @@ impl ArtifactWriter {
         let _published = staged.directory.keep();
         Ok(DeploymentPin::from_publication(
             &staged.owner,
-            &staged.producer,
+            staged.producer.proof(),
             receipt,
             staged.lock,
         ))

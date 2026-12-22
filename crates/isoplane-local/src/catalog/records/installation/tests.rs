@@ -202,7 +202,7 @@ fn offline_selection_requires_both_owners_and_the_exact_publication() {
     let producer = Arc::new(records.deployment().unwrap());
     let (first, lease, _) = publication(&records, "app", "one");
     let reference = first.template();
-    let pin = DeploymentPin::from_publication("owner", &producer, first.clone(), lease);
+    let pin = DeploymentPin::from_publication("owner", producer.proof(), first.clone(), lease);
     let other = foreign.daemon().unwrap();
     assert!(records
         .select(&exclusive, "owner", &pin, &reference)

@@ -302,11 +302,9 @@ impl ActiveInstallation {
                 Ok(OfflineSelection::Committed)
             }
             Err(RecordError::Busy(_)) => {
-                let _producer = self.records.verified(owner, &pin, reference)?;
+                let receipt = self.records.handoff(owner, pin, reference)?;
                 self.live_exchange
                     .store(true, std::sync::atomic::Ordering::Release);
-                let receipt = pin.receipt().clone();
-                drop(pin);
                 Ok(OfflineSelection::LiveOwner {
                     receipt: Box::new(receipt),
                     handoff: LiveHandoff(self),

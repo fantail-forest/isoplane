@@ -13,8 +13,12 @@ pub(crate) use writer::{ArtifactLocator, SealTarget};
 
 #[cfg(unix)]
 mod lease;
+#[cfg(all(unix, test))]
+pub(crate) use lease::ArtifactLease;
+#[cfg(all(unix, not(test)))]
+use lease::ArtifactLease;
 #[cfg(unix)]
-pub(crate) use lease::{ArtifactLease, PendingClaim};
+pub(crate) use lease::PendingClaim;
 #[cfg(unix)]
 mod pins;
 #[cfg(unix)]

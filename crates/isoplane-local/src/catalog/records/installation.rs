@@ -110,6 +110,16 @@ pub struct DeploymentLock {
     staged: std::sync::OnceLock<Arc<Deployment>>,
 }
 
+/// The writer can prove which deployment issued its output without handing
+/// the file pin the ability to keep the producer alive or regain its lock.
+pub(crate) struct PublisherProof(std::sync::Weak<DeploymentLock>);
+
+impl DeploymentLock {
+    pub(crate) fn proof(self: &Arc<Self>) -> PublisherProof {
+        PublisherProof(Arc::downgrade(self))
+    }
+}
+
 struct Deployment {
     initial: Descriptor,
     bound: std::sync::OnceLock<super::BoundRevision>,
@@ -328,17 +338,17 @@ impl DeploymentRecords {
 
     /// A candidate is eligible for handoff only after the producer has
     /// bound the exact read-back reference to the immutable staged record.
-    pub(in crate::catalog) fn verified(
+    fn verified(
         &self,
         owner: &str,
         pin: &DeploymentPin,
         reference: &TemplateReference,
-    ) -> Result<Arc<DeploymentLock>, RecordError> {
+    ) -> Result<(Arc<DeploymentLock>, PendingClaim), RecordError> {
         let receipt = pin.receipt();
         let deny = || RecordError::Identity(receipt.policy().name.clone());
-        let producer = pin.publisher(owner).ok_or_else(deny)?;
-        producer.verify()?;
-        if !self.same_installation(&producer.records) {
+        let (proof, claim) = pin.publication(owner, self.artifacts()).ok_or_else(deny)?;
+        let producer = proof.0.upgrade().ok_or_else(deny)?;
+        if !self.same_installation(producer.verify()?) {
             return Err(deny());
         }
         let record = producer
@@ -355,7 +365,19 @@ impl DeploymentRecords {
         {
             return Err(deny());
         }
-        Ok(producer)
+        Ok((producer, claim))
+    }
+
+    /// Release the exclusive file claim for a daemon to acquire. The
+    /// installation keeps its producer lease across the exchange.
+    pub(in crate::catalog) fn handoff(
+        &self,
+        owner: &str,
+        pin: DeploymentPin,
+        reference: &TemplateReference,
+    ) -> Result<DeploymentReceipt, RecordError> {
+        let (_producer, _) = self.verified(owner, &pin, reference)?;
+        Ok(pin.into_receipt())
     }
 
     pub(in crate::catalog) fn select(
@@ -368,8 +390,8 @@ impl DeploymentRecords {
         if !exclusive.authorizes(self) {
             return Err(RecordError::Identity(reference.revision.app.clone()));
         }
-        let _producer = self.verified(owner, pin, reference)?;
-        self.encode(owner, pin.receipt(), pin.pending())?.commit()
+        let (_producer, claim) = self.verified(owner, pin, reference)?;
+        self.encode(owner, pin.receipt(), claim)?.commit()
     }
 
     #[cfg(test)]
