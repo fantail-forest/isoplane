@@ -29,7 +29,7 @@ use super::{
     lifecycle::{Registration, WorkLease},
     operations::PendingOperations,
     route_breaker::{RouteOutcome, RouteTicket},
-    state::{self, InvalidStart, PlacementRequest, ReadySignal},
+    state::{self, InvalidStart, PlacementRequest, ReadySignal, UnstartedInvocation},
 };
 
 /// Ownership at an empty guest stack. A parked invocation keeps all its
@@ -96,6 +96,28 @@ use super::accounting::Usage;
 use super::accounting::{CorrelationExhausted, ExecutionAccounting, ExecutionRecord};
 
 pub(super) use isoplane_contracts::outcome::TerminalReason;
+
+impl UnstartedInvocation {
+    /// Only the initial queue submission binds a route. Returning a
+    /// displaced job preserves both the probe and the admission permit.
+    pub(super) fn bind_route(
+        self: Box<Self>,
+        route: Result<RouteTicket, Refusal>,
+    ) -> Result<Box<Self>, Refusal> {
+        if let Err(reason) = route.and_then(|ticket| self.owner().protect(ticket)) {
+            self.reject(reason);
+            return Err(reason);
+        }
+        Ok(self)
+    }
+
+    /// Refusal consumes a provisional submission. It releases the ticket
+    /// without breaker feedback and creates no accepted terminal outcome.
+    pub(super) fn reject(self, reason: Refusal) {
+        let (owner, _) = self.withdraw();
+        owner.reject(reason);
+    }
+}
 
 /// Only the terminal owner can release work capacity or send the outcome.
 /// Placement shares the pin but never receives either right.
@@ -215,8 +237,14 @@ impl InvocationOwner {
         }))
     }
 
-    pub(super) fn protect(&self, ticket: RouteTicket) {
-        self.state.lock().route = Some(ticket);
+    fn protect(&self, ticket: RouteTicket) -> Result<(), Refusal> {
+        let mut state = self.state.lock();
+        let receipt = state.receipt.as_ref().ok_or(Refusal::Capacity)?;
+        if !receipt.placement.covered_by(&receipt.permit) {
+            return Err(Refusal::Capacity);
+        }
+        state.route = Some(ticket);
+        Ok(())
     }
 
     pub(super) fn registration(&self) -> &Arc<Registration> {
@@ -251,16 +279,8 @@ impl InvocationOwner {
             .ok_or(InvalidStart::Stale)
     }
 
-    pub(super) fn has_work_permit(&self) -> bool {
-        self.state
-            .lock()
-            .receipt
-            .as_ref()
-            .is_some_and(|receipt| receipt.placement.covered_by(&receipt.permit))
-    }
-
     /// Only an invocation refused before commit reaches this path.
-    pub(super) fn reject(&self, reason: Refusal) {
+    fn reject(&self, reason: Refusal) {
         let rights = {
             let mut state = self.state.lock();
             (

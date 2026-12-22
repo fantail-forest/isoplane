@@ -32,26 +32,30 @@ fn terminal_dispatches_release_the_breaker_probe_before_their_last_reference() {
         TerminalReason::AcquisitionFailed,
     ] {
         let owner = executor.completion_owner(&module, &http(1)).expect("owner");
-        owner.protect(
-            executor
-                .admission
-                .breaker()
-                .check_at(&key, 6_000)
-                .expect("probe"),
-        );
+        owner
+            .protect(
+                executor
+                    .admission
+                    .breaker()
+                    .check_at(&key, 6_000)
+                    .expect("probe"),
+            )
+            .unwrap();
         assert!(executor.admission.breaker().check_at(&key, 6_000).is_err());
         owner.select(reason, 500);
         owner.finish();
         assert!(executor.admission.breaker().check_at(&key, 6_000).is_ok());
     }
     let owner = executor.completion_owner(&module, &http(2)).expect("owner");
-    owner.protect(
-        executor
-            .admission
-            .breaker()
-            .check_at(&key, 6_000)
-            .expect("probe"),
-    );
+    owner
+        .protect(
+            executor
+                .admission
+                .breaker()
+                .check_at(&key, 6_000)
+                .expect("probe"),
+        )
+        .unwrap();
     owner.reject(Refusal::Overloaded);
     assert!(executor.admission.breaker().check_at(&key, 6_000).is_ok());
     executor.shutdown_blocking();
@@ -1245,7 +1249,9 @@ fn completion_retains_the_probe_through_the_final_reactor_poll() {
     let key = RouteKeyId::new(module.clone(), "/".into());
     executor.admission.breaker().record_kills(&key, 3);
     let owner = executor.completion_owner(&module, &http(1)).unwrap();
-    owner.protect(executor.admission.breaker().check_at(&key, 6000).unwrap());
+    owner
+        .protect(executor.admission.breaker().check_at(&key, 6000).unwrap())
+        .unwrap();
     assert!(owner.clone().enter().is_ok());
     owner.select(TerminalReason::GuestTrap, 500);
     owner.finish();
@@ -1274,13 +1280,15 @@ fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
     let module = app(&executor, "grace-feedback", FakeBehaviour::done());
     let key = RouteKeyId::new(module.clone(), "/".into());
     let owner = executor.completion_owner(&module, &http(9)).unwrap();
-    owner.protect(
-        executor
-            .admission
-            .breaker()
-            .check_at(&key, wall_millis())
-            .unwrap(),
-    );
+    owner
+        .protect(
+            executor
+                .admission
+                .breaker()
+                .check_at(&key, wall_millis())
+                .unwrap(),
+        )
+        .unwrap();
     assert!(owner.clone().enter().is_ok());
     owner.select(TerminalReason::CancellationGraceExpired, 503);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);

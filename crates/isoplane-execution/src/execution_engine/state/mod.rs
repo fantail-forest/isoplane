@@ -7,7 +7,7 @@ use isoplane_sandbox::wasm_sandbox::DispatchScope;
 use std::sync::Arc;
 
 use isoplane_contracts::{
-    dispatch::{Cancellation, MatchDeadline, Refusal, WorkPermit},
+    dispatch::{Cancellation, MatchDeadline, WorkPermit},
     guest::invocation::GuestDispatch,
     identity::{DispatchId, InstanceId, InvocationId, LocalTarget, Revision},
 };
@@ -109,13 +109,6 @@ impl UnstartedInvocation {
             owner: self.owner,
             responder: self.responder,
         }
-    }
-
-    /// Refusal consumes a provisional submission. It releases the ticket
-    /// without breaker feedback and creates no accepted terminal outcome.
-    pub(super) fn reject(self, reason: Refusal) {
-        let (owner, _) = self.withdraw();
-        owner.reject(reason);
     }
 
     pub(super) fn withdraw(self) -> (Arc<InvocationOwner>, Responder) {

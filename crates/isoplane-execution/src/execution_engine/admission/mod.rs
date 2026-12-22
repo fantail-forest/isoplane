@@ -143,20 +143,10 @@ impl InvocationAdmission {
 
     fn enqueue(&self, raw_path: String, job: Box<UnstartedInvocation>) -> Result<(), Refusal> {
         let key = RouteKeyId::new(job.revision().clone(), raw_path);
-        match self.breaker.check(key) {
-            Ok(ticket) => job.owner().protect(ticket),
-            Err(reason) => {
-                self.metrics.count(Count::BreakerRefusal);
-                job.reject(reason);
-                return Err(reason);
-            }
-        }
-        // This binding is immutable. Only a new submission spends a work
-        // permit. Later queue visits recheck the pin and waiting conditions.
-        if !job.owner().has_work_permit() {
-            job.reject(Refusal::Capacity);
-            return Err(Refusal::Capacity);
-        }
+        let route = self.breaker.check(key).inspect_err(|_| {
+            self.metrics.count(Count::BreakerRefusal);
+        });
+        let job = job.bind_route(route)?;
         self.queue.enqueue(ScheduledInvocation::waiting(job))
     }
 
