@@ -138,7 +138,9 @@ internal sealed class PausedValues(TargetEventArgs stopped, Func<int> allocate, 
     private void WaitForValue(ObjectValue value)
     {
         FrameValues.Attach(stopped.Backtrace.GetFrame(0), value);
-        if (value.IsEvaluating && !value.WaitHandle.WaitOne(EvaluationOptions.DefaultOptions.EvaluationTimeout))
+        // Building a display value can inspect many members in the paused guest.
+        // The backend bounds each individual evaluation separately.
+        if (value.IsEvaluating && !value.WaitHandle.WaitOne(session.EvaluationOptions.MemberEvaluationTimeout))
             throw new ProtocolException("Value evaluation timed out.");
     }
 
