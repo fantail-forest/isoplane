@@ -83,9 +83,16 @@ impl Directory {
         check(&self.0.file, self.path(), true).map(|_| ())
     }
 
-    pub(crate) fn handle(&self) -> Result<File, Error> {
-        self.verify()?;
-        self.0.file.try_clone().map_err(|e| io(self.path(), e))
+    /// Keep Linux socket addresses short even for a deeply nested
+    /// installation. The caller borrows the directory for the path's lifetime.
+    pub(crate) fn socket_path(&self, name: &str) -> PathBuf {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            PathBuf::from(format!("/proc/self/fd/{}/{name}", self.0.file.as_raw_fd()))
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.path().join(name)
     }
 
     fn leaf<'a>(&self, path: &'a Path) -> Result<&'a OsStr, Error> {

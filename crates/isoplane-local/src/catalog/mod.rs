@@ -108,7 +108,7 @@ pub(crate) use records::installation::{
     io as record_io, DeploymentLock, DurableReferences, SelectionRead, StagedRecord,
 };
 #[cfg(unix)]
-pub use records::installation::{DaemonLease, OperatorDirectory, RecordError, MAX_SELECTION_BYTES};
+pub use records::installation::{DaemonLease, OperatorEndpoint, RecordError, MAX_SELECTION_BYTES};
 
 #[cfg(unix)]
 pub use routes::publication::{PublicationError, PublicationIntent, PublicationLimit, RouteStatus};

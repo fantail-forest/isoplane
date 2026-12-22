@@ -1,7 +1,6 @@
 //! Installation identity, exclusive ownership and serialized access to
 //! selection and artifact names. A checked path alone grants no authority.
 use super::*;
-use std::fs::File;
 use std::sync::OnceLock;
 
 /// Exclusive right to bind the operator socket in this installation.
@@ -10,30 +9,34 @@ pub struct DaemonLease {
     records: DeploymentRecords,
 }
 
-/// The operator endpoint is valid only while the associated lock is held.
-pub struct OperatorDirectory<'a> {
+/// A socket address borrowed from the current daemon or deployment lock.
+pub struct OperatorEndpoint<'a> {
     held: &'a Lock,
     records: &'a DeploymentRecords,
+    address: PathBuf,
 }
 
-impl OperatorDirectory<'_> {
-    /// Recheck both the lock and installation before lending the root path and duplicating
-    /// the directory handle.
-    pub fn open(&self) -> std::io::Result<(&Path, File)> {
+impl<'a> OperatorEndpoint<'a> {
+    fn new(held: &'a Lock, records: &'a DeploymentRecords) -> Self {
+        Self {
+            held,
+            records,
+            address: records.0.root.socket_path("deploy.sock"),
+        }
+    }
+
+    /// Check installation ownership again before each bind, retry or cleanup.
+    pub fn path(&self) -> std::io::Result<&Path> {
         self.held.verify().map_err(std::io::Error::other)?;
         self.records.verify().map_err(std::io::Error::other)?;
-        let root = &self.records.0.root;
-        Ok((root.path(), root.handle().map_err(std::io::Error::other)?))
+        Ok(&self.address)
     }
 }
 
 impl DaemonLease {
     /// Borrow the control endpoint for the lifetime of daemon ownership.
-    pub fn operator(&self) -> OperatorDirectory<'_> {
-        OperatorDirectory {
-            held: &self.held,
-            records: &self.records,
-        }
+    pub fn operator(&self) -> OperatorEndpoint<'_> {
+        OperatorEndpoint::new(&self.held, &self.records)
     }
 
     pub(super) fn authorizes(&self, records: &DeploymentRecords) -> bool {
@@ -43,11 +46,8 @@ impl DaemonLease {
 
 impl DeploymentLock {
     /// Borrow the control endpoint under the deployment lock.
-    pub fn operator(&self) -> OperatorDirectory<'_> {
-        OperatorDirectory {
-            held: &self.held,
-            records: &self.records,
-        }
+    pub fn operator(&self) -> OperatorEndpoint<'_> {
+        OperatorEndpoint::new(&self.held, &self.records)
     }
 
     pub(crate) fn verify(&self) -> Result<&DeploymentRecords, RecordError> {

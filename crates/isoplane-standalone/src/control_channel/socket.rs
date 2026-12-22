@@ -1,46 +1,20 @@
-//! The directory handle keeps the short Linux address valid across
-//! rename. Socket cleanup is subordinate to daemon ownership.
+//! Local storage lends the operator address under an installation lock.
+//! The daemon owns its socket until the last worker joins.
 use super::{Activation, ActivationReply, ControlCause, ControlChannel, ControlError};
-use isoplane_local::catalog::{DaemonLease, LiveHandoff, OperatorDirectory};
+use isoplane_local::catalog::{DaemonLease, LiveHandoff, OperatorEndpoint};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, ErrorKind},
     os::unix::fs::{FileTypeExt, MetadataExt},
-    path::PathBuf,
+    path::Path,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio_util::sync::CancellationToken;
 
-struct Address {
-    _root: File,
-    path: PathBuf,
-}
-
-impl Address {
-    fn open(operator: &OperatorDirectory<'_>) -> io::Result<Self> {
-        let (_root, directory) = operator.open()?;
-        #[cfg(target_os = "linux")]
-        let path = {
-            use std::os::fd::AsRawFd;
-            PathBuf::from(format!(
-                "/proc/self/fd/{}/deploy.sock",
-                directory.as_raw_fd()
-            ))
-        };
-        #[cfg(not(target_os = "linux"))]
-        let path = _root.join("deploy.sock");
-        Ok(Self {
-            _root: directory,
-            path,
-        })
-    }
-}
-
-/// The supervisor keeps the path and daemon lease even after intake stops.
+/// The supervisor keeps the socket identity and daemon lease even after intake stops.
 pub(crate) struct OperatorBinding {
-    address: Address,
     identity: (u64, u64),
     daemon: DaemonLease,
 }
@@ -53,8 +27,8 @@ impl OperatorBinding {
     }
 
     fn open(daemon: DaemonLease) -> io::Result<(Self, std::os::unix::net::UnixListener)> {
-        let address = Address::open(&daemon.operator())?;
-        let path = &address.path;
+        let endpoint = daemon.operator();
+        let path = endpoint.path()?;
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(path)?,
             Ok(_) => {
@@ -70,7 +44,6 @@ impl OperatorBinding {
         let metadata = fs::symlink_metadata(path)?;
         let owner = Self {
             identity: (metadata.dev(), metadata.ino()),
-            address,
             daemon,
         };
         listener.set_nonblocking(true)?;
@@ -80,10 +53,10 @@ impl OperatorBinding {
 
 impl Drop for OperatorBinding {
     fn drop(&mut self) {
-        if self.daemon.operator().open().is_err() {
+        let endpoint = self.daemon.operator();
+        let Ok(path) = endpoint.path() else {
             return;
-        }
-        let path = &self.address.path;
+        };
         if fs::symlink_metadata(path).is_ok_and(|file| {
             file.file_type().is_socket() && (file.dev(), file.ino()) == self.identity
         }) {
@@ -168,18 +141,18 @@ impl ControlChannel<LiveHandoff> {
 }
 
 async fn exchange(
-    root: OperatorDirectory<'_>,
+    endpoint: OperatorEndpoint<'_>,
     bytes: &[u8],
     stop: &CancellationToken,
 ) -> Result<ActivationReply, ControlError> {
     let try_once = || async {
-        let address = Address::open(&root).map_err(ControlCause::Transport)?;
+        let address = endpoint.path().map_err(ControlCause::Transport)?;
         // A partial frame cannot be dispatched. Once all bytes are
         // written a lost reply is ambiguous, including at shutdown.
         let mut stream = tokio::select! {
             biased;
             ()=stop.cancelled()=>return Err(ControlError::Shutdown),
-            sent=send(&address,bytes)=>sent?,
+            sent=send(address,bytes)=>sent?,
         };
         tokio::select! {
             biased;
@@ -203,8 +176,8 @@ async fn exchange(
     reply.map_err(|reason| ControlCause::Remote(reason).into())
 }
 
-async fn send(address: &Address, bytes: &[u8]) -> Result<UnixStream, ControlError> {
-    let mut stream = UnixStream::connect(&address.path)
+async fn send(address: &Path, bytes: &[u8]) -> Result<UnixStream, ControlError> {
+    let mut stream = UnixStream::connect(address)
         .await
         .map_err(ControlCause::Transport)?;
     authorize(&stream)?;

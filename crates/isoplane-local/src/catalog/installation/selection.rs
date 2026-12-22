@@ -328,7 +328,7 @@ pub struct LiveHandoff(Arc<ActiveInstallation>);
 
 impl LiveHandoff {
     /// Keep the producer lock while borrowing the live installation's socket.
-    pub fn operator(&self) -> crate::catalog::OperatorDirectory<'_> {
+    pub fn operator(&self) -> crate::catalog::OperatorEndpoint<'_> {
         self.0.producer.operator()
     }
 

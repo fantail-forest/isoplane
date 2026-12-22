@@ -15,7 +15,7 @@ use crate::protected::{Directory, Lock, LockMode};
 mod authority;
 mod references;
 use authority::Transaction;
-pub use authority::{DaemonLease, OperatorDirectory};
+pub use authority::{DaemonLease, OperatorEndpoint};
 pub(crate) use references::DurableReferences;
 #[cfg(test)]
 mod tests;
