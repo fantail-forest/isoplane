@@ -11,6 +11,18 @@ use isoplane_contracts::{
 use isoplane_sandbox::wasm_sandbox::{testing::InstanceSource, OperationServices};
 use std::sync::Arc;
 
+pub(super) fn guest_module(imports: &str, data: &str, body: &str) -> Vec<u8> {
+    use isoplane_test_support::WAT_DISPATCH_ID;
+    wat::parse_str(format!(
+        r#"(module {imports} {WAT_DISPATCH_ID}
+        (memory (export "memory") 2 2) {data}
+            (func (export "isoplane_alloc") (param i32 i32) (result i32) i32.const 4096)
+            (func (export "isoplane_handle") (param i32 i32) (result i64) {body})
+            (func (export "isoplane_wake") (param i64 i32 i32) (result i64) unreachable))"#
+    ))
+    .expect("guest module WAT")
+}
+
 pub(super) fn services() -> Arc<OperationServices> {
     crate::fakes::scripted_services(Vec::new(), 64).0
 }

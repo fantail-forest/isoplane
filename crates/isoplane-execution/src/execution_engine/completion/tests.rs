@@ -1,11 +1,11 @@
 use super::*;
-use crate::execution_engine::fixtures::{app, executor, http, manifest};
+use crate::execution_engine::fixtures::{app, executor, guest_module, http, manifest};
 use crate::fakes::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use isoplane_contracts::{dispatch::Refusal, guest::status::PollStatus, identity::Revision};
 use isoplane_sandbox::wasm_sandbox::{testing::InstanceSource, SliceEntry};
-use isoplane_test_support::{wait_for, WAT_DISPATCH_ID};
+use isoplane_test_support::wait_for;
 
 use crate::{
     execution_engine::{
@@ -593,28 +593,14 @@ fn real_completion_engine(
     (executor, module)
 }
 
-fn real_completion_wasm(imports: &str, data: &str, body: &str) -> Vec<u8> {
-    wat::parse_str(format!(
-        r#"(module {imports} {WAT_DISPATCH_ID}
-        (memory (export "memory") 2 2) {data}
-            (func (export "isoplane_alloc") (param i32 i32) (result i32) i32.const 4096)
-            (func (export "isoplane_handle") (param i32 i32) (result i64) {body})
-            (func (export "isoplane_wake") (param i64 i32 i32) (result i64) unreachable))"#
-    ))
-    .expect("real completion WAT")
-}
-
 fn real_completion_outcome(
     body: &str,
     occupancy_ms: u32,
     slice_wall_ms_cap: u32,
 ) -> serde_json::Map<String, serde_json::Value> {
     let events = Events::new("real-completion");
-    let (executor, module) = real_completion_engine(
-        &events,
-        real_completion_wasm("", "", body),
-        slice_wall_ms_cap,
-    );
+    let (executor, module) =
+        real_completion_engine(&events, guest_module("", "", body), slice_wall_ms_cap);
     let record = GuestDispatch {
         occupancy_budget_ms: occupancy_ms,
         ..http(123)
@@ -731,7 +717,7 @@ async fn ended_real_guest_response(transport_failure: bool) {
     })
     .expect("response contract");
     let encoded = isoplane_test_support::wat_bytes(&head);
-    let wasm = real_completion_wasm(
+    let wasm = guest_module(
             r#"(import "isoplane" "resp_new" (func $response (param i32 i32 i64) (result i32)))
             (import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))"#,
             &format!(r#"(data (i32.const 1024) "{encoded}")"#),
@@ -1356,7 +1342,7 @@ fn an_abort_returns_only_its_safe_classification_to_the_serving_path() {
     let events = Events::new("private-abort");
     let (engine, module) = real_completion_engine(
         &events,
-        real_completion_wasm(
+        guest_module(
             r#"(import "isoplane" "abort" (func $abort (param i32 i32)))"#,
             r#"(data (i32.const 1024) "abort-private")"#,
             "i32.const 1024 i32.const 13 call $abort unreachable",

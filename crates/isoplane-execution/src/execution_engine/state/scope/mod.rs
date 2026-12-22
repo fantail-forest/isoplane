@@ -23,7 +23,12 @@ use std::sync::Arc;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_contracts::identity::InstanceId;
+    use crate::execution_engine::fixtures::{guest_module, http};
+    use isoplane_contracts::{guest::status::PollStatus, identity::InstanceId};
+    use isoplane_sandbox::wasm_sandbox::{
+        testing::{PrivateStore, StoreBackend},
+        SandboxProfile, WasmSandbox,
+    };
 
     use isoplane_contracts::guest::imports::IMPORTS;
 
@@ -210,21 +215,51 @@ mod tests {
         }
     }
 
+    fn linked_guest(c: &InstanceExecution, import: &str, body: &str) -> PrivateStore {
+        let engine = WasmSandbox::new(SandboxProfile {
+            pooling: false,
+            max_memory_bytes: 2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
+            ..Default::default()
+        })
+        .unwrap();
+        let template = engine
+            .load_template(&guest_module(import, "", body))
+            .unwrap();
+        engine
+            .open_fixture(&template, Box::new(c.bindings()))
+            .unwrap()
+    }
+
     #[test]
     fn the_coarse_clock_reads_the_host_selected_slice_time() {
         let c = ctx();
+        let mut guest = linked_guest(
+            &c,
+            r#"(import "isoplane" "clock_now_coarse" (func $clock (result i64)))"#,
+            "(i64.store (i32.const 0) (call $clock)) (i64.const 0)",
+        );
+        let mut read_clock = || {
+            let report = guest.dispatch(&http(1), Default::default());
+            assert!(
+                matches!(report.status, PollStatus::Done { .. }),
+                "{report:?}"
+            );
+            u64::from_le_bytes(guest.memory()[..8].try_into().unwrap())
+        };
         c.begin_dispatch(1_000, 1);
-        let mut b = c.bindings();
         assert_eq!(
-            b.call_sync(call("clock_now_coarse", &[], [0; 3])),
+            read_clock(),
             1_000,
             "the guest reads the selected slice clock"
         );
-        assert_eq!(b.slice_clock_ms(), 1_000, "and so do the bindings");
-
+        assert_eq!(
+            c.bindings().slice_clock_ms(),
+            1_000,
+            "and so do the bindings"
+        );
         c.begin_slice(1_007, 1);
         assert_eq!(
-            b.call_sync(call("clock_now_coarse", &[], [0; 3])),
+            read_clock(),
             1_007,
             "the clock advances at the slice boundary and only there"
         );
@@ -313,11 +348,19 @@ mod tests {
     #[test]
     fn abort_latches_a_panic_trap() {
         let c = ctx();
-        let mut b = c.bindings();
-        b.call_sync(call("abort", b"boom", [0; 3]));
+        c.begin_dispatch(1_000, 1);
+        let mut guest = linked_guest(
+            &c,
+            r#"(import "isoplane" "abort" (func $abort (param i32 i32)))"#,
+            "(call $abort (i32.const 0) (i32.const 4)) (i64.const 0)",
+        );
+        guest.memory()[..4].copy_from_slice(b"boom");
+        let report = guest.dispatch(&http(1), Default::default());
         assert_eq!(
-            c.take_trap(),
-            Some(TrapCode::Panic),
+            report.status,
+            PollStatus::Trapped {
+                code: TrapCode::Panic
+            },
             "a guest abort is a panic trap"
         );
     }

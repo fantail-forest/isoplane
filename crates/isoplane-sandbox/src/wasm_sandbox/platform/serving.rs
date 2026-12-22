@@ -226,20 +226,7 @@ impl ServingPlatform {
     }
 
     pub(super) fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
-        let def = call.import.definition();
-        if matches!(def.kind, ImportKind::Future) {
-            self.platform.latch_trap(TrapCode::Protocol);
-            return 0;
-        }
-        let ctx = &self.platform;
-
         match call.import {
-            HostImport::Abort => {
-                let msg = String::from_utf8_lossy(call.payload).to_string();
-                tracing::warn!(tenant = %ctx.tenant(), instance = %ctx.instance(), %msg, "guest abort");
-                ctx.latch_trap(TrapCode::Panic);
-                0
-            }
             HostImport::LogEmit => self.log_emit(call.payload, call.scalars),
             #[cfg(feature = "rust-guests")]
             HostImport::TraceSpanBegin => self.trace_span_begin(call.payload),
@@ -251,7 +238,6 @@ impl ServingPlatform {
                 self.native_owner = DispatchId::from_number(call.scalars[0]);
                 0
             }
-            HostImport::ClockNowCoarse => ctx.slice_clock_ms() as i64,
 
             HostImport::FutureCancel => {
                 if let Some(ctx) = self.platform.context_for(&self.platform.current()) {
@@ -267,9 +253,13 @@ impl ServingPlatform {
             }
             HostImport::RespFinish => self.resp_finish(call.scalars[0] as u32),
 
+            other if matches!(other.definition().kind, ImportKind::Future) => {
+                self.platform.latch_trap(TrapCode::Protocol);
+                0
+            }
             other => {
                 tracing::error!(import = other.name(), "sync import with no route");
-                ctx.latch_trap(TrapCode::CapabilityViolation);
+                self.platform.latch_trap(TrapCode::CapabilityViolation);
                 0
             }
         }
