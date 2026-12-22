@@ -145,6 +145,12 @@ enum Phase {
     Debug,
 }
 
+impl Phase {
+    fn needs_instrumentation(self, report: &ValidationReport) -> bool {
+        self == Self::Source && report.has_initialize()
+    }
+}
+
 struct Refusal {
     malformed: bool,
     violations: Vec<Violation>,
@@ -203,7 +209,8 @@ fn validate_portable(
                     "module collides with reserved preparation exports",
                 ));
             }
-            if phase != Phase::Source || !report.has_initialize() {
+            let final_code = !phase.needs_instrumentation(&report);
+            if final_code {
                 check_globals(&scan, &mut v);
             }
             check_memory(
@@ -216,7 +223,7 @@ fn validate_portable(
                 &mut v,
             );
             check_bombs(&scan, &mut v, limits);
-            if v.is_empty() && (phase != Phase::Source || !report.has_initialize()) {
+            if v.is_empty() && final_code {
                 exports = scan.capture_exports();
             }
         }
@@ -285,15 +292,11 @@ impl Refusal {
     }
 }
 
-/// Both early package screening and native admission measure the same input.
-/// Only native admission can issue evidence for a particular engine.
-fn inspect(
-    input: &ModuleInput,
-    profile: &ModuleProfile,
-    phase: Phase,
-) -> Result<Inspection, Refusal> {
+/// Apply the same declared memory and structural policy to the package,
+/// the admitted source and the executable produced by instrumentation.
+fn inspect(wasm: &[u8], profile: &ModuleProfile, phase: Phase) -> Result<Inspection, Refusal> {
     validate_portable(
-        input.wasm(),
+        wasm,
         profile.memory_limit,
         profile
             .runtime
@@ -342,7 +345,7 @@ impl ModuleAdmission {
     ) -> Result<ValidationReport, AdmissionError> {
         let profile =
             ModuleProfile::for_application(runtime.clone(), manifest, ModulePurpose::Application);
-        let inspection = inspect(input, &profile, Phase::Source)
+        let inspection = inspect(input.wasm(), &profile, Phase::Source)
             .map_err(|failure| AdmissionError::Rejected(failure.violations))?;
         size_budget(input, &profile)?;
         Ok(inspection.report)
@@ -363,7 +366,7 @@ impl ModuleAdmission {
         {
             return Err(AdmissionFault::Denied);
         }
-        let mut inspection = inspect(&input, profile, phase).map_err(Refusal::classify)?;
+        let mut inspection = inspect(input.wasm(), profile, phase).map_err(Refusal::classify)?;
         if profile.guest_memory_bytes.is_some_and(|limit| {
             isoplane_contracts::config::memory_ceiling_bytes(limit.get())
                 > self.memory_ceiling_bytes
@@ -376,18 +379,9 @@ impl ModuleAdmission {
             return Err(AdmissionFault::MissingStage);
         }
         size_budget(&input, profile).map_err(AdmissionFault::Size)?;
-        let instrumented = if phase == Phase::Source && inspection.report.has_initialize() {
+        let instrumented = if phase.needs_instrumentation(&inspection.report) {
             let code = instrumentation::instrument(input.wasm()).map_err(AdmissionFault::State)?;
-            inspection = validate_portable(
-                &code,
-                profile.memory_limit,
-                profile
-                    .runtime
-                    .declared_memory_ceiling(profile.guest_memory_bytes),
-                Phase::Executable,
-                &profile.limits,
-            )
-            .map_err(Refusal::classify)?;
+            inspection = inspect(&code, profile, Phase::Executable).map_err(Refusal::classify)?;
             Some(code)
         } else {
             None
