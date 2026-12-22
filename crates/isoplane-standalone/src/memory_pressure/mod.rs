@@ -33,14 +33,15 @@ impl MemoryPressureMonitor {
     pub(crate) fn new(
         engine: Weak<dyn PressureRelief>,
         starts: Arc<dyn StartControl>,
-        policy: &crate::configuration::ExecutionPolicy,
+        policy: ReclamationConfig,
+        interval: Duration,
     ) -> Arc<Self> {
         Arc::new(Self {
             engine,
             starts,
             pressure: Arc::new(SystemMemoryPressure),
-            policy: policy.reclamation,
-            interval: Duration::from_millis(policy.sweep_interval_ms),
+            policy,
+            interval,
             reclaiming: Default::default(),
         })
     }

@@ -4,10 +4,10 @@ fn ownership_must_be_explicit_and_nonempty() {
     assert!(CommandInputs::from_toml("").is_err());
     ServerConfiguration::validate(CommandInputs::from_toml(r#"owner = "operator""#).unwrap())
         .unwrap();
-    assert_eq!(
-        ServerConfiguration::limits(&CommandInputs::from_toml(r#"owner = " ""#).unwrap()).map(drop),
-        Err(FieldViolation::Owner)
-    );
+    assert!(matches!(
+        ServerConfiguration::validate(CommandInputs::from_toml(r#"owner = " ""#).unwrap()),
+        Err(ConfigurationError::InvalidField(FieldViolation::Owner))
+    ));
 }
 #[test]
 fn a_host_refuses_more_apps_than_its_deployment_capacity() {
@@ -21,13 +21,15 @@ manifest = { name = "app" }
 "#,
     )
     .unwrap();
-    assert_eq!(
-        ServerConfiguration::limits(&cfg).map(drop),
-        Err(FieldViolation::ApplicationCapacity {
-            configured: 1,
-            limit: 0
-        })
-    );
+    assert!(matches!(
+        ServerConfiguration::validate(cfg),
+        Err(ConfigurationError::InvalidField(
+            FieldViolation::ApplicationCapacity {
+                configured: 1,
+                limit: 0
+            }
+        ))
+    ));
 }
 
 #[test]

@@ -13,7 +13,11 @@ pub(crate) use releases::ConfiguredRelease;
 #[cfg(any(test, feature = "test-util"))]
 pub use releases::RuntimeRelease;
 mod profile;
-use isoplane_contracts::config::{AppManifest, GuestMemoryBytes};
+use isoplane_contracts::{
+    capacity::InitializationLimits,
+    config::{AppManifest, GuestMemoryBytes},
+};
+use isoplane_execution::execution_engine::ExecutionConfig;
 use isoplane_local::settings::ValidatedSources;
 use isoplane_providers::application_metadata_source::ConfiguredHosts;
 use isoplane_sandbox::wasm_sandbox::{ConnectionLimits, SandboxProfile};
@@ -76,12 +80,28 @@ pub enum FieldViolation {
 pub(crate) struct ValidatedConfiguration {
     inputs: CommandInputs,
     profile: SandboxProfile,
+    execution: ExecutionConfig,
     guest_memory: GuestMemoryBytes,
     connections: ConnectionLimits,
 }
 impl ValidatedConfiguration {
     pub(crate) fn inputs(&self) -> &CommandInputs {
         &self.inputs
+    }
+    pub(crate) fn execution(&self) -> &ExecutionConfig {
+        &self.execution
+    }
+    pub(crate) fn listeners(&self) -> (&PublicListener, &DiagnosticListener) {
+        (&self.inputs.proxy, &self.inputs.admin)
+    }
+    pub(crate) fn installation(&self) -> (&Path, &str) {
+        (&self.inputs.data_dir, &self.inputs.owner)
+    }
+    pub(crate) fn initialization(&self) -> Option<InitializationLimits> {
+        self.inputs
+            .preparation
+            .as_ref()
+            .map(PreparationPolicy::limits)
     }
     pub(crate) fn application(&self, name: &str) -> Option<&ApplicationPolicy> {
         self.inputs
@@ -179,7 +199,20 @@ impl ServerConfiguration {
         inputs: CommandInputs,
         bind: impl FnOnce(ValidatedSources<'_>) -> T,
     ) -> Result<(ValidatedConfiguration, T), ConfigurationError> {
-        let (memory, connections, sources) = Self::limits(&inputs)?;
+        if inputs.owner.trim().is_empty() {
+            return Err(FieldViolation::Owner.into());
+        }
+        if inputs.apps.len() > inputs.max_applications {
+            return Err(FieldViolation::ApplicationCapacity {
+                configured: inputs.apps.len(),
+                limit: inputs.max_applications,
+            }
+            .into());
+        }
+        let memory = inputs.engine.validate()?;
+        let sources = Self::settings(&inputs)?;
+        let (execution, connections) = Self::host_limits(&inputs)?;
+
         let mut routes = ApplicationRoutes::default();
         for app in &inputs.apps {
             routes.insert(&app.manifest, &app.hosts, memory.guest)?;
@@ -212,6 +245,7 @@ impl ServerConfiguration {
             ValidatedConfiguration {
                 inputs,
                 profile,
+                execution,
                 guest_memory: memory.guest,
                 connections,
             },
@@ -231,19 +265,7 @@ impl ServerConfiguration {
             .transpose()
     }
 
-    fn limits(
-        config: &CommandInputs,
-    ) -> Result<(MemoryLimits, ConnectionLimits, ValidatedSources<'_>), FieldViolation> {
-        if config.owner.trim().is_empty() {
-            return Err(FieldViolation::Owner);
-        }
-        if config.apps.len() > config.max_applications {
-            return Err(FieldViolation::ApplicationCapacity {
-                configured: config.apps.len(),
-                limit: config.max_applications,
-            });
-        }
-        let memory = config.engine.validate()?;
+    fn settings(config: &CommandInputs) -> Result<ValidatedSources<'_>, FieldViolation> {
         let sources = ValidatedSources::new(&config.owner, &config.application_settings)
             .map_err(|e| FieldViolation::Settings(e.to_string()))?;
         for settings in &config.application_settings {
@@ -258,7 +280,13 @@ impl ServerConfiguration {
                 )));
             }
         }
-        config.host.validate()?;
+        Ok(sources)
+    }
+
+    fn host_limits(
+        config: &CommandInputs,
+    ) -> Result<(ExecutionConfig, ConnectionLimits), FieldViolation> {
+        let mut execution = config.host.validate()?;
         let connections = config.connection_limits()?;
         if let Some(preparation) = &config.preparation {
             preparation
@@ -272,7 +300,8 @@ impl ServerConfiguration {
         if config.admin.limits.max_connections.get() > tokio::sync::Semaphore::MAX_PERMITS {
             return Err(FieldViolation::Diagnostics);
         }
-        Ok((memory, connections, sources))
+        execution.response_queue_bytes = config.response_queue_bytes;
+        Ok((execution, connections))
     }
 
     /// Live activation has a single receipt. The installation owns conflicts

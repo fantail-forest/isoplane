@@ -39,7 +39,7 @@ pub async fn publish_runtime() -> anyhow::Result<()> {
 
 async fn publish(command: Command) -> anyhow::Result<BaselineId> {
     let verified = ServerConfiguration::validate(ServerConfiguration::load(&command.config)?)?;
-    let settings = verified.inputs();
+    let (data_dir, _) = verified.installation();
     let policy = verified
         .application(&command.app)
         .context("the requested application is not configured")?;
@@ -47,11 +47,9 @@ async fn publish(command: Command) -> anyhow::Result<BaselineId> {
         .runtime_release
         .as_ref()
         .context("offline publication requires apps.runtime_release")?;
-    let limits = settings
-        .preparation
-        .as_ref()
-        .context("missing preparation configuration")?
-        .limits();
+    let limits = verified
+        .initialization()
+        .context("missing preparation configuration")?;
     let inventory =
         ServerConfiguration::inventory(&verified)?.context("missing runtime inventory")?;
     let engine = Arc::new(WasmSandbox::new(verified.profile().clone())?);
@@ -68,16 +66,15 @@ async fn publish(command: Command) -> anyhow::Result<BaselineId> {
     // SAFETY: the operator selects this private installation and its signing
     // pin independently of any package. Only the offline writer can
     // install immutable releases.
-    let release = unsafe { artifacts::offline(&settings.data_dir, authority)? };
+    let release = unsafe { artifacts::offline(data_dir, authority)? };
     if let Some(installed) = release.installed(&engine)? {
         return Ok(installed);
     }
     let destination = release.into_publisher();
     // SAFETY: this cache is inside the operator-owned installation and only
     // the trusted compiler populates it.
-    let cache = unsafe {
-        NativeStorage::from_trusted_directory(settings.data_dir.join("runtime-compiler"))?
-    };
+    let cache =
+        unsafe { NativeStorage::from_trusted_directory(data_dir.join("runtime-compiler"))? };
     let request = BaselineRequest { source, limits };
     Ok(producer.publish(request, &cache, &destination).await?)
 }

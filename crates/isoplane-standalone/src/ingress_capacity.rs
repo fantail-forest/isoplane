@@ -91,14 +91,14 @@ impl IngressCapacityPolicy {
         config: &ValidatedConfiguration,
         descriptors: Option<u64>,
     ) -> Result<PublicCapacity, CapacityDerivationError> {
-        let inputs = config.inputs();
-        let percent = inputs.proxy.descriptor_share_percent;
+        let (public, diagnostics) = config.listeners();
+        let percent = public.descriptor_share_percent;
         if !(1..=100).contains(&percent) {
             return Err(CapacityDerivationError::InvalidShare);
         }
-        let guest_slots = u64::from(inputs.engine.max_instances)
-            * u64::from(inputs.host.requests_per_instance.get());
-        let reserved = inputs.admin.limits.max_connections.get();
+        let guest_slots = u64::from(config.profile().max_instances)
+            * u64::from(config.execution().requests_per_instance.get());
+        let reserved = diagnostics.limits.max_connections.get();
         let available =
             u128::from(descriptors.unwrap_or(u64::MAX)).saturating_sub(reserved as u128);
         let sockets =
@@ -118,9 +118,9 @@ impl IngressCapacityPolicy {
             },
             listener: ListenerLimits {
                 max_connections,
-                timeouts: inputs.proxy.limits,
+                timeouts: public.limits,
             },
-            body_idle_secs: inputs.proxy.body_idle_secs,
+            body_idle_secs: public.body_idle_secs,
             descriptor_limited: max_in_flight < limit,
         })
     }

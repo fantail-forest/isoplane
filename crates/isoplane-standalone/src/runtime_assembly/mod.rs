@@ -41,15 +41,14 @@ use std::{
 use tokio::{net::TcpListener, sync::OnceCell};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use {
-    isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine, ShutdownStatus},
+    isoplane_execution::execution_engine::{ExecutionEngine, ShutdownStatus},
     isoplane_sandbox::wasm_sandbox::OperationServices,
 };
 
 fn local_capacity(verified: &ValidatedConfiguration) -> Arc<LocalExecutionCapacity> {
-    let inputs = verified.inputs();
-    let execution = &inputs.host;
+    let execution = verified.execution();
     Arc::new(LocalExecutionCapacity::new(CapacityLimits {
-        instances: inputs.engine.max_instances,
+        instances: verified.profile().max_instances,
         instances_per_application: execution.instances_per_application,
         requests_per_instance: execution.requests_per_instance.get(),
         memory_per_instance: verified.profile().max_memory_bytes,
@@ -363,10 +362,7 @@ impl RuntimeAssembly {
         }?;
         let capacity = local_capacity(verified);
         let engine = ExecutionEngine::start(
-            ExecutionConfig {
-                response_queue_bytes: settings.response_queue_bytes,
-                ..settings.host.limits()
-            },
+            verified.execution().clone(),
             Arc::new(services),
             capacity.clone(),
             observer.clone(),
@@ -410,7 +406,12 @@ impl RuntimeAssembly {
             observer.clone(),
         );
         let engine_control = Arc::downgrade(&engine);
-        let pressure = MemoryPressureMonitor::new(engine_control, capacity.clone(), &settings.host);
+        let pressure = MemoryPressureMonitor::new(
+            engine_control,
+            capacity.clone(),
+            settings.host.reclamation,
+            Duration::from_millis(verified.execution().sweep_interval_ms),
+        );
         Ok(Bound {
             runtime: Self {
                 node: settings.node.clone(),

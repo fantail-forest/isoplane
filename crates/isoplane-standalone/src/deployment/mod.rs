@@ -68,19 +68,18 @@ impl DeploymentProducer {
         .await
         .map_err(|_| SetupError::Worker)?
         .map_err(SetupError::from)?;
-        let cfg = verified.inputs();
+        let (root, owner) = verified.installation();
         let app = verified
             .application(application)
             .ok_or_else(|| SetupError::Application(application.to_owned()))?;
-        let policy = cfg.preparation.as_ref().ok_or(SetupError::Preparation)?;
+        let limits = verified.initialization().ok_or(SetupError::Preparation)?;
         if stop.is_cancelled() {
             return Err(DeployError::Cancelled);
         }
-        let producer = Self::acquire(installation, &cfg.data_dir).await?;
-        let owner = cfg.owner.clone();
+        let producer = Self::acquire(installation, root).await?;
+        let owner = owner.to_owned();
         let bundle = bundle.to_owned();
         let selected = app.clone();
-        let limits = policy.limits();
         let cancelled = stop.clone();
         // A large package or a cold runtime must not keep the caller from
         // observing shutdown. Transfer the producer with this work so the

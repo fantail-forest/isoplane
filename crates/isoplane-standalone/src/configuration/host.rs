@@ -11,7 +11,7 @@ use std::num::{NonZeroU16, NonZeroUsize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExecutionPolicy {
-    pub(crate) instances_per_application: u32,
+    instances_per_application: u32,
     pub requests_per_instance: NonZeroU16,
     pub(crate) exec_threads: usize,
     pub(crate) reactor_threads: usize,
@@ -66,17 +66,11 @@ impl Default for ExecutionPolicy {
 }
 
 impl ExecutionPolicy {
-    pub(super) fn validate(&self) -> Result<(), FieldViolation> {
+    pub(super) fn validate(&self) -> Result<ExecutionConfig, FieldViolation> {
         self.reclamation
             .validate()
             .map_err(FieldViolation::Pressure)?;
-        self.limits()
-            .validate()
-            .map_err(FieldViolation::InvalidHost)
-    }
-
-    pub(crate) fn limits(&self) -> ExecutionConfig {
-        ExecutionConfig {
+        let limits = ExecutionConfig {
             instances_per_application: self.instances_per_application,
             requests_per_instance: self.requests_per_instance,
             exec_threads: self.exec_threads,
@@ -91,6 +85,8 @@ impl ExecutionPolicy {
             sweep_interval_ms: self.sweep_interval_ms,
             background_idle_limit_ms: self.background_idle_limit_ms,
             ..ExecutionConfig::default()
-        }
+        };
+        limits.validate().map_err(FieldViolation::InvalidHost)?;
+        Ok(limits)
     }
 }
