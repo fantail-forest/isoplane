@@ -252,12 +252,8 @@ impl PlatformAbstractionLayer {
 
     fn native_io(&mut self, request: NativeRequest) -> Result<Response, Error> {
         #[cfg(feature = "local-debug")]
-        if let (
-            Some(wait),
-            NativeRequest::Handle(crate::wasm_sandbox::resources::HandleRequest::Poll(handles)),
-        ) = (&self.debug_wait, &request)
-        {
-            return wait.poll(&mut self.services, handles);
+        if let Some(wait) = &self.debug_wait {
+            return wait.native_io(&mut self.services, request);
         }
         self.services.native_io(request)
     }
