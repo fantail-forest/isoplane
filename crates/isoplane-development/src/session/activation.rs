@@ -161,7 +161,10 @@ impl ActiveRevision {
             RevisionSource::Debug(session) => {
                 let engine = ExecutionEngine::start_debug(config, services, capacity, reports)?;
                 let binding = session
-                    .register(&engine, _on_idle)
+                    .register(
+                        |capability, module| engine.register_debug(capability, module),
+                        _on_idle,
+                    )
                     .map(Binding::Debug)
                     .map_err(StartupError::Debug);
                 (engine, binding)

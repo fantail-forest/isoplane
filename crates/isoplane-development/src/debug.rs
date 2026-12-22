@@ -6,7 +6,7 @@ use isoplane_contracts::{
     identity::{RegistrationTarget, RuntimeVersion, SettingsSnapshot},
     lifecycle::LifecycleError,
 };
-use isoplane_execution::execution_engine::{DebugRegistration, ExecutionEngine};
+use isoplane_execution::execution_engine::DebugRegistration;
 use isoplane_runtime_build::baseline::BaselineBuildError;
 use isoplane_sandbox::wasm_sandbox::{
     DebugCapability, DebugFault, DebugModule, FileSystemError, GuestFile, GuestFiles,
@@ -135,16 +135,14 @@ impl DebugSession {
 
     pub(crate) fn register(
         self,
-        engine: &ExecutionEngine,
+        register: impl FnOnce(DebugCapability, DebugModule) -> Result<DebugRegistration, LifecycleError>,
         on_idle: impl Fn() + Send + Sync + 'static,
     ) -> Result<ActiveDebug, DebugError> {
-        let registration = engine
-            .register_debug(self.capability, self.module)
-            .map_err(|error| match error {
-                LifecycleError::Stopped => DebugError::Stopped,
-                LifecycleError::Denied | LifecycleError::Incompatible => DebugError::Unsupported,
-                other => DebugError::Preparation(other.into()),
-            })?;
+        let registration = register(self.capability, self.module).map_err(|error| match error {
+            LifecycleError::Stopped => DebugError::Stopped,
+            LifecycleError::Denied | LifecycleError::Incompatible => DebugError::Unsupported,
+            other => DebugError::Preparation(other.into()),
+        })?;
         let registration = Arc::new(registration);
         Ok(ActiveDebug {
             control: DebugControl::new(self.endpoint, Arc::downgrade(&registration), on_idle),
