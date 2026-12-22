@@ -19,10 +19,8 @@ pub use retention::{CacheBytes, Entry, Error as StorageError, RemovalFailure, St
 #[cfg(any(test, feature = "test-util"))]
 pub use retention::{Retention, StorageKey, RUNTIME_CACHE_BYTES};
 use storage::write_atomic;
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 pub use storage::ArtifactPaths;
-#[cfg(not(feature = "test-util"))]
-pub(crate) use storage::ArtifactPaths;
 
 /// How the compiler obtained the native module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,7 +397,7 @@ impl CompilationCache<NativeStorage> {
     }
 
     fn lookup(&self, input: CompilerInput<'_>) -> Result<CompilationOutput, CacheError> {
-        let paths = ArtifactPaths::new(
+        let paths = storage::ArtifactPaths::new(
             &self.scope.directory,
             &Self::artifact_key(input.digest(), input.fingerprint()),
         );

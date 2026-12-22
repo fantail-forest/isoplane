@@ -168,7 +168,8 @@ impl InitializationSlot {
         }
     }
 
-    /// A synchronous builder must never block its own initialization worker.
+    /// Synchronous fixtures must never block their own initialization worker.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn try_reserve(&self) -> Result<InitializationReservation, CapacityError> {
         let slot = self
             .slot

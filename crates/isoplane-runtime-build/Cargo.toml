@@ -10,7 +10,7 @@ description = "Runtime validation, compiled code caching, baseline preparation a
 [features]
 rust-guests = ["isoplane-sandbox/rust-guests"]
 # Raw portable inputs and precompiled fixture writers. Never enabled for release.
-test-util = ["isoplane-sandbox/test-util"]
+test-util = ["isoplane-contracts/test-util", "isoplane-sandbox/test-util"]
 offline-publication = ["dep:ring"]
 local-debug = ["isoplane-sandbox/local-debug"]
 
@@ -34,6 +34,7 @@ tracing.workspace = true
 ring = { workspace = true, optional = true }
 
 [dev-dependencies]
+isoplane-contracts = { workspace = true, features = ["test-util"] }
 isoplane-fixtures.workspace = true
 isoplane-sandbox = { workspace = true, features = ["test-util"] }
 isoplane-test-support.workspace = true
