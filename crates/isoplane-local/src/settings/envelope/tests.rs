@@ -42,20 +42,19 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
     ));
     let artifact = registry.join("artifact-first");
     protected::directory(&artifact).unwrap();
-    let mut receipt = StagedReceipt {
-        inputs: crate::artifacts::StoredInputs::fixture(initial.epoch()),
-        version: "v1".into(),
-        artifact_key: "artifact-first".to_string().try_into().unwrap(),
-        manifest_sha256: [0xaa; 32],
-        settings_digest: None,
-        runtime_profile: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
-            sdk_version: "1.0".into(),
-        },
-        manifest: serde_json::from_value(serde_json::json!({"name":"app"})).unwrap(),
+    let staged = |path: &std::path::Path| {
+        StagedReceipt::fixture(
+            revision.clone(),
+            path,
+            initial.epoch(),
+            "1.0",
+            [0xaa; 32],
+            None,
+        )
     };
+    let mut receipt = staged(&artifact);
     let lease = ArtifactLease::create(&artifact).unwrap();
-    let mut unrelated = receipt.clone();
-    unrelated.artifact_key = "artifact-other".to_owned().try_into().unwrap();
+    let mut unrelated = staged(&registry.join("artifact-other"));
     assert!(matches!(
         SettingsCapture::seal(&initial, SealTarget::new("owner", &lease, &mut unrelated)),
         Err(SettingsError::WrongEpoch)
@@ -122,15 +121,14 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
         Err(SettingsError::Denied)
     ));
     for mutate in 0..6 {
-        let mut other = receipt.clone();
-        match mutate {
-            0 => other.manifest.name = "other-app".into(),
-            1 => other.version = "v2".into(),
-            2 => other.manifest_sha256 = [0xbb; 32],
-            3 => other.settings_digest = [0xaa; 32],
-            4 => other.inputs = crate::artifacts::StoredInputs::fixture(next.epoch()),
-            _ => other.manifest.bindings.fetch_allowlist = Some(vec!["other".into()].into()),
-        }
+        let other = receipt.edited(|wire| match mutate {
+            0 => wire["manifest"]["name"] = "other-app".into(),
+            1 => wire["version"] = "v2".into(),
+            2 => wire["manifestSha256"] = hex::encode([0xbb; 32]).into(),
+            3 => wire["settingsDigest"] = hex::encode([0xaa; 32]).into(),
+            4 => wire["inputs"]["epoch"] = serde_json::json!(next.epoch()),
+            _ => wire["manifest"]["bindings"]["fetch_allowlist"] = serde_json::json!(["other"]),
+        });
         let wrong = other.template();
         assert!(LocalSecretStore::readback("owner", &registry, &other)
             .unwrap()

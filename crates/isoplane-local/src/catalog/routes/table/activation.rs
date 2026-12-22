@@ -4,7 +4,7 @@ use super::super::publication::{PublicationError, PublicationIntent, RouteStatus
 use super::{Binding, Installation, PublishedRoute, RouteTable};
 use crate::artifacts::{DeploymentReceipt, RegistrationPin};
 use crate::catalog::{DeploymentRecords, RecordError};
-use isoplane_contracts::identity::RegistrationTarget;
+use isoplane_contracts::identity::{RegistrationTarget, Revision};
 use isoplane_contracts::lifecycle::{LifecycleError, RevisionRegistration, SelectionDecision};
 use std::sync::Arc;
 use tokio_util::task::TaskTracker;
@@ -157,8 +157,7 @@ impl RouteTable {
         let select = pending?;
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| PublicationError::Unavailable)?;
-        let app = intent.receipt.manifest.name.clone();
-        let version = intent.receipt.version.clone();
+        let Revision { app, version } = intent.receipt.revision();
         let token = installation.decisions.token();
         let route = PublishedRoute::bound(registration.pin(), intent.receipt);
         let draining = assignment.install(route)?;

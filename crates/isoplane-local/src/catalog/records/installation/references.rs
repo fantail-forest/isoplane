@@ -51,7 +51,7 @@ impl Transaction<'_> {
                 continue;
             }
             let selection = records.read(&path)?;
-            let app = &selection.receipt.manifest.name;
+            let app = &selection.receipt.policy().name;
             let receipt = &selection.receipt;
             if owner
                 .as_ref()

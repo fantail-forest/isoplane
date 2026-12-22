@@ -40,14 +40,14 @@ impl From<ArtifactLocator> for String {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeploymentReceipt<Seal = [u8; 32]> {
-    pub(crate) inputs: StoredInputs,
+    pub(super) inputs: StoredInputs,
     /// Immutable deployment version.
-    pub(crate) version: DeploymentId,
+    pub(super) version: DeploymentId,
     /// Node-local artifact identity; never an arbitrary filesystem path.
-    pub(crate) artifact_key: ArtifactLocator,
+    pub(super) artifact_key: ArtifactLocator,
     /// SHA256 of the complete prepared manifest.
     #[serde(with = "hex::serde")]
-    pub(crate) manifest_sha256: [u8; 32],
+    pub(super) manifest_sha256: [u8; 32],
     /// Content digest of the owner-bound private settings snapshot alongside the artifact.
     #[serde(
         with = "hex::serde",
@@ -56,11 +56,11 @@ pub struct DeploymentReceipt<Seal = [u8; 32]> {
             deserialize = "Seal: hex::FromHex<Error = hex::FromHexError>"
         )
     )]
-    pub(crate) settings_digest: Seal,
+    pub(super) settings_digest: Seal,
     /// Exact trusted producer provenance.
-    pub(crate) runtime_profile: isoplane_contracts::identity::RuntimeVersion,
+    pub(super) runtime_profile: isoplane_contracts::identity::RuntimeVersion,
     /// Runtime policy and application registration data.
-    pub(crate) manifest: AppManifest,
+    pub(super) manifest: AppManifest,
 }
 
 #[cfg(unix)]
@@ -75,7 +75,7 @@ impl ArtifactLocator {
 /// locator. In particular the base digest cannot be inferred from a path.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct StoredInputs {
+pub(super) struct StoredInputs {
     bundle: [u8; 32],
     initialization: [u8; 32],
     epoch: SettingsEpoch,
@@ -137,7 +137,7 @@ impl StoredInputs {
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture(epoch: SettingsEpoch) -> Self {
+    fn fixture(epoch: SettingsEpoch) -> Self {
         Self {
             bundle: [0; 32],
             initialization: [1; 32],
@@ -230,6 +230,11 @@ impl StagedReceipt {
 }
 
 impl DeploymentReceipt {
+    #[cfg(unix)]
+    pub(crate) fn has_identity(&self) -> bool {
+        !self.manifest.name.trim().is_empty() && !self.version.as_str().trim().is_empty()
+    }
+
     /// Application policy carried by the exact prepared revision.
     pub fn policy(&self) -> &AppManifest {
         &self.manifest
@@ -246,6 +251,9 @@ impl DeploymentReceipt {
         }
     }
 }
+
+#[cfg(all(unix, test))]
+mod fixtures;
 
 #[cfg(test)]
 mod receipt_tests {

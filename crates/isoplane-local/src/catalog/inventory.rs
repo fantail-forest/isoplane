@@ -78,7 +78,7 @@ impl SelectionInventory {
                 let (receipt, template, proof) = read.selected(app)?;
                 let pin = self.registrations.selected(&read, receipt, proof.clone())?;
                 Ok(SelectedRevision {
-                    policy: pin.receipt().manifest.clone(),
+                    policy: pin.receipt().policy().clone(),
                     template,
                     proof,
                     backing: pin,

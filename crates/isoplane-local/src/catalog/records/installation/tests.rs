@@ -1,6 +1,6 @@
 use super::*;
+use crate::artifacts::ArtifactRetirements;
 use crate::artifacts::{new_publication, ArtifactLease, RegistrationPins};
-use crate::artifacts::{ArtifactLocator, ArtifactRetirements};
 
 fn store() -> (tempfile::TempDir, DeploymentRecords) {
     use std::os::unix::fs::PermissionsExt;
@@ -56,23 +56,15 @@ fn publication(
         .unwrap();
     let lease = ArtifactLease::create(directory.path()).unwrap();
     let path = directory.keep();
-    let receipt = DeploymentReceipt {
-        inputs: crate::artifacts::StoredInputs::fixture(epoch(
-            isoplane_contracts::identity::Revision::new(app, version),
-            b"{}",
-        )),
-        version: version.into(),
-        artifact_key: ArtifactLocator::try_from(
-            path.file_name().unwrap().to_str().unwrap().to_owned(),
-        )
-        .unwrap(),
-        manifest_sha256: [0; 32],
-        settings_digest: [0x11; 32],
-        runtime_profile: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
-            sdk_version: "1.0.0".into(),
-        },
-        manifest: toml::from_str(&format!("name = {app:?}")).unwrap(),
-    };
+    let revision = isoplane_contracts::identity::Revision::new(app, version);
+    let receipt = DeploymentReceipt::fixture(
+        revision.clone(),
+        &path,
+        epoch(revision, b"{}"),
+        "1.0.0",
+        [0; 32],
+        [0x11; 32],
+    );
     (receipt, lease, path)
 }
 
@@ -105,18 +97,25 @@ async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_h
     );
     assert!(ArtifactLease::try_acquire(&path).unwrap().is_some());
 
-    let (mut beta, pin, _) = publication(&records, "beta", "second");
-    beta.runtime_profile = isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
-        sdk_version: "2.0.1".into(),
-    };
+    let (beta, pin, _) = publication(&records, "beta", "second");
+    let beta = beta.edited(|wire| {
+        wire["runtimeProfile"] = serde_json::json!(
+            isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
+                sdk_version: "2.0.1".into()
+            }
+        )
+    });
     records.select_receipt("owner", &beta, &pin).unwrap();
     drop(pin);
     let complete = startup(&["beta", "alpha"]).selected().await.unwrap();
     assert_eq!(complete.len(), 2);
-    for (loaded, receipt) in complete.iter().zip([&beta, &alpha]) {
+    for (loaded, (receipt, sdk)) in complete.iter().zip([(&beta, "2.0.1"), (&alpha, "1.0.0")]) {
         assert_eq!(loaded.template.revision, receipt.revision());
-        assert_eq!(loaded.policy, receipt.manifest);
-        assert_eq!(loaded.template.runtime, receipt.runtime_profile);
+        assert_eq!(&loaded.policy, receipt.policy());
+        assert_eq!(
+            loaded.template.runtime.shared_runtime_sdk_version(),
+            Some(sdk)
+        );
         assert_eq!(loaded.template, receipt.template());
         records
             .verifier()
@@ -146,7 +145,7 @@ fn an_installation_can_only_complete_the_record_it_staged() {
     let descriptor = Descriptor {
         condition,
         owner: "owner".into(),
-        policy: receipt.manifest.clone(),
+        policy: receipt.policy().clone(),
         template: None,
     };
     assert!(matches!(
@@ -215,7 +214,7 @@ fn offline_selection_requires_both_owners_and_the_exact_publication() {
             producer.clone(),
             Descriptor {
                 owner: "owner".into(),
-                policy: first.manifest.clone(),
+                policy: first.policy().clone(),
                 condition,
                 template: None,
             },
@@ -267,7 +266,9 @@ fn pending_selection_owns_the_checked_bytes_until_a_single_commit() {
     let pending = records.prepare_selection(&intent, &pin).unwrap();
     drop(records.prepare_selection(&intent, &pin).unwrap());
     assert!(!records.path("app").exists());
-    intent.receipt.version = format!("{}x", intent.receipt.version).into();
+    intent.receipt = intent
+        .receipt
+        .edited(|wire| wire["version"] = format!("{}x", intent.receipt.revision().version).into());
     assert!(matches!(
         records.prepare_selection(&intent, &pin),
         Err(RecordError::Identity(_))
@@ -324,6 +325,7 @@ async fn replacement_retains_only_the_selected_and_live_backing_artifacts() {
         store.load("owner", &["one"]).unwrap()[0]
             .backing
             .receipt()
+            .revision()
             .version
             .as_str(),
         "third"
@@ -394,16 +396,20 @@ fn oversized_records_and_owner_changes_are_refused_without_replacement() {
 
 #[test]
 fn oversized_replacements_preserve_readable_selections_and_collection() {
-    fn sized(mut receipt: DeploymentReceipt, bytes: usize) -> DeploymentReceipt {
-        receipt.manifest.bindings.fetch_allowlist = Some(vec![String::new()].into());
+    fn sized(receipt: DeploymentReceipt, bytes: usize) -> DeploymentReceipt {
+        let sized = |len| {
+            receipt.edited(|wire| {
+                wire["manifest"]["bindings"]["fetch_allowlist"] =
+                    serde_json::json!(["x".repeat(len)])
+            })
+        };
         let overhead = serde_json::to_vec(&Selection {
             owner: "owner".into(),
-            receipt: receipt.clone(),
+            receipt: sized(0),
         })
         .unwrap()
         .len();
-        receipt.manifest.bindings.fetch_allowlist = Some(vec!["x".repeat(bytes - overhead)].into());
-        receipt
+        sized(bytes - overhead)
     }
 
     let (_root, store) = store();
@@ -417,6 +423,7 @@ fn oversized_replacements_preserve_readable_selections_and_collection() {
         store.load("owner", &["one"]).unwrap()[0]
             .backing
             .receipt()
+            .revision()
             .version
             .as_str(),
         "first"
@@ -442,6 +449,7 @@ fn oversized_replacements_preserve_readable_selections_and_collection() {
         store.load("owner", &["one"]).unwrap()[0]
             .backing
             .receipt()
+            .revision()
             .version
             .as_str(),
         "first"
@@ -513,8 +521,7 @@ fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
         unrelated.verifier().check(&proof, &image),
         Err(LifecycleError::Denied)
     );
-    let mut other = receipt.clone();
-    other.settings_digest = [0xaf; 32];
+    let other = receipt.edited(|wire| wire["settingsDigest"] = hex::encode([0xaf; 32]).into());
     assert_eq!(
         verifier.check(&proof, &other.template()),
         Err(LifecycleError::Stale)
@@ -524,8 +531,8 @@ fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
         records.confirm_receipt("owner", &other),
         Err(RecordError::Identity(_))
     ));
-    let mut changed = receipt;
-    changed.manifest.bindings.fetch_allowlist = Some(vec![].into());
+    let changed = receipt
+        .edited(|wire| wire["manifest"]["bindings"]["fetch_allowlist"] = serde_json::json!([]));
     assert!(matches!(
         records.confirm_receipt("owner", &changed),
         Err(RecordError::Identity(_))

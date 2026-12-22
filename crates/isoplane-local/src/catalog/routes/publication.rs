@@ -113,7 +113,7 @@ impl PublicationIntent {
         if target.tenant() != self.owner
             || target.revision() != &template.revision
             || registration.template() != &template
-            || !registration.matches_policy(&self.receipt.manifest)
+            || !registration.matches_policy(self.receipt.policy())
         {
             return Err(PublicationError::Stale);
         }

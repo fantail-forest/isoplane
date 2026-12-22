@@ -97,7 +97,7 @@ pub(crate) fn installed_revision(
 > {
     let descriptor = Descriptor {
         owner: owner.to_owned(),
-        policy: receipt.manifest.clone(),
+        policy: receipt.policy().clone(),
         condition: receipt.condition(),
         template: Some(receipt.template()),
     };

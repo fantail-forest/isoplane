@@ -8,8 +8,6 @@ pub(crate) use receipt::ArtifactLocator;
 pub use receipt::DeploymentReceipt;
 #[cfg(unix)]
 pub(crate) use receipt::StagedReceipt;
-#[cfg(all(unix, test))]
-pub(crate) use receipt::StoredInputs;
 #[cfg(any(unix, feature = "development"))]
 mod writer;
 #[cfg(all(unix, feature = "offline-publication"))]

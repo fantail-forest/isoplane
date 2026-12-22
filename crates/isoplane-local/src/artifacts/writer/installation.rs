@@ -210,7 +210,7 @@ impl ArtifactWriter {
 mod tests {
     use super::*;
     use crate::{catalog::DeploymentRecords, settings::SettingsCapture};
-    use isoplane_contracts::identity::{Revision, RuntimeVersion};
+    use isoplane_contracts::identity::Revision;
     use isoplane_providers::application_secret_source::SettingsSnapshot;
     use std::sync::Arc;
 
@@ -230,25 +230,14 @@ mod tests {
         .unwrap();
         let make = || {
             let (directory, lock) = new_publication(&owner).unwrap();
-            let receipt = StagedReceipt {
-                inputs: StoredInputs::fixture(settings.epoch()),
-                manifest: toml::from_str("name='app'").unwrap(),
-                version: "one".into(),
-                runtime_profile: RuntimeVersion::SharedRuntime {
-                    sdk_version: "1.0".into(),
-                },
-                artifact_key: directory
-                    .path()
-                    .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .to_owned()
-                    .try_into()
-                    .unwrap(),
-                manifest_sha256: [1; 32],
-                settings_digest: None,
-            };
+            let receipt = StagedReceipt::fixture(
+                Revision::new("app", "one"),
+                directory.path(),
+                settings.epoch(),
+                "1.0",
+                [1; 32],
+                None,
+            );
             let mut staged = StagedCapture {
                 directory,
                 lock,

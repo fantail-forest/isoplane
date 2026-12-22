@@ -107,7 +107,7 @@ impl RouteTable {
         intent: PublicationIntent,
         registration: RevisionRegistration,
     ) -> Result<(), PublicationError> {
-        let app = &intent.receipt.manifest.name;
+        let app = &intent.receipt.policy().name;
         let (table, hosts) = self
             .restoring(guard)
             .and_then(|table| {

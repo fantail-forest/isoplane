@@ -272,12 +272,8 @@ impl DeploymentRecords {
 
     fn validate(&self, selection: &Selection, path: &Path) -> Result<(), RecordError> {
         let receipt = &selection.receipt;
-        let app = &receipt.manifest.name;
-        if app.trim().is_empty()
-            || selection.owner.trim().is_empty()
-            || self.path(app) != path
-            || receipt.version.as_str().trim().is_empty()
-        {
+        let app = &receipt.policy().name;
+        if !receipt.has_identity() || selection.owner.trim().is_empty() || self.path(app) != path {
             return Err(RecordError::Identity(app.clone()));
         }
         Ok(())
@@ -303,7 +299,7 @@ impl DeploymentRecords {
 
     fn confirm_receipt(&self, owner: &str, receipt: &DeploymentReceipt) -> Result<(), RecordError> {
         let _transaction = self.transaction()?;
-        let app = &receipt.manifest.name;
+        let app = &receipt.policy().name;
         let current = self.read(&self.path(app))?;
         if current.owner != owner || &current.receipt != receipt {
             return Err(RecordError::Identity(app.clone()));
@@ -316,7 +312,7 @@ impl DeploymentRecords {
         owner: &str,
         receipt: &DeploymentReceipt,
     ) -> Result<Vec<u8>, RecordError> {
-        let path = self.path(&receipt.manifest.name);
+        let path = self.path(&receipt.policy().name);
         let selection = Selection {
             owner: owner.to_owned(),
             receipt: receipt.clone(),
@@ -341,7 +337,7 @@ impl DeploymentRecords {
         reference: &TemplateReference,
     ) -> Result<Arc<DeploymentLock>, RecordError> {
         let receipt = pin.receipt();
-        let deny = || RecordError::Identity(receipt.manifest.name.clone());
+        let deny = || RecordError::Identity(receipt.policy().name.clone());
         let producer = pin.publisher(owner).ok_or_else(deny)?;
         producer.verify()?;
         if !self.same_installation(&producer.records) {
@@ -354,7 +350,7 @@ impl DeploymentRecords {
             .ok_or_else(deny)?;
         let descriptor = record.describe(&reference.revision).map_err(|_| deny())?;
         if descriptor.owner != owner
-            || descriptor.policy != receipt.manifest
+            || &descriptor.policy != receipt.policy()
             || descriptor.condition != receipt.condition()
             || descriptor.template.as_ref() != Some(reference)
             || &receipt.template() != reference
@@ -407,7 +403,7 @@ impl DeploymentRecords {
             bytes: self.selection_bytes(owner, receipt)?,
             claim,
             owner: owner.to_owned(),
-            app: receipt.manifest.name.clone(),
+            app: receipt.policy().name.clone(),
             store: self.clone(),
         })
     }
@@ -422,7 +418,7 @@ impl DeploymentRecords {
         let transaction = self.transaction()?;
         let path = self.path(app);
         match self.read(&path) {
-            Ok(old) if old.owner != owner || old.receipt.manifest.name != app => {
+            Ok(old) if old.owner != owner || old.receipt.policy().name != app => {
                 return Err(RecordError::Identity(app.to_owned()));
             }
             Ok(_) | Err(RecordError::Protection(protected::PrivateFileError::Missing(_))) => {}
@@ -459,7 +455,7 @@ impl DeploymentRecords {
                 continue;
             }
             let selection = self.read(&path)?;
-            let app = &selection.receipt.manifest.name;
+            let app = &selection.receipt.policy().name;
             if selection.owner != owner {
                 return Err(RecordError::Identity(app.clone()));
             }
@@ -536,7 +532,7 @@ impl SelectionRead<'_> {
             }
             result => result?,
         };
-        if selection.owner != self.owner || selection.receipt.manifest.name != app {
+        if selection.owner != self.owner || selection.receipt.policy().name != app {
             return Err(RecordError::Identity(app.to_owned()));
         }
         let template = selection.receipt.template();
