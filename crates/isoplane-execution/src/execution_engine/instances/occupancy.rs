@@ -3,6 +3,7 @@
 use isoplane_contracts::identity::DispatchId;
 use isoplane_sandbox::wasm_sandbox::ParkedDispatch;
 mod grace;
+mod settlement;
 mod waiting;
 pub(in crate::execution_engine) use grace::GraceTarget;
 use std::{collections::VecDeque, num::NonZeroU16, sync::Arc};
@@ -118,8 +119,8 @@ impl Occupants {
         self.reserved + self.waiting.len()
     }
 
-    fn count(&self) -> usize {
-        self.dispatches.len() + self.unstarted()
+    fn is_empty(&self) -> bool {
+        self.dispatches.is_empty() && self.unstarted() == 0
     }
 }
 
@@ -180,8 +181,8 @@ pub(in crate::execution_engine) struct Removal {
     last_request: bool,
     /// The dispatch, when it was still active.
     pub(in crate::execution_engine) dispatch: Option<InFlight>,
-    /// How many dispatches remain on the instance.
-    pub(in crate::execution_engine) remaining: usize,
+    /// A dispatch, queued start or reservation still owns this store.
+    pub(in crate::execution_engine) occupied: bool,
 }
 
 /// All owners and unentered places for one instance share one shard.
@@ -248,18 +249,24 @@ impl Occupancy {
         });
     }
 
-    /// Releases a joined dispatch's reserved place without it having begun.
-    pub(super) fn release_reservation(&self, instance: InstanceId) -> usize {
+    /// Keep the instance indexed until its last dispatch, queued start and
+    /// provisional reservation have all left. Removal shares the mutation lock.
+    fn update<R>(
+        &self,
+        instance: InstanceId,
+        change: impl FnOnce(&mut Occupants) -> R,
+    ) -> Option<R> {
         self.active
-            .with_mut_or_remove(
-                &instance,
-                |active| {
-                    active.reserved -= 1;
-                    active.count()
-                },
-                |active| active.count() == 0,
-            )
-            .unwrap_or(0)
+            .with_mut_or_remove(&instance, change, Occupants::is_empty)
+    }
+
+    /// Release a joined start and report whether the instance is still occupied.
+    pub(super) fn release_reservation(&self, instance: InstanceId) -> bool {
+        self.update(instance, |active| {
+            active.reserved -= 1;
+            !active.is_empty()
+        })
+        .unwrap_or(false)
     }
 
     /// A control signal can only address a live owner. Never run
@@ -277,15 +284,10 @@ impl Occupancy {
     fn withdraw_active<'a>(&self, slot: &'a ResidentInstance) -> StoppedWork<'a> {
         let instance = slot.id();
         let dispatches = self
-            .active
-            .with_mut_or_remove(
-                &instance,
-                |group| {
-                    group.held = false;
-                    std::mem::take(&mut group.dispatches)
-                },
-                |group| group.count() == 0,
-            )
+            .update(instance, |group| {
+                group.held = false;
+                std::mem::take(&mut group.dispatches)
+            })
             .unwrap_or_default();
         StoppedWork {
             instance,
@@ -355,17 +357,13 @@ impl InstanceManager {
         let _execution = slot.as_ref().map(|slot| slot.lock_execution());
         let turn = instance.and_then(|instance| {
             let _placement = self.placement(owner.registration());
-            let active = self.occupancy.active.with_mut_or_remove(
-                &instance,
-                |group| {
-                    let index = group
-                        .dispatches
-                        .iter()
-                        .position(|flight| Arc::ptr_eq(&flight.owner, owner))?;
-                    Some(group.dispatches.remove(index))
-                },
-                |group| group.count() == 0,
-            )??;
+            let active = self.occupancy.update(instance, |group| {
+                let index = group
+                    .dispatches
+                    .iter()
+                    .position(|flight| Arc::ptr_eq(&flight.owner, owner))?;
+                Some(group.dispatches.remove(index))
+            })??;
             if let Some(slot) = &slot {
                 slot.retire();
             }
@@ -417,6 +415,13 @@ impl InstanceManager {
     }
 }
 
+/// Only the occupancy module can reach the manager and resident through
+/// this borrow. The worker's exclusive turn bounds the lease.
+pub(in crate::execution_engine) struct Settling<'a> {
+    manager: &'a Arc<InstanceManager>,
+    slot: &'a Arc<ResidentInstance>,
+}
+
 impl SettlementLease<'_> {
     pub(in crate::execution_engine) fn owner(
         &self,
@@ -465,34 +470,29 @@ impl SettlementLease<'_> {
             .0
             .manager
             .occupancy
-            .active
-            .with_mut_or_remove(
-                &self.id(),
-                |active| {
-                    let removed = active
-                        .dispatches
-                        .iter()
-                        .position(|candidate| candidate.owner.dispatch_id() == dispatch)
-                        .map(|index| active.dispatches.remove(index));
-                    if active.held
-                        && removed.is_some()
-                        && active.iter().all(|other| other.owner.grace().is_none())
-                    {
-                        active.held = false;
-                    }
-                    Removal {
-                        last_request: removed.as_ref().is_some_and(|r| r.owner.is_request())
-                            && !active.iter().any(|r| r.owner.is_request()),
-                        dispatch: removed,
-                        remaining: active.count(),
-                    }
-                },
-                |active| active.count() == 0,
-            )
+            .update(self.id(), |active| {
+                let removed = active
+                    .dispatches
+                    .iter()
+                    .position(|candidate| candidate.owner.dispatch_id() == dispatch)
+                    .map(|index| active.dispatches.remove(index));
+                if active.held
+                    && removed.is_some()
+                    && active.iter().all(|other| other.owner.grace().is_none())
+                {
+                    active.held = false;
+                }
+                Removal {
+                    last_request: removed.as_ref().is_some_and(|r| r.owner.is_request())
+                        && !active.iter().any(|r| r.owner.is_request()),
+                    dispatch: removed,
+                    occupied: !active.is_empty(),
+                }
+            })
             .unwrap_or(Removal {
                 last_request: false,
                 dispatch: None,
-                remaining: 0,
+                occupied: false,
             });
         if removal.last_request {
             self.0.manager.arm_idle(self.0.slot);

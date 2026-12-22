@@ -86,7 +86,7 @@ impl InvocationCompletion {
                 .finish(owner.operations(slot.id()), keep)
                 .abandoned
         });
-        if removal.remaining == 0 {
+        if !removal.occupied {
             self.operations.release_idle(slot.id());
         }
         EndedDispatch {

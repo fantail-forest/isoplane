@@ -8,7 +8,7 @@ use std::{
 
 use isoplane_contracts::{
     capacity::{CapacityError, CapacityRequest, WorkClass},
-    identity::{DispatchId, InstanceId, Revision},
+    identity::{InstanceId, Revision},
     lifecycle::{DrainReport, LifecycleError},
 };
 use isoplane_providers::artifact_manager::ExecutableRead;
@@ -17,7 +17,7 @@ use parking_lot::Mutex;
 
 use super::{
     idle::{Allocation, IdleInstances, IdleReturn},
-    occupancy::{InFlight, Removal},
+    occupancy::InFlight,
     resident::{LifecycleTier, ResidentInstance, TransitionError},
     InstanceManager,
 };
@@ -27,7 +27,7 @@ use crate::execution_engine::{
     reclamation,
     state::{
         artifacts::{read_executable, require_ready, ServingImage},
-        PlacementError, SettlementLease,
+        PlacementError,
     },
 };
 
@@ -408,35 +408,6 @@ pub(in crate::execution_engine) enum Release {
     Evict,
 }
 
-impl SettlementLease<'_> {
-    /// Serialize departure with placement. The caller closes its operation
-    /// scope in this interval, then receives the settlement guard back after
-    /// the shared list is unlocked. No observer runs under the placement lock.
-    pub(in crate::execution_engine) fn release<T>(
-        &self,
-        entry: &Arc<Registration>,
-        dispatch: DispatchId,
-        close: impl FnOnce(Removal) -> Closed<T>,
-    ) -> (T, Release) {
-        let slot = self.0.slot;
-        let shared = self.0.manager.placement(entry);
-        let removal = self.detach(dispatch);
-        let occupied = removal.remaining != 0;
-        let Closed { settlement, reuse } = close(removal);
-        let release = if reuse == Reuse::Retire || (!occupied && slot.is_retiring()) {
-            // Close admission while still holding placement. Teardown
-            // settles collateral owners after the guard is released.
-            slot.retire();
-            Release::Evict
-        } else if occupied {
-            Release::Shared
-        } else {
-            self.0.manager.return_idle(shared, slot)
-        };
-        (settlement, release)
-    }
-}
-
 impl InstanceManager {
     /// Relinquish a provisional start without acquiring another grant or
     /// losing a join that arrived before the reservation was cancelled.
@@ -447,22 +418,33 @@ impl InstanceManager {
         source: Allocation,
     ) -> Release {
         let shared = self.placement(entry);
-        if source == Allocation::Joined && self.occupancy.release_reservation(slot.id()) != 0 {
+        let occupied =
+            source == Allocation::Joined && self.occupancy.release_reservation(slot.id());
+        self.finish_placement(shared, slot, occupied, Reuse::Eligible)
+    }
+
+    /// Both cancelled reservations and departing dispatches leave under the
+    /// placement guard. Forced retirement asks completion to settle collateral work.
+    /// Ordinary retirement waits for the other occupants to drain.
+    pub(super) fn finish_placement(
+        self: &Arc<Self>,
+        shared: PlacementGuard<'_>,
+        slot: &Arc<ResidentInstance>,
+        occupied: bool,
+        reuse: Reuse,
+    ) -> Release {
+        if reuse == Reuse::Retire {
+            slot.retire();
+            return Release::Evict;
+        }
+        if occupied {
             return Release::Shared;
         }
         if slot.is_retiring() {
             return Release::Evict;
         }
-        self.return_idle(shared, slot)
-    }
-
-    /// Finish placement before starting timers. An already discarded
-    /// instance has no idle window left to watch.
-    fn return_idle(
-        self: &Arc<Self>,
-        shared: PlacementGuard<'_>,
-        slot: &Arc<ResidentInstance>,
-    ) -> Release {
+        // Release placement before arming timers. A discarded store has
+        // no idle window left to watch.
         let entry = shared.entry;
         let release = self.release_to_pool(shared, slot);
         if matches!(release, Release::Pooled) && slot.state() != LifecycleTier::Discarded {

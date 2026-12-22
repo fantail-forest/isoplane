@@ -76,11 +76,9 @@ impl InstanceManager {
         instance: InstanceId,
         permit: &SlicePermit<'_>,
     ) -> Option<StartLease> {
-        let waiting = self.occupancy.active.with_mut_or_remove(
-            &instance,
-            |group| group.take_next(permit),
-            |group| group.count() == 0,
-        )??;
+        let waiting = self
+            .occupancy
+            .update(instance, |group| group.take_next(permit))??;
         Some(waiting.resume())
     }
 
@@ -111,11 +109,7 @@ impl Occupancy {
         instance: InstanceId,
         mut settle: impl FnMut(WithdrawnStart),
     ) {
-        let waiting = self.active.with_mut_or_remove(
-            &instance,
-            |group| std::mem::take(&mut group.waiting),
-            |group| group.count() == 0,
-        );
+        let waiting = self.update(instance, |group| std::mem::take(&mut group.waiting));
         if let Some(waiting) = waiting {
             for item in waiting {
                 settle(if item.start.joined() {
@@ -144,14 +138,9 @@ impl Occupancy {
         instance: InstanceId,
         expected: ReclaimKind,
     ) -> Option<impl Iterator<Item = UnstartedInvocation> + use<>> {
-        let waiting = self.active.with_mut_or_remove(
-            &instance,
-            |group| {
-                (group.queued_candidate() == Some(expected))
-                    .then(|| std::mem::take(&mut group.waiting))
-            },
-            |group| group.count() == 0,
-        )??;
+        let waiting = self.update(instance, |group| {
+            (group.queued_candidate() == Some(expected)).then(|| std::mem::take(&mut group.waiting))
+        })??;
         Some(waiting.into_iter().map(WaitingStart::release))
     }
 }

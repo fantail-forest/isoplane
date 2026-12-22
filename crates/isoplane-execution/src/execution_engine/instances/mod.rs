@@ -4,9 +4,8 @@ pub(super) use bindings::SettlementScopes;
 mod directory;
 pub(super) use directory::ResidentLookup;
 use directory::{Resident, Residents};
-mod settlement;
 mod starts;
-pub(super) use settlement::Settling;
+pub(super) use occupancy::Settling;
 pub(super) use starts::ReservedStart;
 
 /// Only placement can issue a reservation. The scheduler binds an accepted

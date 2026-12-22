@@ -4,21 +4,15 @@
 use crate::execution_engine::accounting::statistics::Count;
 use std::sync::Arc;
 
-use isoplane_contracts::identity::InstanceId;
+use isoplane_contracts::identity::{DispatchId, InstanceId};
 
-use super::{
-    resident::{LifecycleTier, ResidentInstance},
-    InstanceLease, InstanceManager, WithdrawnStart,
-};
+use super::super::{resident::LifecycleTier, Closed, Release};
+use super::{InstanceLease, InstanceManager, Removal, SettlementScopes, Settling, WithdrawnStart};
 use crate::execution_engine::{
     background::BackgroundSettlement,
+    lifecycle::Registration,
     state::{ExecutionLease, SettlementLease},
 };
-
-pub(in crate::execution_engine) struct Settling<'a> {
-    pub(super) manager: &'a Arc<InstanceManager>,
-    pub(super) slot: &'a Arc<ResidentInstance>,
-}
 
 impl InstanceManager {
     pub(in crate::execution_engine) fn settlement<'turn>(
@@ -37,7 +31,7 @@ impl SettlementLease<'_> {
         self.0.slot.id()
     }
 
-    pub(in crate::execution_engine) fn scopes(&self) -> super::bindings::SettlementScopes<'_> {
+    pub(in crate::execution_engine) fn scopes(&self) -> SettlementScopes<'_> {
         self.0.slot.scopes().settlement()
     }
 
@@ -86,5 +80,25 @@ impl SettlementLease<'_> {
         tracing::info!(tenant=%slot.tenant(),instance=%slot.id(),
             memory_mib=slot.memory_bytes()>>20,limit_mib=slot.memory_limit()>>20,
             "instance reached its memory limit and will retire after active requests");
+    }
+}
+
+impl SettlementLease<'_> {
+    /// Serialize departure with placement. The caller closes its operation
+    /// scope in this interval, then receives the settlement guard back after
+    /// the shared list is unlocked. No observer runs under the placement lock.
+    pub(in crate::execution_engine) fn release<T>(
+        &self,
+        entry: &Arc<Registration>,
+        dispatch: DispatchId,
+        close: impl FnOnce(Removal) -> Closed<T>,
+    ) -> (T, Release) {
+        let manager = self.0.manager;
+        let placement = manager.placement(entry);
+        let removal = self.detach(dispatch);
+        let occupied = removal.occupied;
+        let Closed { settlement, reuse } = close(removal);
+        let release = manager.finish_placement(placement, self.0.slot, occupied, reuse);
+        (settlement, release)
     }
 }
