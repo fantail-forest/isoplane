@@ -12,7 +12,7 @@ async fn a_live_diagnostics_port_needs_no_routes_and_joins_idle_scrapers() {
         "trusted-node",
         observer.clone(),
     ));
-    let stop = CancellationToken::new();
+    let stop = StopSignal::new();
     let task = server.clone();
     let cancel = stop.clone();
     let serving = tokio::spawn(async move { task.run(cancel).await });

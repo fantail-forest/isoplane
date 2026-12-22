@@ -31,19 +31,19 @@ fn memory_pressure_hysteresis_uses_distinct_trigger_and_recovery_boundaries() {
         recover_above_percent: 20,
     };
     assert!(
-        cfg.pressure_requested(sample(9), false),
+        sample(9).pressure_requested(cfg, false),
         "available memory below the trigger must start reclamation"
     );
     assert!(
-        !cfg.pressure_requested(sample(10), false),
+        !sample(10).pressure_requested(cfg, false),
         "memory exactly at the trigger must not start reclamation"
     );
     assert!(
-        cfg.pressure_requested(sample(19), true),
+        sample(19).pressure_requested(cfg, true),
         "reclamation must persist below the recovery threshold"
     );
     assert!(
-        !cfg.pressure_requested(sample(20), true),
+        !sample(20).pressure_requested(cfg, true),
         "memory exactly at recovery must stop reclamation"
     );
 }
@@ -52,13 +52,11 @@ fn memory_pressure_hysteresis_uses_distinct_trigger_and_recovery_boundaries() {
 fn zero_effective_capacity_requires_reclamation() {
     let cfg = ReclamationConfig::default();
     assert!(
-        cfg.pressure_requested(
-            MemorySample {
-                available: MemoryBytes(0),
-                total: MemoryBytes(0)
-            },
-            false
-        ),
+        MemorySample {
+            available: MemoryBytes(0),
+            total: MemoryBytes(0)
+        }
+        .pressure_requested(cfg, false),
         "zero effective capacity must remain under pressure"
     );
 }
@@ -67,29 +65,13 @@ fn zero_effective_capacity_requires_reclamation() {
 fn large_memory_samples_do_not_overflow_pressure_accounting() {
     let cfg = ReclamationConfig::default();
     assert!(
-        !cfg.pressure_requested(
-            MemorySample {
-                available: MemoryBytes(u64::MAX),
-                total: MemoryBytes(u64::MAX)
-            },
-            false
-        ),
+        !MemorySample {
+            available: MemoryBytes(u64::MAX),
+            total: MemoryBytes(u64::MAX)
+        }
+        .pressure_requested(cfg, false),
         "large healthy hosts must not overflow into memory pressure"
     );
-}
-
-#[test]
-fn invalid_pressure_thresholds_are_refused_before_startup() {
-    for (trigger, recovery) in [(10, 10), (20, 10), (0, 101)] {
-        let cfg = ReclamationConfig {
-            reclaim_below_percent: trigger,
-            recover_above_percent: recovery,
-        };
-        assert!(
-            cfg.validate().is_err(),
-            "thresholds must require increasing hysteresis within a percentage"
-        );
-    }
 }
 
 fn monitor(
@@ -116,7 +98,7 @@ fn exhausted_memory_refuses_cold_activation_until_recovery_even_if_a_sample_fail
         &fixture,
         [Some(sample(5)), None, Some(sample(12)), Some(sample(15))],
     );
-    let stop = CancellationToken::new();
+    let stop = StopSignal::new();
     monitor.reclaim_memory(&stop).unwrap();
     assert!(fixture.capacity().start_gauge().paused());
     assert!(monitor.reclaim_memory(&stop).is_err());
@@ -148,7 +130,7 @@ fn healthy_or_failed_samples_retain_ownership_and_recovery_stops_after_one_relea
         || engine.reclamation_candidates().len() == 2,
         Duration::from_secs(5)
     ));
-    let stop = CancellationToken::new();
+    let stop = StopSignal::new();
     let monitor = monitor(
         &fixture,
         [Some(sample(50)), None, Some(sample(5)), Some(sample(15))],
@@ -171,13 +153,13 @@ async fn an_unsupported_host_retains_the_gate_and_ends_sampling_without_retrying
     let (_directory, fixture) = server();
     let unsupported = Arc::new(monitor(&fixture, [None]));
     fixture.capacity().pause_starts(true);
-    let status = unsupported.run(CancellationToken::new()).await;
+    let status = unsupported.run(StopSignal::new()).await;
     assert_eq!(
         status,
         SamplingStatus::Unsupported("injected unavailable sample")
     );
     assert!(fixture.capacity().start_gauge().paused());
-    let stop = CancellationToken::new();
+    let stop = StopSignal::new();
     stop.cancel();
     let cancelled = Arc::new(monitor(&fixture, []));
     assert_eq!(cancelled.run(stop).await, SamplingStatus::Stopped);

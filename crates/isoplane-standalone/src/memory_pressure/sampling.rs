@@ -1,3 +1,4 @@
+use super::ReclamationConfig;
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
@@ -65,49 +66,15 @@ impl MemoryPressureSource for SystemMemoryPressure {
     }
 }
 
-/// Available-memory thresholds for starting and stopping host reclamation.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReclamationConfig {
-    /// Begin reclaiming handlers below this percentage of available memory.
-    pub reclaim_below_percent: u8,
-    /// Stop reclaiming when available memory reaches this percentage.
-    pub recover_above_percent: u8,
-}
-
-impl Default for ReclamationConfig {
-    fn default() -> Self {
-        Self {
-            reclaim_below_percent: 10,
-            recover_above_percent: 15,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("memory reclamation requires reclaim_below_percent < recover_above_percent <= 100")]
-pub struct InvalidThresholds;
-
-impl ReclamationConfig {
-    /// Rejects invalid hysteresis thresholds before an executor begins serving.
-    pub fn validate(&self) -> Result<(), InvalidThresholds> {
-        if self.reclaim_below_percent >= self.recover_above_percent
-            || self.recover_above_percent > 100
-        {
-            return Err(InvalidThresholds);
-        }
-        Ok(())
-    }
-
+impl MemorySample {
     /// Whether this sample calls for reclaiming, including recovery hysteresis.
-    pub(super) fn pressure_requested(&self, sample: MemorySample, reclaiming: bool) -> bool {
+    pub(super) fn pressure_requested(self, policy: ReclamationConfig, reclaiming: bool) -> bool {
         let threshold = if reclaiming {
-            self.recover_above_percent
+            policy.recover_above_percent
         } else {
-            self.reclaim_below_percent
+            policy.reclaim_below_percent
         };
-        sample.total.0 == 0
-            || u128::from(sample.available.0) * 100
-                < u128::from(sample.total.0) * u128::from(threshold)
+        self.total.0 == 0
+            || u128::from(self.available.0) * 100 < u128::from(self.total.0) * u128::from(threshold)
     }
 }

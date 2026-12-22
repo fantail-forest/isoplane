@@ -1,7 +1,7 @@
 //! Pressure monitoring belongs to the server. It samples the operating
 //! system and adjusts fresh admission without ever seeing a candidate list.
 mod sampling;
-pub(crate) use sampling::{InvalidThresholds, ReclamationConfig};
+use crate::configuration::{ReclamationConfig, StopSignal};
 #[cfg(test)]
 use sampling::{MemoryBytes, MemorySample};
 use sampling::{MemoryPressureError, MemoryPressureSource, SystemMemoryPressure};
@@ -11,7 +11,6 @@ use isoplane_execution::execution_engine::{PressureRelief, ReclaimProgress};
 use parking_lot::Mutex;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
-use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SamplingStatus {
@@ -46,7 +45,7 @@ impl MemoryPressureMonitor {
         })
     }
 
-    pub(crate) async fn run(self: Arc<Self>, stop: CancellationToken) -> SamplingStatus {
+    pub(crate) async fn run(self: Arc<Self>, stop: StopSignal) -> SamplingStatus {
         let mut ticks = tokio::time::interval(self.interval);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut failures = 0u64;
@@ -79,7 +78,7 @@ impl MemoryPressureMonitor {
     /// A pass ends at recovery, failure, shutdown or exhaustion. A skipped
     /// victim releases no capacity. Every release requires a fresh sample.
     #[tracing::instrument(name = "node_memory_reclamation", skip_all)]
-    fn reclaim_memory(&self, stop: &CancellationToken) -> Result<(), MemoryPressureError> {
+    fn reclaim_memory(&self, stop: &StopSignal) -> Result<(), MemoryPressureError> {
         let Some(mut reclaiming) = self.reclaiming.try_lock() else {
             return Ok(());
         };
@@ -91,7 +90,7 @@ impl MemoryPressureMonitor {
             if stop.is_cancelled() {
                 break;
             }
-            *reclaiming = self.policy.pressure_requested(sample, *reclaiming);
+            *reclaiming = sample.pressure_requested(self.policy, *reclaiming);
             if !*reclaiming {
                 self.starts.pause_starts(false);
                 break;
@@ -232,8 +231,7 @@ mod tests {
             limits: Default::default(),
             body_idle_secs: node.settings().proxy.body_idle_secs,
         };
-        let serving =
-            tokio::spawn(async move { http.run(endpoint, CancellationToken::new()).await });
+        let serving = tokio::spawn(async move { http.run(endpoint, StopSignal::new()).await });
         let request = tokio::spawn(async move {
             reqwest::Client::builder()
                 .no_proxy()
@@ -261,7 +259,7 @@ mod tests {
         .await
         .expect("the HTTP guest must return and wait on one host future");
         coordinator
-            .reclaim_memory(&CancellationToken::new())
+            .reclaim_memory(&StopSignal::new())
             .expect("sample healthy memory");
         assert_eq!(
             engine.instance_state(instance),
@@ -270,7 +268,7 @@ mod tests {
         );
         pressure.0.store(0, std::sync::atomic::Ordering::SeqCst);
         coordinator
-            .reclaim_memory(&CancellationToken::new())
+            .reclaim_memory(&StopSignal::new())
             .expect("sample exhausted memory");
         assert!(capacity.start_gauge().paused());
         assert_eq!(engine.instance_state(instance), Some(LifecycleTier::Parked));
@@ -291,7 +289,7 @@ mod tests {
         );
         pressure.0.store(100, std::sync::atomic::Ordering::SeqCst);
         coordinator
-            .reclaim_memory(&CancellationToken::new())
+            .reclaim_memory(&StopSignal::new())
             .expect("sample recovered memory");
         assert!(!capacity.start_gauge().paused());
         node.shutdown();

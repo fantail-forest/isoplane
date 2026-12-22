@@ -2,6 +2,9 @@
 //! writes, runtime inventory reads or listener effects.
 mod host;
 pub use host::ExecutionPolicy;
+pub(crate) use host::ReclamationConfig;
+/// Each supervised service receives its own child of the host stop token.
+pub(crate) use tokio_util::sync::CancellationToken as StopSignal;
 mod inputs;
 pub use inputs::*;
 mod inventory;
@@ -64,8 +67,8 @@ pub enum FieldViolation {
     ZeroResponseQueue,
     #[error("invalid host settings: {0}")]
     InvalidHost(isoplane_execution::execution_engine::InvalidExecutionConfig),
-    #[error("invalid host settings: {0}")]
-    Pressure(crate::memory_pressure::InvalidThresholds),
+    #[error("invalid host settings: memory reclamation requires reclaim_below_percent < recover_above_percent <= 100")]
+    Pressure,
     #[error("invalid [network] connection limits: {0}")]
     InvalidNetwork(isoplane_sandbox::wasm_sandbox::ConnectionLimitsError),
     #[error("diagnostic connection limit exceeds semaphore capacity")]

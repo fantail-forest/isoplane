@@ -12,12 +12,11 @@ use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
 use tokio::net::TcpListener;
 
-use crate::configuration::DiagnosticListener;
+use crate::configuration::{DiagnosticListener, StopSignal};
 use crate::observation::LocalExecutionObserver;
 use isoplane_ingress::http_server::{
     default_body_idle_secs, IncomingConnections, ListenerSettings,
 };
-use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 #[derive(Debug, thiserror::Error)]
@@ -60,7 +59,7 @@ impl DiagnosticsServer {
     }
 
     /// Serve until cancelled, then join accepted connections.
-    pub(crate) async fn run(&self, stop: CancellationToken) -> Result<(), DiagnosticsError> {
+    pub(crate) async fn run(&self, stop: StopSignal) -> Result<(), DiagnosticsError> {
         let _cancel = stop.clone().drop_guard();
         let addr = self.listener.local_addr()?;
         tracing::info!(%addr, "admin/metrics listening");

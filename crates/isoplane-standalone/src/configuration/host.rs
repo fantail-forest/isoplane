@@ -1,6 +1,5 @@
 use super::FieldViolation;
 use crate::ingress_capacity::IngressCapacityPolicy;
-use crate::memory_pressure::ReclamationConfig;
 use isoplane_execution::execution_engine::{ExecutionConfig, RouteBreakerConfig};
 use isoplane_sandbox::wasm_sandbox::GuestResourceLimits;
 use serde::{Deserialize, Serialize};
@@ -65,11 +64,33 @@ impl Default for ExecutionPolicy {
     }
 }
 
+/// Available-memory thresholds for starting and stopping host reclamation.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ReclamationConfig {
+    /// Begin reclaiming handlers below this percentage of available memory.
+    pub(crate) reclaim_below_percent: u8,
+    /// Stop reclaiming when available memory reaches this percentage.
+    pub(crate) recover_above_percent: u8,
+}
+
+impl Default for ReclamationConfig {
+    fn default() -> Self {
+        Self {
+            reclaim_below_percent: 10,
+            recover_above_percent: 15,
+        }
+    }
+}
+
 impl ExecutionPolicy {
     pub(super) fn validate(&self) -> Result<ExecutionConfig, FieldViolation> {
-        self.reclamation
-            .validate()
-            .map_err(FieldViolation::Pressure)?;
+        let policy = self.reclamation;
+        if policy.reclaim_below_percent >= policy.recover_above_percent
+            || policy.recover_above_percent > 100
+        {
+            return Err(FieldViolation::Pressure);
+        }
         let limits = ExecutionConfig {
             instances_per_application: self.instances_per_application,
             requests_per_instance: self.requests_per_instance,

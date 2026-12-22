@@ -1,4 +1,23 @@
 use super::*;
+
+#[test]
+fn invalid_pressure_thresholds_are_refused_before_startup() {
+    for (trigger, recovery) in [(10, 10), (20, 10), (0, 101)] {
+        let mut cfg = CommandInputs::from_toml(r#"owner = "operator""#).unwrap();
+        cfg.host.reclamation = ReclamationConfig {
+            reclaim_below_percent: trigger,
+            recover_above_percent: recovery,
+        };
+        assert!(
+            matches!(
+                ServerConfiguration::validate(cfg),
+                Err(ConfigurationError::InvalidField(FieldViolation::Pressure))
+            ),
+            "thresholds must require increasing hysteresis within a percentage"
+        );
+    }
+}
+
 #[test]
 fn ownership_must_be_explicit_and_nonempty() {
     assert!(CommandInputs::from_toml("").is_err());
