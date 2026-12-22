@@ -65,8 +65,8 @@ impl Drop for OperatorBinding {
     }
 }
 
-pub(super) const MAX_MESSAGE_BYTES: usize = 2 * isoplane_local::catalog::MAX_SELECTION_BYTES;
-pub(super) type Reply = Result<ActivationReply, String>;
+const MAX_MESSAGE_BYTES: usize = 2 * isoplane_local::catalog::MAX_SELECTION_BYTES;
+type Reply = Result<ActivationReply, String>;
 
 /// Preserve the existing tuple-shaped success reply.
 fn frame(value: &impl Serialize) -> Result<Vec<u8>, ControlError> {
@@ -84,16 +84,7 @@ fn frame(value: &impl Serialize) -> Result<Vec<u8>, ControlError> {
     Ok(bytes)
 }
 
-pub(super) async fn send_reply(stream: &mut UnixStream, reply: &Reply) -> Result<(), ControlError> {
-    stream
-        .write_all(&frame(reply)?)
-        .await
-        .map_err(|e| ControlCause::Transport(e).into())
-}
-
-pub(super) async fn receive<T: DeserializeOwned>(
-    stream: &mut UnixStream,
-) -> Result<T, ControlError> {
+async fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T, ControlError> {
     let len = stream.read_u32().await.map_err(ControlCause::Transport)? as usize;
     if len == 0 || len > MAX_MESSAGE_BYTES {
         return Err(ControlError::InvalidFrame);
@@ -106,7 +97,7 @@ pub(super) async fn receive<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| ControlError::InvalidFrame)
 }
 
-pub(super) fn authorize(stream: &UnixStream) -> Result<(), ControlError> {
+fn authorize(stream: &UnixStream) -> Result<(), ControlError> {
     let credentials = stream.peer_cred().map_err(|_| ControlCause::Owner)?;
     if credentials.uid() != rustix::process::geteuid().as_raw() {
         return Err(ControlCause::Owner.into());
@@ -203,8 +194,45 @@ impl BoundSocket {
 pub struct OperatorSocket(tokio::net::UnixListener);
 
 impl OperatorSocket {
-    pub(super) async fn accept(&self) -> io::Result<UnixStream> {
-        self.0.accept().await.map(|(stream, _)| stream)
+    async fn accept(&self) -> UnixStream {
+        loop {
+            let (stream, _) =
+                isoplane_ingress::http_server::retry_accept("deployment", || self.0.accept()).await;
+            match authorize(&stream) {
+                Ok(()) => return stream,
+                Err(error) => tracing::warn!(%error,"refused unauthorized activation peer"),
+            }
+        }
+    }
+
+    /// Cancellation stops intake. Each frame, including a rejected frame,
+    /// carries one reply on the original connection.
+    pub(super) async fn command(
+        &self,
+        stop: &CancellationToken,
+    ) -> Option<(Result<Activation, ControlError>, Acknowledgement)> {
+        let mut stream = tokio::select! {
+            biased;
+            () = stop.cancelled() => return None,
+            stream = self.accept() => stream,
+        };
+        let frame = tokio::select! {
+            biased;
+            () = stop.cancelled() => return None,
+            result = receive(&mut stream) => result,
+        };
+        Some((frame, Acknowledgement(stream)))
+    }
+}
+
+pub(super) struct Acknowledgement(UnixStream);
+
+impl Acknowledgement {
+    pub(super) async fn send(mut self, reply: Reply) -> Result<(), ControlError> {
+        self.0
+            .write_all(&frame(&reply)?)
+            .await
+            .map_err(|e| ControlCause::Transport(e).into())
     }
 }
 

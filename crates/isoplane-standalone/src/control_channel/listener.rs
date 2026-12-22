@@ -1,7 +1,6 @@
 use super::OperatorSocket;
 use super::{
-    socket, Activation, ActivationReply, ApplicationLifecycle, ControlCause, ControlError,
-    Installation,
+    Activation, ActivationReply, ApplicationLifecycle, ControlCause, ControlError, Installation,
 };
 use crate::configuration::ServerConfiguration;
 use isoplane_contracts::config::GuestMemoryBytes;
@@ -41,21 +40,7 @@ impl CommandListener {
         listener: OperatorSocket,
         stop: &Cancellation,
     ) -> Result<(), ControlError> {
-        loop {
-            let mut stream = tokio::select! {
-                biased;
-                ()=stop.cancelled()=>return Ok(()),
-                accepted=isoplane_ingress::http_server::retry_accept("deployment",|| listener.accept())=>accepted,
-            };
-            if let Err(error) = socket::authorize(&stream) {
-                tracing::warn!(%error,"refused unauthorized activation peer");
-                continue;
-            }
-            let frame = tokio::select! {
-                biased;
-                ()=stop.cancelled()=>return Ok(()),
-                command=socket::receive(&mut stream)=>command,
-            };
+        while let Some((frame, acknowledgement)) = listener.command(stop).await {
             // Once dispatched, neither disconnect nor stop may revoke selection.
             let result = match frame {
                 Ok(command) => self.activate(command).await,
@@ -67,12 +52,13 @@ impl CommandListener {
             let reply = result.map_err(|error| error.to_string());
             tokio::select! {
                 biased;
-                result=socket::send_reply(&mut stream,&reply)=>if let Err(error)=result {
+                result = acknowledgement.send(reply) => if let Err(error) = result {
                     tracing::warn!(%error,"could not acknowledge live deployment");
                 },
-                ()=stop.cancelled()=>return Ok(()),
+                () = stop.cancelled() => break,
             }
         }
+        Ok(())
     }
 
     async fn activate(&self, request: Activation) -> Result<ActivationReply, ControlError> {

@@ -25,10 +25,10 @@ impl Endpoint {
             root,
         }
     }
-    async fn command(&self) -> UnixStream {
-        let mut stream = self.listener.accept().await.unwrap();
+    async fn command(&self) -> Acknowledgement {
+        let mut stream = self.listener.accept().await;
         assert_eq!(receive::<String>(&mut stream).await.unwrap(), "version-1");
-        stream
+        Acknowledgement(stream)
     }
     async fn exchange(&self, stop: &CancellationToken) -> Result<ActivationReply, ControlError> {
         let producer = DeploymentRecords::open(self.root.path())
@@ -45,12 +45,12 @@ async fn lost_acknowledgement_replays_one_identical_frame_on_a_fresh_connection(
     let stop = CancellationToken::new();
     let server = async {
         drop(endpoint.command().await);
-        let mut retry = endpoint.command().await;
+        let retry = endpoint.command().await;
         let reply = Ok(ActivationReply {
             pending: true,
             draining: Some("old".into()),
         });
-        send_reply(&mut retry, &reply).await.unwrap()
+        retry.send(reply).await.unwrap()
     };
     let (response, ()) = tokio::join!(endpoint.exchange(&stop), server);
     let reply = response.unwrap();
@@ -63,13 +63,11 @@ async fn a_negative_reply_is_definitive() {
     let endpoint = Endpoint::new();
     let stop = CancellationToken::new();
     let server = async {
-        let mut stream = endpoint.command().await;
+        let stream = endpoint.command().await;
         // Closing the address after the first accept makes an unintended
         // second connection fail immediately instead of hanging this test.
         fs::remove_file(endpoint.root.path().join("deploy.sock")).unwrap();
-        send_reply(&mut stream, &Err("bad receipt".into()))
-            .await
-            .unwrap()
+        stream.send(Err("bad receipt".into())).await.unwrap()
     };
     let (result, ()) = tokio::join!(endpoint.exchange(&stop), server);
     assert!(
