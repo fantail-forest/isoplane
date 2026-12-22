@@ -76,8 +76,8 @@ use super::{
 };
 #[cfg(unix)]
 use crate::{
-    catalog::{DeploymentLock, DeploymentRecords, DurableReferences, RecordError},
-    protected::{Directory, FileId},
+    catalog::{DeploymentLock, DeploymentRecords, DurableReferences},
+    protected::FileId,
 };
 #[cfg(unix)]
 use collection::ArtifactCollection;
@@ -212,7 +212,6 @@ impl ArtifactManager<Image> for LocalArtifactStore {
 /// same installation before handing removal to the collector.
 #[cfg(unix)]
 struct CollectionScope<'a> {
-    registry: &'a Directory,
     references: DurableReferences<'a>,
     trigger: Trigger<'a>,
 }
@@ -226,37 +225,20 @@ enum Trigger<'a> {
 #[cfg(unix)]
 impl LocalArtifactStore {
     pub(crate) fn collect(producer: &DeploymentLock) -> CollectionReport {
-        Self::collect_in(
-            producer
-                .durable_references()
-                .map(|references| CollectionScope {
-                    registry: producer.registry(),
-                    references,
-                    trigger: Trigger::Publication,
-                }),
-        )
+        ArtifactCollection::collect(producer.durable_references().map(|references| {
+            CollectionScope {
+                references,
+                trigger: Trigger::Publication,
+            }
+        }))
     }
 
     fn retired(records: &DeploymentRecords, key: &ArtifactLocator, id: FileId) {
-        Self::collect_in(
-            records
-                .retired_references()
-                .map(|references| CollectionScope {
-                    registry: records.artifacts(),
-                    references,
-                    trigger: Trigger::LastReader(key, id),
-                }),
-        );
-    }
-
-    fn collect_in(scope: Result<CollectionScope<'_>, RecordError>) -> CollectionReport {
-        match scope {
-            Ok(scope) => ArtifactCollection::collect(scope),
-            Err(error) => CollectionReport {
-                scan_fault: Some(error),
-                ..Default::default()
-            },
-        }
-        .report()
+        ArtifactCollection::collect(records.retired_references().map(|references| {
+            CollectionScope {
+                references,
+                trigger: Trigger::LastReader(key, id),
+            }
+        }));
     }
 }

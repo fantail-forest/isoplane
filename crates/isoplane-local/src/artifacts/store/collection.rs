@@ -25,7 +25,7 @@ pub struct CollectionReport {
 }
 
 impl CollectionReport {
-    pub(super) fn report(self) -> Self {
+    fn report(self) -> Self {
         if let Some(error) = &self.scan_fault {
             tracing::warn!(%error,"artifact scan could not confirm durable selections");
         }
@@ -59,19 +59,20 @@ enum Removal {
 }
 
 impl ArtifactCollection {
-    pub(super) fn collect(scope: CollectionScope<'_>) -> CollectionReport {
+    pub(super) fn collect(scope: Result<CollectionScope<'_>, RecordError>) -> CollectionReport {
         let mut report = CollectionReport::default();
-        if let Err(error) = Self::scan(&scope, &mut report) {
+        if let Err(error) = scope.and_then(|scope| Self::scan(&scope, &mut report)) {
             report.scan_fault = Some(error);
         }
-        report
+        report.report()
     }
 
     fn scan(scope: &CollectionScope<'_>, report: &mut CollectionReport) -> Result<(), RecordError> {
         let candidates = match scope.trigger {
             Trigger::LastReader(key, _) => vec![key.clone()],
             Trigger::Publication => scope
-                .registry
+                .references
+                .registry()
                 .entries()?
                 .iter()
                 .filter_map(|path| path.file_name()?.to_str()?.to_owned().try_into().ok())
@@ -95,7 +96,7 @@ impl ArtifactCollection {
     }
 
     fn remove(scope: &CollectionScope<'_>, key: &ArtifactLocator) -> Result<Removal, RecordError> {
-        let registry = scope.registry;
+        let registry = scope.references.registry();
         let directory = match registry.child(key.as_str(), false) {
             Ok(directory) => directory,
             Err(PrivateFileError::Missing(_)) => return Ok(Removal::Absent),

@@ -1,11 +1,12 @@
 //! The collector receives a durable view of one installation while its
 //! selection writers are excluded. It cannot open or change a record.
 use super::{DeploymentLock, DeploymentRecords, Lock, RecordError, Transaction};
-use crate::artifacts::ArtifactLocator;
+use crate::{artifacts::ArtifactLocator, protected::Directory};
 use std::collections::HashSet;
 
 pub(crate) struct DurableReferences<'a> {
     transaction: Transaction<'a>,
+    registry: &'a Directory,
     selected: HashSet<ArtifactLocator>,
     producer: Option<&'a Lock>,
 }
@@ -32,6 +33,7 @@ impl DeploymentRecords {
         let selected = transaction.durable_keys()?;
         Ok(DurableReferences {
             transaction,
+            registry: self.artifacts(),
             selected,
             producer,
         })
@@ -68,6 +70,11 @@ impl Transaction<'_> {
 }
 
 impl DurableReferences<'_> {
+    /// The registry belongs to the same installation as the checked selections.
+    pub(crate) fn registry(&self) -> &Directory {
+        self.registry
+    }
+
     pub(crate) fn contains(&self, key: &ArtifactLocator) -> bool {
         self.selected.contains(key)
     }
