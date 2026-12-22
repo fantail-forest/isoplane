@@ -1,22 +1,18 @@
 //! Admission and instrumentation of portable inputs before compilation.
 mod admitted;
+mod checks;
 mod instrumentation;
+mod report;
+
 use super::api::{AdmissionFault, ModuleInput, ModuleProfile, ModulePurpose};
 pub use admitted::AdmittedModule;
-use isoplane_contracts::config::{AppManifest, GuestMemoryBytes};
+use checks::validate_portable;
+pub(super) use checks::CaptureExports;
+use isoplane_contracts::config::AppManifest;
 use isoplane_contracts::identity::RuntimeVersion;
-use std::sync::Arc;
-mod checks;
-mod report;
-mod scan;
-
-use wasmparser::{Validator, WasmFeatures};
-
 pub use report::{ValidationReport, Violation, ViolationCode};
-
-use checks::{check_bombs, check_exports, check_globals, check_imports, check_memory};
-use scan::scan;
-pub(super) use scan::CaptureExports;
+use std::sync::Arc;
+use wasmparser::WasmFeatures;
 
 /// The private export layout is useful only for the exact compiler input.
 /// Package screening returns just the public report.
@@ -167,121 +163,6 @@ impl Phase {
 struct Refusal {
     malformed: bool,
     violations: Vec<Violation>,
-}
-
-fn validate_portable(
-    wasm: &[u8],
-    memory_limit: GuestMemoryBytes,
-    memory: Option<GuestMemoryBytes>,
-    phase: Phase,
-    limits: &isoplane_contracts::config::ValidationLimits,
-) -> std::result::Result<Inspection, Refusal> {
-    let mut invalid = false;
-    let mut v = report::Diagnostics::default();
-    let mut report = ValidationReport::default();
-    let mut exports = CaptureExports::default();
-
-    // The header says component or module, and the rejection can say which.
-    if is_component(wasm) {
-        return Err(Refusal {
-            malformed: true,
-            violations: vec![Violation::new(
-            ViolationCode::V1UndeclaredImport,
-            "artifact is a WebAssembly component; this platform lowers isoplane:platform@1 to a \
-             flat core-wasm ABI under module `isoplane` and links no component imports",
-        )],
-        });
-    }
-
-    match scan(wasm) {
-        Ok(scan) => {
-            if scan.local_debug != (phase == Phase::Debug) {
-                v.push(Violation::about(ViolationCode::LocalDebugArtifact,
-                    isoplane_contracts::guest::LOCAL_DEBUG_SECTION,
-                    if scan.local_debug {
-                        "local debugger artifacts cannot be deployed or prepared; publish without local debugging"
-                    } else {
-                        "local debugging requires an explicitly marked raw debug artifact"
-                    }));
-            }
-
-            check_imports(&scan, &mut v, limits);
-            check_exports(&scan, &mut report, &mut v, limits);
-            if scan.automatic_start {
-                v.push(Violation::new(ViolationCode::NonReplayable,
-                    "preparation requires an explicit isoplane_initialize export, not a start section"));
-            }
-            if phase != Phase::Executable
-                && scan
-                    .exports
-                    .iter()
-                    .any(|e| instrumentation::reserved(e.name))
-            {
-                v.push(Violation::new(
-                    ViolationCode::NonReplayable,
-                    "module collides with reserved preparation exports",
-                ));
-            }
-            let final_code = !phase.needs_instrumentation(&report);
-            if final_code {
-                check_globals(&scan, &mut v);
-            }
-            check_memory(
-                &scan,
-                memory.map_or(
-                    memory_limit.get(),
-                    isoplane_contracts::config::GuestMemoryBytes::get,
-                ),
-                memory.is_some(),
-                &mut v,
-            );
-            check_bombs(&scan, &mut v, limits);
-            if v.is_empty() && final_code {
-                exports = scan.capture_exports();
-            }
-        }
-        Err(e) => {
-            v.push(Violation::new(
-                ViolationCode::V2ForbiddenFeature,
-                format!("binary is not a well-formed core module: {e}"),
-            ));
-        }
-    }
-
-    // The structural scan runs first so a module that fails V2 still gets a
-    // complete report; a second parse with every feature on tells "uses a
-    // proposal the profile turns off" from "malformed".
-    if let Err(e) = Validator::new_with_features(ENGINE_FEATURES).validate_all(wasm) {
-        let malformed = Validator::new_with_features(WasmFeatures::all())
-            .validate_all(wasm)
-            .is_err();
-        invalid = malformed;
-        let detail = if malformed {
-            format!("bytecode validation failed: {}", e.message())
-        } else {
-            format!(
-                "requires a WebAssembly proposal disabled by the Isoplane engine profile (V2): {}",
-                e.message()
-            )
-        };
-        v.push(Violation::new(ViolationCode::V2ForbiddenFeature, detail));
-    }
-
-    let violations = v.into_violations();
-    if violations.is_empty() {
-        Ok(Inspection { report, exports })
-    } else {
-        Err(Refusal {
-            malformed: invalid,
-            violations,
-        })
-    }
-}
-
-/// A component's layer field (bytes 6..8) is `01 00`; a core module's is
-/// `00 00`.
-fn is_component(wasm: &[u8]) -> bool {
-    wasm.len() >= 8 && wasm[0..4] == [0x00, 0x61, 0x73, 0x6d] && wasm[6..8] == [0x01, 0x00]
 }
 
 impl Refusal {

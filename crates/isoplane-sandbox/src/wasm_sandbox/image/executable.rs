@@ -34,21 +34,23 @@ impl TemplateImage {
         ));
         let memory_pages = memory.size(&store) as u32;
 
-        let mut mut_globals = Vec::with_capacity(exports.globals.len());
-        for name in &exports.globals {
+        let globals = exports.globals();
+        let mut mut_globals = Vec::with_capacity(globals.len());
+        for name in globals {
             let g = inst
                 .get_global(&mut store, name)
                 .with_context(|| format!("exported mutable global `{name}` vanished"))?;
             let v = g.get(&mut store);
             mut_globals.push(crate::wasm_sandbox::image::TemplateGlobal {
-                name: name.clone(),
+                name: name.to_owned(),
                 value: state::GlobalValue::of(v, &store)?,
             });
         }
 
-        let mut tables = Vec::with_capacity(exports.tables.len());
-        let mut table_nullness = Vec::with_capacity(exports.tables.len());
-        for name in &exports.tables {
+        let names = exports.tables();
+        let mut tables = Vec::with_capacity(names.len());
+        let mut table_nullness = Vec::with_capacity(names.len());
+        for name in names {
             let t = inst
                 .get_table(&mut store, name)
                 .with_context(|| format!("exported table `{name}` vanished"))?;
@@ -63,7 +65,7 @@ impl TemplateImage {
                 });
             }
             tables.push(crate::wasm_sandbox::image::TemplateTable {
-                name: name.clone(),
+                name: name.to_owned(),
                 elements: size,
             });
             table_nullness.push(nulls);

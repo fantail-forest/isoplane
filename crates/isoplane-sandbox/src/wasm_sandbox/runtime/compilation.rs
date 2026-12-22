@@ -44,16 +44,15 @@ impl CompiledModule {
 /// The executable loader checks this metadata before mapping compiled
 /// code. It also supplies the names needed alongside the `.cwasm` file.
 #[derive(Serialize, Deserialize)]
-struct ArtifactMeta {
+struct ArtifactMeta<'a> {
     magic: [u8; 8],
     format: u32,
     abi_rev: u32,
     module_hash: [u8; 32],
-    engine_fingerprint: String,
+    engine_fingerprint: &'a str,
     /// blake3 of the `.cwasm`, checked before the file is mapped.
     cwasm_hash: [u8; 32],
-    mut_global_names: Vec<String>,
-    table_names: Vec<String>,
+    exports: Cow<'a, CaptureExports>,
 }
 
 const ARTIFACT_MAGIC: [u8; 8] = *b"ISOPTMPL";
@@ -163,10 +162,9 @@ impl CompilerInput<'_> {
             format: ARTIFACT_FORMAT,
             abi_rev: template.abi_revision(),
             module_hash: self.digest.0,
-            engine_fingerprint: self.fingerprint().to_owned(),
+            engine_fingerprint: self.fingerprint(),
             cwasm_hash: *blake3::hash(&cwasm).as_bytes(),
-            mut_global_names: self.exports.globals.clone(),
-            table_names: self.exports.tables.clone(),
+            exports: Cow::Borrowed(self.exports.as_ref()),
         };
         let meta = postcard::to_allocvec(&meta)?;
         Ok(PrecompiledTemplate { meta, cwasm })
@@ -175,7 +173,7 @@ impl CompilerInput<'_> {
     /// Decode the sidecar before starting any missing compilation. The
     /// result can load code only for this input and this engine.
     pub fn check_native_input(&self, bytes: &[u8]) -> Result<NativeArtifact<'_>, NativeInputError> {
-        let meta: ArtifactMeta = postcard::from_bytes(bytes)
+        let meta: ArtifactMeta<'_> = postcard::from_bytes(bytes)
             .context("decoding artifact metadata")
             .map_err(NativeInputError::Corrupt)?;
         if meta.magic != ARTIFACT_MAGIC {
@@ -191,7 +189,7 @@ impl CompilerInput<'_> {
         })
     }
 
-    fn require_compatible(&self, meta: &ArtifactMeta) -> Result<()> {
+    fn require_compatible(&self, meta: &ArtifactMeta<'_>) -> Result<()> {
         if meta.format != ARTIFACT_FORMAT {
             bail!(
                 "template artifact format {} is not {}",
@@ -214,10 +212,7 @@ impl CompilerInput<'_> {
                 isoplane_contracts::guest::ABI_REV
             );
         }
-        if meta.module_hash != self.digest.0
-            || meta.mut_global_names != self.exports.globals
-            || meta.table_names != self.exports.tables
-        {
+        if meta.module_hash != self.digest.0 || meta.exports != self.exports {
             bail!("template artifact does not match the admitted compiler input");
         }
         Ok(())

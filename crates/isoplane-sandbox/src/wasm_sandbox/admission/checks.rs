@@ -1,158 +1,265 @@
-use std::collections::BTreeSet;
-
-use crate::wasm_sandbox::abi::DeclaredImport;
-use isoplane_contracts::{
-    config::ValidationLimits,
-    guest::{exports, pal},
-};
-use wasmparser::{ExternalKind, Import};
+//! Keep the parser's borrowed index spaces local to validation. Only the
+//! checked export layout survives alongside the public report.
+mod interface;
+mod scan;
 
 use super::report::{Diagnostics, ValidationReport, Violation, ViolationCode};
-use super::scan::{
-    func_type_index, kind_label, kind_matches, render_sig, render_want, sig_matches, Scan,
+use super::{instrumentation, Inspection, Phase, Refusal, ENGINE_FEATURES};
+use isoplane_contracts::config::{GuestMemoryBytes, ValidationLimits};
+use scan::scan;
+use std::collections::{BTreeMap, BTreeSet};
+use wasmparser::{
+    Export, ExternalKind, FuncType, Import, MemoryType, TypeRef, Validator, WasmFeatures,
 };
 
-pub(super) fn check_imports(s: &Scan<'_>, v: &mut Diagnostics, policy: &ValidationLimits) {
-    if s.nested {
-        v.push(Violation::new(
-            ViolationCode::V1UndeclaredImport,
-            "module contains a nested module/component section; the artifact is a single \
-             core module and nested instantiation is a linking escape hatch (V1)",
-        ));
-    }
-    if s.imports.len() as u32 > policy.max_imports {
-        v.push(Violation::new(
-            ViolationCode::V4ResourceBomb,
-            format!(
-                "{} imports exceeds MAX_IMPORTS={}",
-                s.imports.len(),
-                policy.max_imports
-            ),
-        ));
+/// A custom section's name and the size of its data.
+#[derive(Default)]
+struct CustomSection<'a> {
+    name: &'a str,
+    bytes: u64,
+}
+
+#[derive(Default)]
+struct Scan<'a> {
+    /// Function types by type index; `None` for non-function composite types.
+    func_types: Vec<Option<FuncType>>,
+    imports: Vec<Import<'a>>,
+    memories: Vec<MemoryType>,
+    exports: Vec<Export<'a>>,
+    /// Type index of every function in index-space order, imports first, so
+    /// an export named by index can be type-checked.
+    func_type_of: Vec<u32>,
+    /// Mutability of every global in index-space order, imports first.
+    global_mutable: Vec<bool>,
+    /// Global names from the `name` section, by global index.
+    global_names: BTreeMap<u32, String>,
+    imported_funcs: u32,
+    defined_funcs: u32,
+    /// Unvalidated table64 sizes can sum beyond u64; their count is bounded by input bytes.
+    table_elements: u128,
+    max_locals: u32,
+    max_locals_fn: u32,
+    custom_section_bytes: u64,
+    largest_custom: CustomSection<'a>,
+    type_count: u32,
+    element_segments: u32,
+    data_segments: u32,
+    nested: bool,
+    local_debug: bool,
+    automatic_start: bool,
+}
+
+/// Capture uses module order for mutable globals, and export order for
+/// tables. Stable sorting preserves aliases of the same global.
+#[derive(Default, Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(in crate::wasm_sandbox) struct CaptureExports {
+    globals: Vec<String>,
+    tables: Vec<String>,
+}
+
+impl CaptureExports {
+    pub(in crate::wasm_sandbox) fn globals(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.globals.iter().map(String::as_str)
     }
 
-    for Import {
-        module,
-        name: field,
-        ty,
-    } in &s.imports
-    {
-        let Some(import) = DeclaredImport::lookup(module, field) else {
-            let detail = if pal::is_wasi(module) {
-                format!("WASI import `{module}`.`{field}` is outside the {} declared PAL functions (V1)", pal::PAL_IMPORTS.len())
-            } else {
-                format!("import `{module}`.`{field}` is not in the isoplane:platform@1 capability table (V1)")
-            };
-            v.push(Violation::about(
-                ViolationCode::V1UndeclaredImport,
-                format!("{module}.{field}"),
-                detail,
-            ));
-            continue;
-        };
-
-        let (_, _, want) = import.declaration();
-        let detail = match func_type_index(ty) {
-            None => format!("declared as {}, expected a function", kind_label(ty)),
-            Some(idx) => match s.func_types.get(idx as usize) {
-                Some(Some(got)) if sig_matches(&want, got) => continue,
-                Some(Some(got)) => format!(
-                    "has signature {}, expected {}",
-                    render_sig(got),
-                    render_want(&want)
-                ),
-                _ => format!("references non-function type {idx}"),
-            },
-        };
-        let subject = match import {
-            DeclaredImport::Service(def) => def.name.to_owned(),
-            DeclaredImport::Native(def) => def.full_name(),
-        };
-        v.push(Violation::about(
-            ViolationCode::V1SignatureMismatch,
-            subject,
-            format!("import `{module}`.`{field}` {detail}"),
-        ));
+    pub(in crate::wasm_sandbox) fn tables(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.tables.iter().map(String::as_str)
     }
 }
 
-pub(super) fn check_exports(
-    s: &Scan<'_>,
-    report: &mut ValidationReport,
-    v: &mut Diagnostics,
-    policy: &ValidationLimits,
-) {
-    let required = exports::REQUIRED.iter().map(|&name| (name, false));
-    let optional = exports::OPTIONAL.iter().map(|&name| (name, true));
-    for (name, optional) in required.chain(optional) {
-        let Some(export) = s.exports.iter().find(|export| export.name == name) else {
-            if !optional {
-                v.push(Violation::about(
-                    ViolationCode::V1MissingExport,
-                    name,
-                    format!("required guest export `{name}` is missing — the host has no way to enter this module"),
-                ));
-            }
-            continue;
-        };
-        let signature = exports::signature(name);
-        let want_kind = if signature.is_some() {
-            ExternalKind::Func
-        } else {
-            ExternalKind::Memory
-        };
-        if !kind_matches(export.kind, want_kind) {
+impl Scan<'_> {
+    fn inspect(
+        &self,
+        memory_limit: GuestMemoryBytes,
+        memory: Option<GuestMemoryBytes>,
+        phase: Phase,
+        limits: &ValidationLimits,
+        v: &mut Diagnostics,
+    ) -> Option<Inspection> {
+        let mut report = ValidationReport::default();
+        if self.local_debug != (phase == Phase::Debug) {
+            v.push(Violation::about(ViolationCode::LocalDebugArtifact,
+                isoplane_contracts::guest::LOCAL_DEBUG_SECTION,
+                if self.local_debug {
+                    "local debugger artifacts cannot be deployed or prepared; publish without local debugging"
+                } else {
+                    "local debugging requires an explicitly marked raw debug artifact"
+                }));
+        }
+
+        interface::check_imports(self, v, limits);
+        interface::check_exports(self, &mut report, v, limits);
+        if self.automatic_start {
             v.push(Violation::new(
-                ViolationCode::V1MissingExport,
-                format!(
-                    "export `{name}` is a {:?}, expected {want_kind:?}",
-                    export.kind
-                ),
+                ViolationCode::NonReplayable,
+                "preparation requires an explicit isoplane_initialize export, not a start section",
             ));
-            continue;
         }
-        let Some(want) = signature else { continue };
-        match s
-            .func_type_of
-            .get(export.index as usize)
-            .and_then(|t| s.func_types.get(*t as usize))
+        if phase != Phase::Executable
+            && self
+                .exports
+                .iter()
+                .any(|e| instrumentation::reserved(e.name))
         {
-            Some(Some(got)) if sig_matches(&want, got) => {
-                if optional {
-                    report.record_optional(name);
+            v.push(Violation::new(
+                ViolationCode::NonReplayable,
+                "module collides with reserved preparation exports",
+            ));
+        }
+
+        let final_code = !phase.needs_instrumentation(&report);
+        if final_code {
+            check_globals(self, v);
+        }
+        check_memory(
+            self,
+            memory.map_or(memory_limit.get(), GuestMemoryBytes::get),
+            memory.is_some(),
+            v,
+        );
+        check_bombs(self, v, limits);
+
+        if !v.is_empty() {
+            return None;
+        }
+        let exports = if final_code {
+            self.capture_exports()
+        } else {
+            CaptureExports::default()
+        };
+        Some(Inspection { report, exports })
+    }
+
+    fn capture_exports(&self) -> CaptureExports {
+        let mut globals = Vec::new();
+        let mut tables = Vec::new();
+        for export in &self.exports {
+            match export.kind {
+                ExternalKind::Global
+                    if self.global_mutable.get(export.index as usize) == Some(&true) =>
+                {
+                    globals.push((export.index, export.name))
                 }
+                ExternalKind::Table => tables.push(export.name.to_owned()),
+                _ => {}
             }
-            Some(Some(got)) => v.push(Violation::about(
-                ViolationCode::V1SignatureMismatch,
-                name,
-                format!(
-                    "export `{name}` has signature {}, world declares {}",
-                    render_sig(got),
-                    render_want(&want)
-                ),
-            )),
-            _ => v.push(Violation::new(
-                ViolationCode::V1SignatureMismatch,
-                format!("export `{name}` does not resolve to a function type"),
-            )),
+        }
+        globals.sort_by_key(|&(index, _)| index);
+        CaptureExports {
+            globals: globals
+                .into_iter()
+                .map(|(_, name)| name.to_owned())
+                .collect(),
+            tables,
         }
     }
-    if s.exports.len() as u32 > policy.max_exports {
-        v.push(Violation::new(
-            ViolationCode::V4ResourceBomb,
-            format!(
-                "{} exports exceeds MAX_EXPORTS={}",
-                s.exports.len(),
-                policy.max_exports
-            ),
-        ));
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl CaptureExports {
+    /// Harness modules may intentionally omit entry points, memory budgets
+    /// or initializer exports. Retain their actual captured state.
+    pub(in crate::wasm_sandbox) fn fixture(wasm: &[u8]) -> anyhow::Result<Self> {
+        let module = scan(wasm)?;
+        for import in &module.imports {
+            anyhow::ensure!(
+                crate::wasm_sandbox::abi::DeclaredImport::lookup(import.module, import.name)
+                    .is_some(),
+                "V1: undeclared import {}::{}",
+                import.module,
+                import.name
+            );
+        }
+        for memory in &module.memories {
+            anyhow::ensure!(!memory.shared, "V2: shared memory is not permitted");
+            anyhow::ensure!(
+                !memory.memory64,
+                "V3: 64-bit linear memory is not permitted"
+            );
+        }
+        anyhow::ensure!(
+            module.memories.len() == 1,
+            "V3: exactly one linear memory is required, found {}",
+            module.memories.len()
+        );
+        Ok(module.capture_exports())
     }
+}
+
+fn func_type_index(t: &TypeRef) -> Option<u32> {
+    match t {
+        TypeRef::Func(i) | TypeRef::FuncExact(i) => Some(*i),
+        _ => None,
+    }
+}
+
+pub(super) fn validate_portable(
+    wasm: &[u8],
+    memory_limit: GuestMemoryBytes,
+    memory: Option<GuestMemoryBytes>,
+    phase: Phase,
+    limits: &ValidationLimits,
+) -> Result<Inspection, Refusal> {
+    // The header says component or module, and the rejection can say which.
+    if is_component(wasm) {
+        return Err(Refusal {
+            malformed: true,
+            violations: vec![Violation::new(
+                ViolationCode::V1UndeclaredImport,
+                "artifact is a WebAssembly component; this platform lowers isoplane:platform@1 to a \
+                 flat core-wasm ABI under module `isoplane` and links no component imports",
+            )],
+        });
+    }
+
+    let mut v = Diagnostics::default();
+    let inspection = match scan(wasm) {
+        Ok(module) => module.inspect(memory_limit, memory, phase, limits, &mut v),
+        Err(e) => {
+            v.push(Violation::new(
+                ViolationCode::V2ForbiddenFeature,
+                format!("binary is not a well-formed core module: {e}"),
+            ));
+            None
+        }
+    };
+
+    // The structural scan runs first so a module that fails V2 still gets a
+    // complete report; a second parse with every feature on tells "uses a
+    // proposal the profile turns off" from "malformed".
+    let mut malformed = false;
+    if let Err(e) = Validator::new_with_features(ENGINE_FEATURES).validate_all(wasm) {
+        malformed = Validator::new_with_features(WasmFeatures::all())
+            .validate_all(wasm)
+            .is_err();
+        let detail = if malformed {
+            format!("bytecode validation failed: {}", e.message())
+        } else {
+            format!(
+                "requires a WebAssembly proposal disabled by the Isoplane engine profile (V2): {}",
+                e.message()
+            )
+        };
+        v.push(Violation::new(ViolationCode::V2ForbiddenFeature, detail));
+    } else if let Some(inspection) = inspection {
+        return Ok(inspection);
+    }
+    Err(Refusal {
+        malformed,
+        violations: v.into_violations(),
+    })
+}
+
+/// A component's layer field (bytes 6..8) is `01 00`; a core module's is
+/// `00 00`.
+fn is_component(wasm: &[u8]) -> bool {
+    wasm.len() >= 8 && wasm[0..4] == [0x00, 0x61, 0x73, 0x6d] && wasm[6..8] == [0x01, 0x00]
 }
 
 /// The host captures globals only through exports, both into a template after
 /// initialization and from a hibernating instance, so an unexported mutable
 /// global would lose its value in either while the memory beside it kept its own.
-pub(super) fn check_globals(s: &Scan<'_>, v: &mut Diagnostics) {
+fn check_globals(s: &Scan<'_>, v: &mut Diagnostics) {
     let exported: BTreeSet<u32> = s
         .exports
         .iter()
@@ -179,12 +286,7 @@ pub(super) fn check_globals(s: &Scan<'_>, v: &mut Diagnostics) {
     }
 }
 
-pub(super) fn check_memory(
-    s: &Scan<'_>,
-    ceiling_bytes: u64,
-    require_maximum: bool,
-    v: &mut Diagnostics,
-) {
+fn check_memory(s: &Scan<'_>, ceiling_bytes: u64, require_maximum: bool, v: &mut Diagnostics) {
     let ceiling_pages = ceiling_bytes / isoplane_contracts::guest::WASM_PAGE_SIZE as u64;
     let pages_per_mib = (1 << 20) / isoplane_contracts::guest::WASM_PAGE_SIZE as u64;
 
@@ -245,7 +347,7 @@ pub(super) fn check_memory(
     }
 }
 
-pub(super) fn check_bombs(s: &Scan<'_>, v: &mut Diagnostics, policy: &ValidationLimits) {
+fn check_bombs(s: &Scan<'_>, v: &mut Diagnostics, policy: &ValidationLimits) {
     let function_count = s.imported_funcs.saturating_add(s.defined_funcs);
 
     let mut bomb = |cond: bool, detail: String| {
