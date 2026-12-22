@@ -158,4 +158,4 @@ impl Drop for DiagnosticLine<'_> {
 }
 
 mod runtime;
-pub(crate) use runtime::observe;
+pub(super) use runtime::observe;

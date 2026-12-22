@@ -104,7 +104,7 @@ impl InstanceManager {
 impl Occupancy {
     /// Remove the entire backlog before any callback can publish a reply.
     /// An owner between reservation and queueing still has its own place.
-    pub(in crate::execution_engine::instances) fn withdraw_starts(
+    pub(super) fn withdraw_starts(
         &self,
         instance: InstanceId,
         mut settle: impl FnMut(WithdrawnStart),

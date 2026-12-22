@@ -365,7 +365,7 @@ impl ResidentInstance {
     }
 
     /// Most recent request arrival.
-    pub fn last_used_ms(&self) -> u64 {
+    pub(in crate::execution_engine) fn last_used_ms(&self) -> u64 {
         self.last_used_ms.load(Ordering::Relaxed)
     }
 

@@ -148,12 +148,6 @@ fn quantized(duration: DurationNanos) -> std::time::Duration {
     std::time::Duration::from_nanos(duration.0.div_ceil(quantum_ns).saturating_mul(quantum_ns))
 }
 
-/// Now, on the reactor's clock, which tests pause and advance.
-pub fn reactor_now_on(reactor: &tokio::runtime::Handle) -> tokio::time::Instant {
-    let _reactor = reactor.enter();
-    tokio::time::Instant::now()
-}
-
 /// The wake for a timer's deadline, or `None` while the dispatch has no
 /// future to spare: the timer keeps its deadline and the next poll arms it.
 fn arm_timer(

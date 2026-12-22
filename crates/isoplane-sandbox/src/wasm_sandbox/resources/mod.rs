@@ -11,7 +11,6 @@ pub(super) use bodies::{BodyClaim, BodyHandle};
 
 pub(super) use access::{HandleAccess, Readiness};
 pub use limits::{GuestResourceLimits, ResourceCount, ResourceLimits};
-pub use timers::reactor_now_on;
 use timers::Timer;
 
 use crate::wasm_sandbox::api::NativeIo;

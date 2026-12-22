@@ -32,7 +32,7 @@ impl Events {
     }
 }
 
-pub(crate) async fn observe(mut events: mpsc::Receiver<ExecutionEvent>) {
+pub(in crate::session) async fn observe(mut events: mpsc::Receiver<ExecutionEvent>) {
     while let Some(event) = events.recv().await {
         // HTTP already has a session-local completion span.
         let ExecutionEvent::Work(event) = event else {

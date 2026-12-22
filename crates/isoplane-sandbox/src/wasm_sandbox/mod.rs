@@ -74,7 +74,7 @@ pub use outbound_http::PlainHttp;
 pub use platform::{
     DispatchExit, DispatchScope, InstancePlatform, ParkedDispatch, GUEST_LOG_TARGET,
 };
-pub use resources::{reactor_now_on, GuestResourceLimits, IdleTimers};
+pub use resources::{GuestResourceLimits, IdleTimers};
 pub use streams::{
     ReplyDelivery, ReplyEnd, ReplyOutput, ReplySettlement, ReplyStream, RequestStreams,
     ResponseHandle,

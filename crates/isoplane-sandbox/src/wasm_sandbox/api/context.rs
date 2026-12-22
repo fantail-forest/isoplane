@@ -164,7 +164,8 @@ impl OperationContext {
     }
 
     pub(in crate::wasm_sandbox) fn reactor_now(&self) -> tokio::time::Instant {
-        crate::wasm_sandbox::resources::reactor_now_on(&self.executor.reactor)
+        let _entered = self.executor.reactor.enter();
+        tokio::time::Instant::now()
     }
 
     #[cfg(feature = "test-util")]
