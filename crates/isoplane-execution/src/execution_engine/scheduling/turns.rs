@@ -84,21 +84,13 @@ impl SliceScheduler {
         start: StartLease,
         guard: SlicePermit<'_>,
     ) {
-        let lease = self.instances.settlement(execution);
         let (permit, record, owner) = match self.instances.start(start, guard) {
             instances::StartDecision::Enter {
                 permit,
                 record,
                 owner,
             } => (permit, record, owner),
-            instances::StartDecision::Withdraw {
-                job,
-                release,
-                reason,
-            } => {
-                if matches!(release, instances::Release::Evict) {
-                    self.completion.evict_instance(&lease);
-                }
+            instances::StartDecision::Withdraw { job, reason } => {
                 match reason {
                     instances::Withdrawal::Retry => self.return_unstarted(job),
                     instances::Withdrawal::Failed(error) => InvocationCompletion::finish_unstarted(
@@ -110,6 +102,7 @@ impl SliceScheduler {
             }
         };
         self.note_dispatch();
+        let lease = self.instances.settlement(execution);
         if self.completion.before_start(&lease, &owner).is_some() {
             return;
         }

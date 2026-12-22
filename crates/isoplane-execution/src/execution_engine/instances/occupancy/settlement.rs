@@ -7,7 +7,7 @@ use std::sync::Arc;
 use isoplane_contracts::identity::{DispatchId, InstanceId};
 
 use super::super::{resident::LifecycleTier, Closed, Release};
-use super::{InstanceLease, InstanceManager, Removal, SettlementScopes, Settling, WithdrawnStart};
+use super::{InstanceLease, InstanceManager, Removal, SettlementScopes, Settling};
 use crate::execution_engine::{
     background::BackgroundSettlement,
     lifecycle::Registration,
@@ -62,9 +62,8 @@ impl SettlementLease<'_> {
     }
 
     /// Remove the last reservations and resident once every owner has ended.
-    pub(in crate::execution_engine) fn evict(&self, refuse: impl FnMut(WithdrawnStart)) {
-        self.0.manager.occupancy.withdraw_starts(self.id(), refuse);
-        self.0.manager.discard(self.0.slot);
+    pub(in crate::execution_engine) fn evict(&self) {
+        self.0.manager.finish_eviction(self.0.slot);
     }
 
     /// Recheck the sandbox's last empty-stack measurement on every return.

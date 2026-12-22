@@ -35,11 +35,7 @@ impl InvocationCompletion {
             self.fail_dispatch(slot, dispatch, HostFailure::DISCARDED);
             self.detach(slot, dispatch);
         }
-        self.evict_instance(slot);
-    }
-
-    pub(in crate::execution_engine) fn evict_instance(&self, slot: &SettlementLease<'_>) {
-        slot.evict(HostFailure::lost_start);
+        slot.evict();
     }
 
     pub(super) fn fail_dispatch(

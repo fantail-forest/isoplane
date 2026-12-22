@@ -438,11 +438,14 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         slot: &Arc<ResidentInstance>,
         source: Allocation,
-    ) -> Release {
+    ) {
         let shared = self.placement(entry);
         let occupied =
             source == Allocation::Joined && self.occupancy.release_reservation(slot.id());
-        self.finish_placement(shared, slot, occupied, Reuse::Eligible)
+        let release = self.finish_placement(shared, slot, occupied, Reuse::Eligible);
+        if matches!(release, Release::Evict) {
+            self.finish_eviction(slot);
+        }
     }
 
     /// Both cancelled reservations and departing dispatches leave under the

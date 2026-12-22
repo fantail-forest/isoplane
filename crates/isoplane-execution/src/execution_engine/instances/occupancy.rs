@@ -18,7 +18,7 @@ use isoplane_contracts::{capacity::CapacityLease, identity::InstanceId};
 
 use super::InstanceManager;
 use crate::execution_engine::{
-    completion::{InvocationOwner, Responder, TurnRecovery},
+    completion::{InvocationCompletion, InvocationOwner, Responder, TurnRecovery},
     state::{index::InstanceIndex, DispatchAddress, SettlementLease, UnstartedInvocation},
 };
 
@@ -384,6 +384,20 @@ impl InstanceManager {
         refuse: impl FnMut(WithdrawnStart),
     ) {
         settle(self.occupancy.withdraw_active(slot));
+        self.discard_with_waiters(slot, refuse);
+    }
+
+    /// Active owners have already settled. A late start still owns its
+    /// original responder until completion takes it from the waiting list.
+    pub(super) fn finish_eviction(&self, slot: &Arc<ResidentInstance>) {
+        self.discard_with_waiters(slot, InvocationCompletion::lost_start);
+    }
+
+    fn discard_with_waiters(
+        &self,
+        slot: &Arc<ResidentInstance>,
+        refuse: impl FnMut(WithdrawnStart),
+    ) {
         self.occupancy.withdraw_starts(slot.id(), refuse);
         self.discard(slot);
     }

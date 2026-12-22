@@ -111,10 +111,6 @@ impl HostFailure {
         owner.answer(&responder, self.reply(&owner));
     }
 
-    pub(super) fn lost_start(start: WithdrawnStart) {
-        Self::ENTRY_REFUSED.withdraw(start);
-    }
-
     fn withdraw(self, start: WithdrawnStart) {
         let (failure, job) = match start {
             WithdrawnStart::Joined(job) if self.reason == TerminalReason::EntryRefused => {
@@ -128,6 +124,11 @@ impl HostFailure {
 }
 
 impl InvocationCompletion {
+    /// Settle a queued invocation whose resident was withdrawn before entry.
+    pub(in crate::execution_engine) fn lost_start(start: WithdrawnStart) {
+        HostFailure::ENTRY_REFUSED.withdraw(start);
+    }
+
     /// A failed claim is terminal for every owner tied to this store.
     /// No slice ran, so there is no new usage or budget donation.
     pub(super) fn end_refused_turn(
@@ -195,7 +196,7 @@ impl InvocationCompletion {
                 .finish(owner.operations(turn.instance()), None);
             let sender = turn.finish(
                 |work| self.end_stopped(work, HostFailure::DISCARDED),
-                HostFailure::lost_start,
+                Self::lost_start,
             );
             // Answer last, so a caller never sees its instance still resident.
             if let Some(sender) = sender {

@@ -17,7 +17,7 @@ use super::{
     generation::{Join, JoinPolicy, Placement},
     idle::Allocation,
     resident::ResidentInstance,
-    InFlight, InstanceLease, InstanceManager, ProvisionalStore, Release,
+    InFlight, InstanceLease, InstanceManager, ProvisionalStore,
 };
 use crate::execution_engine::{
     completion::InvocationOwner,
@@ -85,7 +85,6 @@ pub(in crate::execution_engine) enum StartDecision<'s> {
     },
     Withdraw {
         job: Box<UnstartedInvocation>,
-        release: Release,
         reason: Withdrawal,
     },
 }
@@ -198,10 +197,9 @@ impl InstanceManager {
             Ok(plan) => plan,
             Err(reason) => {
                 drop(permit);
-                let release = self.cancel_start(job.owner().registration(), slot, source);
+                self.cancel_start(job.owner().registration(), slot, source);
                 return StartDecision::Withdraw {
                     job: Box::new(job),
-                    release,
                     reason,
                 };
             }
