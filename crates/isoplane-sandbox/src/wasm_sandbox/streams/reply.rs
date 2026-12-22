@@ -471,6 +471,12 @@ impl Drop for PendingWrite {
 
 pub struct ReplySettlement(Arc<ReplyStream>);
 
+impl ReplySettlement {
+    pub(in crate::wasm_sandbox) fn fail(&self, reason: &'static str) {
+        self.0.fail(reason.into());
+    }
+}
+
 impl Drop for ReplySettlement {
     fn drop(&mut self) {
         if std::thread::panicking() {

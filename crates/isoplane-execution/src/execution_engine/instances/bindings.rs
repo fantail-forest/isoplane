@@ -9,7 +9,9 @@ use crate::execution_engine::background::{BackgroundLifetime, BackgroundWork};
 use crate::execution_engine::operations::{ResidentOperations, ServingOperations};
 use crate::execution_engine::state::DispatchAddress;
 use isoplane_contracts::identity::{DispatchId, InstanceId, OperationId, Revision};
-use isoplane_sandbox::wasm_sandbox::{DispatchScope, ParkedDispatch};
+use isoplane_sandbox::wasm_sandbox::{
+    DispatchExit, DispatchScope, ParkedDispatch, ReplySettlement,
+};
 
 #[cfg(feature = "test-util")]
 use isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy;
@@ -277,7 +279,7 @@ impl ResidentBindings {
 
     #[cfg(any(test, feature = "test-util"))]
     pub(in crate::execution_engine) fn end_dispatch(&self, dispatch: DispatchId) {
-        self.platform.end_dispatch(dispatch);
+        drop(self.platform.end_dispatch(dispatch, DispatchExit::Settled));
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -326,7 +328,11 @@ impl SettlementScopes<'_> {
         self.0.take_trap()
     }
 
-    pub(in crate::execution_engine) fn end_dispatch(&self, dispatch: DispatchId) {
-        self.0.end_dispatch(dispatch);
+    pub(in crate::execution_engine) fn end_dispatch(
+        &self,
+        dispatch: DispatchId,
+        exit: DispatchExit,
+    ) -> Option<ReplySettlement> {
+        self.0.end_dispatch(dispatch, exit)
     }
 }

@@ -1,5 +1,6 @@
 //! Placement, grace holds and exclusive reservations on live instances.
 mod bindings;
+pub(super) use bindings::SettlementScopes;
 mod directory;
 pub(super) use directory::ResidentLookup;
 use directory::{Resident, Residents};

@@ -17,12 +17,15 @@ use isoplane_contracts::{
     identity::{DispatchId, DispatchToken, InstanceId},
     outcome::Outcome,
 };
-use isoplane_sandbox::wasm_sandbox::{Completion, OperationOwner, RemainingBudget, SliceReport};
+use isoplane_sandbox::wasm_sandbox::{
+    Completion, DispatchExit, OperationOwner, RemainingBudget, ReplySettlement, SliceReport,
+};
 use parking_lot::Mutex;
 
 use super::{
     accounting::statistics::ExecutionMetrics,
     background::{BackgroundSettlement, DonationTarget},
+    instances::SettlementScopes,
     lifecycle::{Registration, WorkLease},
     operations::PendingOperations,
     route_breaker::{RouteOutcome, RouteTicket},
@@ -498,10 +501,6 @@ impl InvocationOwner {
             reply.send();
         }
     }
-
-    fn settlement(self: &Arc<Self>) -> Settlement {
-        Settlement(self.clone())
-    }
 }
 
 impl crate::execution_engine::accounting::reactor::PollAccount for InvocationOwner {
@@ -521,14 +520,41 @@ impl crate::execution_engine::accounting::reactor::PollAccount for InvocationOwn
     }
 }
 
-struct Settlement(Arc<InvocationOwner>);
+/// Freeze the terminal decision before acknowledging the transport.
+/// An active reactor poll can still defer the final charge. Withdrawal may
+/// find only one of the owner and guest scope still present.
+#[must_use]
+struct Settlement {
+    owner: Option<Arc<InvocationOwner>>,
+    reply: Option<ReplySettlement>,
+}
+
+impl Settlement {
+    fn close(
+        owner: Option<&Arc<InvocationOwner>>,
+        scopes: Option<SettlementScopes<'_>>,
+        dispatch: DispatchId,
+        exit: DispatchExit,
+    ) -> Self {
+        // Arm recovery before any platform cleanup can unwind.
+        let mut guard = Self {
+            owner: owner.cloned(),
+            reply: None,
+        };
+        guard.reply = scopes.and_then(|scope| scope.end_dispatch(dispatch, exit));
+        guard
+    }
+}
 
 impl Drop for Settlement {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            failure::HostFailure::PANIC.select(&self.0);
+        if let Some(owner) = &self.owner {
+            if std::thread::panicking() {
+                failure::HostFailure::PANIC.select(owner);
+            }
+            owner.finish();
         }
-        self.0.finish();
+        // ReplySettlement acknowledges the transport after this method.
     }
 }
 

@@ -2,7 +2,7 @@
 //! current scope. An import can target a peer without changing that selection.
 use crate::wasm_sandbox::{
     api::{ControlSignal, OperationContext},
-    streams::{Exchange, ReplyStream, UploadReader},
+    streams::{Exchange, ReplySettlement, ReplyStream, UploadReader},
     NetworkLifetime,
 };
 use isoplane_contracts::identity::{DispatchId, InvocationId};
@@ -80,9 +80,6 @@ impl DispatchScope {
     }
     pub fn reply_for(&self, invocation: InvocationId) -> Option<Arc<ReplyStream>> {
         self.exchange.reply_for(invocation)
-    }
-    pub fn take_reply(&self) -> Option<Arc<ReplyStream>> {
-        self.exchange.take_reply()
     }
 
     #[cfg(feature = "test-util")]
@@ -165,6 +162,16 @@ impl DispatchScope {
     pub(in crate::wasm_sandbox::platform) fn cancelled(&self) -> bool {
         self.cancellation.observed()
     }
+}
+
+/// The execution owner chooses how the dispatch leaves the platform.
+pub enum DispatchExit {
+    /// Response disposition was settled by the running turn.
+    Settled,
+    /// Withdraw the request and notify it before releasing its resources.
+    Stop(&'static str),
+    /// A worker unwound. Report the failure after closing the guest scope.
+    Interrupted(&'static str),
 }
 
 pub(super) struct Dispatches {
@@ -372,8 +379,13 @@ impl InstancePlatform {
         current.cancellation.begin_slice();
     }
 
-    /// Tear down the dispatch and its guest resources together.
-    pub fn end_dispatch(&self, dispatch: DispatchId) {
+    /// Detach the reply exactly once. The execution owner keeps the returned
+    /// guard through any collateral teardown and its terminal decision.
+    pub fn end_dispatch(
+        &self,
+        dispatch: DispatchId,
+        exit: DispatchExit,
+    ) -> Option<ReplySettlement> {
         let removed = {
             let mut scopes = self.dispatches.lock();
             if scopes.current.id() == dispatch {
@@ -381,7 +393,17 @@ impl InstancePlatform {
             }
             scopes.active.remove(&dispatch)
         };
+        let reply = removed
+            .as_ref()
+            .and_then(|scope| scope.exchange.take_reply())
+            .map(|stream| stream.settlement());
         if let Some(scope) = removed {
+            if let DispatchExit::Stop(reason) = exit {
+                if let Some(reply) = &reply {
+                    reply.fail(reason);
+                }
+                scope.request_cancellation();
+            }
             scope.close_upload();
             #[cfg(feature = "rust-guests")]
             {
@@ -393,6 +415,10 @@ impl InstancePlatform {
             }
         }
         self.streams.end_dispatch(dispatch);
+        if let (DispatchExit::Interrupted(reason), Some(reply)) = (exit, &reply) {
+            reply.fail(reason);
+        }
+        reply
     }
 
     #[cfg(feature = "test-util")]

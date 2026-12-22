@@ -14,7 +14,7 @@ use isoplane_contracts::{
 use isoplane_providers::application_secret_source::SettingsError;
 use parking_lot::Mutex;
 use scopes::Dispatches;
-pub use scopes::{DispatchScope, ParkedDispatch};
+pub use scopes::{DispatchExit, DispatchScope, ParkedDispatch};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,

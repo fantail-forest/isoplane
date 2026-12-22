@@ -1,4 +1,5 @@
 use isoplane_contracts::identity::DispatchId;
+use isoplane_sandbox::wasm_sandbox::DispatchExit;
 use std::sync::Arc;
 
 use super::{failure::HostFailure, BoundaryAction, InvocationCompletion};
@@ -9,11 +10,9 @@ use crate::execution_engine::{
     state::SettlementLease,
 };
 
-/// Dispatch teardown returns these obligations to the caller. Declaration
-/// order puts final accounting before transport release and request capacity.
+/// Retain request capacity through the terminal decision and reply handoff.
 struct EndedDispatch {
-    _terminal: Option<super::Settlement>,
-    _stream: Option<isoplane_sandbox::wasm_sandbox::ReplySettlement>,
+    _settlement: super::Settlement,
     _dispatch: Option<InFlight>,
     abandoned: bool,
 }
@@ -70,14 +69,13 @@ impl InvocationCompletion {
         removal: Removal,
         keep: Option<operations::RetainedOperations>,
     ) -> EndedDispatch {
-        let _settlement = slot
-            .scopes()
-            .dispatch(did)
-            .and_then(|dispatch| dispatch.take_reply())
-            .map(|stream| stream.settlement());
         let req = removal.dispatch;
-        let _completion = req.as_ref().map(|owner| owner.owner().settlement());
-        slot.scopes().end_dispatch(did);
+        let _settlement = super::Settlement::close(
+            req.as_ref().map(InFlight::owner),
+            Some(slot.scopes()),
+            did,
+            DispatchExit::Settled,
+        );
         let abandoned = req.as_ref().is_some_and(|dispatch| {
             let owner = dispatch.owner();
             if !owner.is_request() {
@@ -92,8 +90,7 @@ impl InvocationCompletion {
             self.operations.release_idle(slot.id());
         }
         EndedDispatch {
-            _terminal: _completion,
-            _stream: _settlement,
+            _settlement,
             _dispatch: req,
             abandoned,
         }

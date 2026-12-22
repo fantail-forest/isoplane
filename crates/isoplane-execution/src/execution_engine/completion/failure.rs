@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::EntryError;
+use isoplane_sandbox::wasm_sandbox::{DispatchExit, EntryError};
 
 use super::{
     BoundaryAction, InvocationCompletion, InvocationOwner, InvocationReply, Responder,
@@ -184,20 +184,13 @@ impl InvocationCompletion {
         let TurnRecovery { owner, pending } = interrupted;
         let failure = HostFailure::PANIC;
         failure.select(&owner);
-        let _response_settlement;
-        let _completion = owner.settlement();
+        let _completion = super::Settlement::close(
+            Some(&owner),
+            turn.as_ref().and_then(instances::InterruptedTurn::scopes),
+            owner.dispatch_id(),
+            DispatchExit::Interrupted(failure.code()),
+        );
         if let Some(turn) = turn {
-            let did = owner.dispatch_id();
-            _response_settlement = turn.scopes().and_then(|scopes| {
-                let stream = scopes
-                    .dispatch(did)
-                    .and_then(|dispatch| dispatch.take_reply());
-                scopes.end_dispatch(did);
-                stream.map(|stream| {
-                    stream.fail(failure.code().into());
-                    stream.settlement()
-                })
-            });
             self.operations
                 .finish(owner.operations(turn.instance()), None);
             let sender = turn.finish(
@@ -229,19 +222,12 @@ impl InvocationCompletion {
         for dispatch in dispatches {
             let owner = dispatch.owner();
             failure.select(owner);
-            let state = scopes.and_then(|scopes| scopes.dispatch(owner.dispatch_id()));
-            let stream = state.as_ref().and_then(|state| state.take_reply());
-            let _response = stream.as_ref().map(|stream| stream.clone().settlement());
-            let _completion = owner.settlement();
-            if let Some(stream) = stream {
-                stream.fail(failure.code().into());
-            }
-            if let Some(state) = state {
-                state.request_cancellation();
-            }
-            if let Some(scopes) = scopes {
-                scopes.end_dispatch(owner.dispatch_id());
-            }
+            let _completion = super::Settlement::close(
+                Some(owner),
+                scopes,
+                owner.dispatch_id(),
+                DispatchExit::Stop(failure.code()),
+            );
             self.operations.finish(owner.operations(instance), None);
             if let Some(sender) = dispatch.responder() {
                 owner.answer(sender, failure.reply(owner));
