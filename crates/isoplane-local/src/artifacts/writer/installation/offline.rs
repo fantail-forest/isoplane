@@ -3,6 +3,7 @@
 use super::ArtifactWriter;
 use crate::{
     artifacts::{
+        directory,
         failure::{private, read_error, storage},
         release::{InstalledRelease, SIGNED_BINDING},
     },
@@ -74,8 +75,7 @@ impl ArtifactWriter<ReleaseAuthority> {
             return Ok(());
         }
         let pending =
-            crate::artifacts::directory::temporary(Some(self.registry.path()), ".release-")
-                .map_err(storage)?;
+            directory::temporary(Some(self.registry.path()), ".release-").map_err(storage)?;
         super::write_image(&product, &pending.path().join("prepared"))?;
         protected::write_new(&pending.path().join(SIGNED_BINDING), &manifest.encode()?)
             .map_err(|_| ArtifactError::Storage)?;
@@ -100,11 +100,8 @@ impl ArtifactWriter<ReleaseAuthority> {
         engine: &WasmSandbox,
         expected: Option<&Manifest>,
     ) -> Result<Option<BaselineId>, ArtifactError> {
-        match std::fs::symlink_metadata(release.path()) {
-            Ok(existing) if existing.is_dir() => {}
-            Ok(_) => return Err(ArtifactError::Corrupt),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(storage(e)),
+        if !directory::present(release.path())? {
+            return Ok(None);
         }
         let (id, _) = release
             .verify_at(release.path(), engine, expected)

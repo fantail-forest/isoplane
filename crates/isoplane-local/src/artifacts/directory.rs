@@ -30,7 +30,6 @@ pub(super) fn open_lock(path: &Path) -> io::Result<std::fs::File> {
 
 /// Only a missing directory is an absent image. A different object or a
 /// failed read must be handled by the cache owner.
-#[cfg(any(feature = "local-build", feature = "development"))]
 pub(super) fn present(path: &Path) -> Result<bool, super::ArtifactError> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(true),

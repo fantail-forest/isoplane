@@ -30,7 +30,7 @@ pub(super) fn write_image(
 ) -> Result<(), ArtifactError> {
     let parent = directory.parent().ok_or(ArtifactError::Corrupt)?;
     fs::create_dir_all(parent).map_err(storage)?;
-    if directory.exists() {
+    if super::directory::present(directory)? {
         return Err(ArtifactError::Corrupt);
     }
     let staging = super::directory::temporary(Some(parent), ".tmp").map_err(storage)?;
