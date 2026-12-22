@@ -1,10 +1,10 @@
 //! A private preparation has one linear sequence of calls. Only a store
 //! at its final boundary can transfer its state to the image encoder.
-use super::{InstanceStore, PrivateStore};
+use super::{private::LiveMapping, InstanceStore, MappedMemory, PrivateStore};
 use crate::wasm_sandbox::{
     api::{
-        ApplicationInitialization, CaptureError, InitializationStep, InitializationTurn,
-        PreparationId,
+        ActivationError, ApplicationInitialization, CaptureError, InitializationStep,
+        InitializationTurn, PreparationId,
     },
     image::{CaptureBasis, CaptureState, CaptureTarget, TemplateImage},
     platform::{InitializationPlatform, Services},
@@ -38,6 +38,19 @@ pub struct Initializing {
 }
 
 impl InstanceStore<Initializing> {
+    /// Restore through the serving export checks, then surrender call access
+    /// before the image codec compares the captured state.
+    pub(in crate::wasm_sandbox) fn verify(
+        runtime: &StoreRuntime,
+        template: &TemplateImage,
+        limit: u64,
+    ) -> Result<MappedMemory, ActivationError> {
+        let restored = LiveMapping::restore(runtime, template, |runtime, _| {
+            Ok(runtime.verification(limit))
+        })?;
+        Ok(restored.into_memory())
+    }
+
     pub fn turn(&self) -> Result<InitializationTurn, CaptureError> {
         Ok(match self.content.boundary {
             Boundary::Begin(Stage::Runtime) => InitializationTurn::Runtime,

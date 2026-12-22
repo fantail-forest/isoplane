@@ -7,7 +7,7 @@ use wasmtime::{Global, Memory, Ref, Store, Table};
 
 /// Private exports and the watch over their linear memory. The store
 /// keeps this entire state until just before it releases the address range.
-pub(in crate::wasm_sandbox) struct MappedState {
+pub(in crate::wasm_sandbox) struct MappedExports {
     #[cfg(target_os = "linux")]
     storage: Option<super::super::fault::Watch>,
     globals: Vec<Global>,
@@ -15,7 +15,7 @@ pub(in crate::wasm_sandbox) struct MappedState {
     baseline: TableBaseline,
 }
 
-impl MappedState {
+impl MappedExports {
     pub(in crate::wasm_sandbox) fn faulted(&self) -> bool {
         #[cfg(target_os = "linux")]
         return self

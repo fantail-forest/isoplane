@@ -24,7 +24,7 @@ pub use format::{
     PreparedPayload, PreparedTemplate, ReadAhead,
 };
 pub(super) use format::{ImageReader, LinkedModule, NativeIndex};
-pub(super) use mapping::{ImageResources, MappedState};
+pub(super) use mapping::{ImageResources, MappedExports};
 pub use memory::MemoryLayer;
 #[cfg(any(test, feature = "test-util"))]
 pub use memory::IMAGE_PAGE_BYTES;

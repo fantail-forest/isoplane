@@ -26,7 +26,7 @@ impl ReservedMapping {
         if !runtime.pooled() || !template.supports_reservation() {
             return Ok(None);
         }
-        let mut mapping = template.map(runtime, |runtime, _| {
+        let mut mapping = LiveMapping::restore(runtime, template, |runtime, _| {
             Ok(runtime.reserved(memory_limit_bytes.get()))
         })?;
         #[cfg(target_os = "linux")]

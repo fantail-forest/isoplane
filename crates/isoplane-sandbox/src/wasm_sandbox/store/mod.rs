@@ -19,7 +19,7 @@ pub use population::{PopulationSnapshot, StorePopulation};
 use private::inspection;
 #[cfg(any(test, feature = "test-util"))]
 pub use private::reservation::ReservedMapping;
-pub(super) use private::{CallEvidence, CallGuard, LiveMapping, MappedMemory};
+pub(super) use private::{CallEvidence, CallGuard, MappedMemory};
 
 use super::{
     api::{EntryError, ExecutableLease, RemainingBudget, SliceEntry, SliceReport},

@@ -5,15 +5,27 @@ use crate::wasm_sandbox::{
     api::ActivationError,
     filesystem::GuestFileSystem,
     runtime::StoreRuntime,
-    store::{LiveMapping, StoreState},
+    store::{MappedMemory, StoreState},
 };
 use anyhow::{Context, Result};
 use isoplane_contracts::guest::native_io::PreparedResources;
-use std::sync::Arc;
 use wasmtime::Store;
 
 mod state;
-pub(in crate::wasm_sandbox) use state::MappedState;
+pub(in crate::wasm_sandbox) use state::MappedExports;
+
+/// The mapping owns its backing and the instance that exported its memory.
+/// Only the store binds callable exports, after restoration has succeeded.
+pub(in crate::wasm_sandbox) struct MappedState {
+    pages: MappedMemory,
+    instance: wasmtime::Instance,
+}
+
+impl MappedState {
+    pub(in crate::wasm_sandbox) fn into_parts(self) -> (MappedMemory, wasmtime::Instance) {
+        (self.pages, self.instance)
+    }
+}
 
 /// The file namespace and portable resources from the same verified image.
 /// No live host services or debug endpoint are part of a template.
@@ -46,12 +58,12 @@ impl TemplateImage {
     /// failed mapping drops its private state before any guest can enter.
     pub(in crate::wasm_sandbox) fn map(
         &self,
-        runtime: &Arc<StoreRuntime>,
+        runtime: &StoreRuntime,
         bind: impl FnOnce(
             &StoreRuntime,
             ImageResources<'_>,
         ) -> std::result::Result<StoreState, ActivationError>,
-    ) -> std::result::Result<LiveMapping, ActivationError> {
+    ) -> std::result::Result<MappedState, ActivationError> {
         self.check_engine(runtime)?;
         if self.storage_failed() {
             return Err(ActivationError::StorageFault(BackingFault.into()));
@@ -61,7 +73,7 @@ impl TemplateImage {
             return Err(ActivationError::MemoryLimit);
         }
         let mapping = instantiate(self, data).map_err(ActivationError::classify)?;
-        if mapping.backing_failed() {
+        if mapping.pages.backing_failed() {
             return Err(ActivationError::StorageFault(BackingFault.into()));
         }
         Ok(mapping)
@@ -69,7 +81,7 @@ impl TemplateImage {
 }
 
 /// All activations restore the same checked memory, globals and tables.
-fn instantiate(template: &TemplateImage, data: StoreState) -> Result<LiveMapping> {
+fn instantiate(template: &TemplateImage, data: StoreState) -> Result<MappedState> {
     let t = &template.inner;
     if t.storage_failed() {
         return Err(BackingFault.into());
@@ -139,7 +151,7 @@ fn instantiate(template: &TemplateImage, data: StoreState) -> Result<LiveMapping
     within_memory_limit(memory.data_size(&store) as u64, &store)?;
     drop(exports_stage);
     let state = tracing::info_span!("activation_table_baseline").in_scope(|| {
-        MappedState::bind(
+        MappedExports::bind(
             &mut store,
             globals,
             tables,
@@ -149,7 +161,10 @@ fn instantiate(template: &TemplateImage, data: StoreState) -> Result<LiveMapping
     })?;
     activation.record("linear_memory_bytes", memory.data_size(&store));
 
-    LiveMapping::bind(state, store, memory, inst, template)
+    Ok(MappedState {
+        pages: MappedMemory::new(state, store, memory, template.clone()),
+        instance: inst,
+    })
 }
 
 /// Refuses a template whose memory is already larger than the instance's

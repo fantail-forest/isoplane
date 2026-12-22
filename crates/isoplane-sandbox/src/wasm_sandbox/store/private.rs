@@ -8,7 +8,7 @@ use crate::wasm_sandbox::{
 use crate::wasm_sandbox::{
     api::{CaptureError, Completion, InitializationRecord},
     guest::GuestInterface,
-    image::{MappedState, TemplateImage},
+    image::{MappedExports, TemplateImage},
     runtime::StoreRuntime,
     store::StoreState,
 };
@@ -24,7 +24,7 @@ pub(in crate::wasm_sandbox) use call::{CallEvidence, CallGuard};
 pub(in crate::wasm_sandbox::store) mod inspection;
 pub(super) mod reservation;
 
-pub(in crate::wasm_sandbox) struct LiveMapping {
+pub(super) struct LiveMapping {
     exports: GuestInterface,
     pages: MappedMemory,
 }
@@ -32,7 +32,7 @@ pub(in crate::wasm_sandbox) struct LiveMapping {
 /// Drop the watch before Wasmtime releases the address range and retain
 /// the backing until after the store is gone.
 pub(in crate::wasm_sandbox) struct MappedMemory {
-    state: MappedState,
+    state: MappedExports,
     store: Store<StoreState>,
     memory: Memory,
     template: TemplateImage,
@@ -73,7 +73,7 @@ impl PrivateStore {
     }
 
     pub(in crate::wasm_sandbox) fn backing_failed(&self) -> bool {
-        self.mapping.backing_failed()
+        self.mapping.pages.backing_failed()
     }
 
     pub(super) fn initialization_failure(&self, detail: String) -> String {

@@ -110,10 +110,10 @@ impl DebugProgram {
         bindings: Services,
     ) -> anyhow::Result<Box<DebugDispatch>> {
         anyhow::ensure!(!self.wait.stopped(), "debug session closed");
-        let instance = self
-            .image
-            .code
-            .map(&self.image.runtime, |runtime, resources| {
+        let instance = super::private::LiveMapping::restore(
+            &self.image.runtime,
+            &self.image.code,
+            |runtime, resources| {
                 // A debugger starts from the raw module and owns its wait endpoint.
                 if resources.prepared != &Default::default() {
                     return Err(crate::wasm_sandbox::ActivationError::Incompatible);
@@ -123,7 +123,8 @@ impl DebugProgram {
                     resources.files.clone(),
                     self.wait.clone(),
                 )))
-            })?;
+            },
+        )?;
         Ok(Box::new(DebugDispatch::new(
             super::PrivateStore::from_mapping(&self.image.runtime, instance),
         )))

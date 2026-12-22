@@ -215,8 +215,7 @@ impl WasmSandbox {
     ) -> Result<VerifiedCapture, api::CaptureError> {
         let state = store.into_capture_state(self.stores())?;
         image::TemplateImage::capture(state, self.image_reader(), |image, limit| {
-            let mapping = image.map(self.stores(), |runtime, _| Ok(runtime.verification(limit)))?;
-            Ok(mapping.into_memory())
+            InstanceStore::verify(self.stores(), image, limit)
         })
     }
 }

@@ -1,7 +1,7 @@
 //! Bind live services only for the entry path chosen by the store.
 //! Prefetch has no services. Its first activation uses the same restoration
 //! of prepared resources as an ordinary serving store.
-use super::{PrivateStore, StoreState};
+use super::{private::LiveMapping, PrivateStore, StoreState};
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::platform::{InitializationBindings, PlatformServices};
 use crate::wasm_sandbox::{
@@ -29,7 +29,7 @@ impl PrivateStore {
         template: &TemplateImage,
         services: Services,
     ) -> Result<Self, ActivationError> {
-        let mapping = template.map(runtime, |runtime, resources| {
+        let mapping = LiveMapping::restore(runtime, template, |runtime, resources| {
             bind(runtime, resources, services)
         })?;
         Ok(Self::from_mapping(runtime, mapping))

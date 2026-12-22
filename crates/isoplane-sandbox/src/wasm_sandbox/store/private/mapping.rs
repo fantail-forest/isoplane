@@ -1,41 +1,35 @@
 //! Keep the native store private from instantiation through capture.
 //! Dropping the guest exports leaves only the operations needed by the codec.
-use super::{GuestInterface, LiveMapping, MappedMemory, MappedState, StoreState, TemplateImage};
-use crate::wasm_sandbox::image::CapturedState;
+use super::{GuestInterface, LiveMapping, MappedExports, MappedMemory, StoreState, TemplateImage};
+use crate::wasm_sandbox::{
+    api::ActivationError,
+    image::{CapturedState, ImageResources},
+    runtime::StoreRuntime,
+};
 #[cfg(target_os = "linux")]
 use anyhow::Context;
 use anyhow::Result;
 use wasmtime::{Memory, Store};
 
 impl LiveMapping {
-    pub(in crate::wasm_sandbox) fn bind(
-        state: MappedState,
-        store: Store<StoreState>,
-        memory: Memory,
-        instance: wasmtime::Instance,
+    pub(in crate::wasm_sandbox::store) fn restore(
+        runtime: &StoreRuntime,
         template: &TemplateImage,
-    ) -> Result<Self> {
-        let mut pages = MappedMemory {
-            state,
-            store,
-            memory,
-            template: template.clone(),
-        };
+        bind: impl FnOnce(&StoreRuntime, ImageResources<'_>) -> Result<StoreState, ActivationError>,
+    ) -> Result<Self, ActivationError> {
+        let (mut pages, instance) = template.map(runtime, bind)?.into_parts();
         let exports = GuestInterface::bind(
             instance,
             &mut pages.store,
-            memory,
-            template.has_initialize(),
-        )?;
+            pages.memory,
+            pages.template.has_initialize(),
+        )
+        .map_err(ActivationError::classify)?;
         Ok(Self { exports, pages })
     }
 
-    pub(in crate::wasm_sandbox) fn into_memory(self) -> MappedMemory {
+    pub(in crate::wasm_sandbox::store) fn into_memory(self) -> MappedMemory {
         self.pages
-    }
-
-    pub(in crate::wasm_sandbox) fn backing_failed(&self) -> bool {
-        self.pages.backing_failed()
     }
 
     pub(super) fn has_runtime_initializer(&self) -> bool {
@@ -83,6 +77,20 @@ impl LiveMapping {
 }
 
 impl MappedMemory {
+    pub(in crate::wasm_sandbox) fn new(
+        state: MappedExports,
+        store: Store<StoreState>,
+        memory: Memory,
+        template: TemplateImage,
+    ) -> Self {
+        Self {
+            state,
+            store,
+            memory,
+            template,
+        }
+    }
+
     pub(in crate::wasm_sandbox) fn template(&self) -> &TemplateImage {
         &self.template
     }
