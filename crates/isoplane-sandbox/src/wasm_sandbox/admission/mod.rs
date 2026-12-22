@@ -1,13 +1,15 @@
 //! Admission and instrumentation of portable inputs before compilation.
 mod admitted;
 mod checks;
+mod input;
 mod instrumentation;
 mod report;
 
-use super::api::{AdmissionFault, ModuleInput, ModuleProfile, ModulePurpose};
+use super::api::{AdmissionFault, ModuleProfile, ModulePurpose};
 pub use admitted::AdmittedModule;
 use checks::validate_portable;
 pub(super) use checks::CaptureExports;
+pub use input::ModuleInput;
 use isoplane_contracts::config::AppManifest;
 use isoplane_contracts::identity::RuntimeVersion;
 pub use report::{ValidationReport, Violation, ViolationCode};
@@ -235,11 +237,12 @@ impl ModuleAdmission {
                 "self-contained applications are disabled",
             )])
         })?;
-        let inspection = inspect(input.wasm(), &profile, phase)
+        let inspection = input
+            .inspect(&profile, phase)
             .map_err(|failure| AdmissionError::Rejected(failure.violations))?;
         #[cfg(feature = "rust-guests")]
         size_budget(input, &profile)?;
-        Ok(inspection.report)
+        Ok(inspection.report.clone())
     }
 
     pub(super) fn admit_module(
@@ -248,7 +251,7 @@ impl ModuleAdmission {
         profile: &ModuleProfile,
     ) -> Result<AdmittedModule, AdmissionFault> {
         let phase = Phase::source(profile).ok_or(AdmissionFault::Denied)?;
-        let mut inspection = inspect(input.wasm(), profile, phase).map_err(Refusal::classify)?;
+        let mut inspection = input.inspect(profile, phase).map_err(Refusal::classify)?;
         if profile.guest_memory_bytes.is_some_and(|limit| {
             isoplane_contracts::config::memory_ceiling_bytes(limit.get())
                 > self.memory_ceiling_bytes
@@ -264,7 +267,8 @@ impl ModuleAdmission {
         size_budget(&input, profile).map_err(AdmissionFault::Size)?;
         let instrumented = if phase.needs_instrumentation(&inspection.report) {
             let code = instrumentation::instrument(input.wasm()).map_err(AdmissionFault::State)?;
-            inspection = inspect(&code, profile, Phase::Executable).map_err(Refusal::classify)?;
+            inspection =
+                Arc::new(inspect(&code, profile, Phase::Executable).map_err(Refusal::classify)?);
             Some(code)
         } else {
             None

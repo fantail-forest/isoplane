@@ -1,54 +1,9 @@
-//! Owned portable input and the policy the sandbox applies before entry.
-use crate::wasm_sandbox::{admission::AdmissionError, ModuleHash};
+//! Portable module profiles and the admission failures reported to callers.
+use crate::wasm_sandbox::admission::AdmissionError;
 use isoplane_contracts::{
     config::{GuestMemoryBytes, ValidationLimits},
     identity::RuntimeVersion,
 };
-use std::sync::Arc;
-
-/// Clones share both bytes and identity. A policy check cannot be detached
-/// from the byte buffer whose structure it examined.
-#[derive(Clone)]
-pub struct ModuleInput {
-    wasm: Arc<[u8]>,
-    digest: ModuleHash,
-    #[cfg(feature = "rust-guests")]
-    compressed: Arc<std::sync::OnceLock<u64>>,
-}
-
-impl From<Arc<[u8]>> for ModuleInput {
-    fn from(wasm: Arc<[u8]>) -> Self {
-        Self {
-            digest: ModuleHash::of(&wasm),
-            wasm,
-            #[cfg(feature = "rust-guests")]
-            compressed: Arc::default(),
-        }
-    }
-}
-
-impl ModuleInput {
-    pub fn new(wasm: &[u8]) -> Self {
-        Self::from(Arc::<[u8]>::from(wasm))
-    }
-    pub fn wasm(&self) -> &[u8] {
-        &self.wasm
-    }
-    /// Only the measurement belongs to the immutable bytes. Every
-    /// admission compares it with that deployment's own ceiling.
-    #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox) fn compressed_size(&self) -> Result<u64, std::io::Error> {
-        if let Some(size) = self.compressed.get() {
-            return Ok(*size);
-        }
-        let size = zstd::encode_all(self.wasm(), 19)?.len() as u64;
-        let _ = self.compressed.set(size);
-        Ok(size)
-    }
-    pub fn digest(&self) -> ModuleHash {
-        self.digest
-    }
-}
 
 /// A debugger module is never instrumented for snapshotting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

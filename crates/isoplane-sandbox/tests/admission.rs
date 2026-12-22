@@ -7,9 +7,12 @@ fn self_contained(app: &AppManifest, wasm: &[u8]) -> Result<ValidationReport, Ad
     WasmSandbox::check_application(&ModuleInput::new(wasm), &RuntimeVersion::RawWasm, app)
 }
 
-fn shared_runtime(app: &AppManifest, wasm: &[u8]) -> Result<ValidationReport, AdmissionError> {
+fn shared_runtime(
+    app: &AppManifest,
+    input: &ModuleInput,
+) -> Result<ValidationReport, AdmissionError> {
     WasmSandbox::check_application(
-        &ModuleInput::new(wasm),
+        input,
         &RuntimeVersion::SharedRuntime {
             sdk_version: "1.0.0".into(),
         },
@@ -54,7 +57,7 @@ fn an_undeclared_import_is_rejected_by_both_admission_paths() {
     let manifest = manifest("rejected");
     for result in [
         self_contained(&manifest, &wasm),
-        shared_runtime(&manifest, &wasm),
+        shared_runtime(&manifest, &ModuleInput::new(&wasm)),
     ] {
         assert!(matches!(result, Err(AdmissionError::Rejected(violations))
             if violations.iter().any(|v| v.code == isoplane_sandbox::wasm_sandbox::ViolationCode::V1UndeclaredImport)));
@@ -140,14 +143,16 @@ fn shared_runtime_admission_allows_wasm32_memory_without_charging_its_size_to_th
     let wasm = wat::parse_str(app_wat().replace("256 2048", "256 65536")).unwrap();
     let mut app = manifest("shared");
     app.resource_limits.module_bytes_compressed = Some(1);
-    assert!(shared_runtime(&app, &wasm).is_ok());
+    let input = ModuleInput::new(&wasm);
+    assert!(shared_runtime(&app, &input).is_ok());
     assert!(
         matches!(self_contained(&app, &wasm), Err(AdmissionError::Rejected(violations))
         if violations.iter().any(|v| v.code == isoplane_sandbox::wasm_sandbox::ViolationCode::V3MemoryShape))
     );
+    // The same staged bytes must be checked again for a tighter deployment.
     app.validation_limits.max_functions = 1;
     assert!(matches!(
-        shared_runtime(&app, &wasm),
+        shared_runtime(&app, &input),
         Err(AdmissionError::Rejected(_))
     ));
 }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// Exact original bytes and the matching, possibly instrumented, code.
 pub struct AdmittedModule {
     source: ModuleInput,
-    inspection: Inspection,
+    inspection: Arc<Inspection>,
     instrumented: Option<(Vec<u8>, ModuleHash)>,
     issuer: Arc<ModuleAdmission>,
     policy: ModuleProfile,
@@ -21,7 +21,7 @@ impl AdmittedModule {
         issuer: &Arc<ModuleAdmission>,
         policy: &ModuleProfile,
         source: ModuleInput,
-        inspection: Inspection,
+        inspection: Arc<Inspection>,
         instrumented: Option<Vec<u8>>,
     ) -> Self {
         Self {

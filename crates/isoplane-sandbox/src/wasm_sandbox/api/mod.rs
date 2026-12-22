@@ -19,8 +19,8 @@ pub(super) use context::{Operation, OperationExecutor, ReactorWork};
 pub use operation::{OperationValue, ReadReservation, ResultDelivery};
 
 mod module;
-pub use super::admission::AdmittedModule;
-pub use module::{AdmissionFault, ModuleInput, ModuleProfile, ModulePurpose};
+pub use super::admission::{AdmittedModule, ModuleInput};
+pub use module::{AdmissionFault, ModuleProfile, ModulePurpose};
 
 mod network;
 pub use super::platform::PreparationOperations;
