@@ -166,6 +166,79 @@ fn refused_resources_release_only_provisional_grants_and_never_enter() {
 }
 
 #[test]
+fn an_interrupted_slot_grant_preserves_the_parked_request_and_releases_the_join() {
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Interrupt(AtomicBool);
+
+    #[async_trait::async_trait]
+    impl ExecutionCapacity for Interrupt {
+        async fn reserve(
+            &self,
+            request: CapacityRequest,
+            policy: ReservationPolicy,
+        ) -> Result<CapacityLease, CapacityError> {
+            policy.check(false)?;
+            if matches!(request, CapacityRequest::RequestSlot { .. })
+                && self.0.swap(false, Ordering::AcqRel)
+            {
+                panic!("interrupted request reservation");
+            }
+            Ok(CapacityLease::hold(()))
+        }
+    }
+
+    let provider = Arc::new(Interrupt::default());
+    let engine = ExecutionEngine::assemble(
+        ExecutionConfig {
+            exec_threads: 1,
+            requests_per_instance: std::num::NonZeroU16::new(2).unwrap(),
+            ..execution_config("request-grant")
+        },
+        services(),
+        provider.clone(),
+        Default::default(),
+        EngineSource::Isolated,
+    )
+    .unwrap();
+    let module = app(
+        &engine,
+        "request-grant",
+        FakeBehaviour::program([
+            Step::Park { imports: vec![] },
+            Step::Done {
+                status: 201,
+                body: vec![],
+            },
+        ]),
+    );
+    let route = || RequestRoute::Handler { route: "/".into() };
+    let parked = engine.submit(&module, route(), http(1)).unwrap();
+    let first = engine.scheduler.run_queued_dispatch();
+    let id = first.instance().unwrap();
+
+    provider.0.store(true, Ordering::Release);
+    engine.scheduler.start_workers().unwrap();
+    let dispatch = |n| {
+        engine
+            .dispatch_blocking(&module, route(), http(n), Duration::from_secs(10))
+            .unwrap()
+    };
+    let failed = dispatch(2);
+    assert_eq!(failed.trap.as_deref(), Some("host_panic"));
+    let next = dispatch(3);
+    assert_eq!(
+        next.instance, id,
+        "the second place must be available again"
+    );
+    assert_eq!(next.status, 201);
+    assert!(first.outcome().is_none());
+    engine.shutdown_blocking();
+    assert_eq!(parked.try_recv().unwrap().status, 503);
+}
+
+#[test]
 fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
     let ledger = Arc::new(Recorder::default());
     let (engine, owner) = exercise(

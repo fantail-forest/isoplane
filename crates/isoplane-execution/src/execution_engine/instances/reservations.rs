@@ -26,11 +26,30 @@ impl InstanceManager {
         &self,
         request: CapacityRequest,
         expires: Option<tokio::time::Instant>,
-    ) -> Result<CapacityLease, CapacityError> {
-        self.capacity
-            .reserve(request, ReservationPolicy::TryNow(expires))
-            .now_or_never()
-            .unwrap_or(Err(CapacityError::Unavailable))
+    ) -> Result<CapacityLease, PlacementError> {
+        // A slot can be requested with a store permit held. Contain a
+        // provider failure here so the ordinary withdrawal path can release
+        // the reservation without unwinding through unrelated parked work.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let activation = matches!(request, CapacityRequest::Instance { .. });
+            let memory = matches!(request, CapacityRequest::Memory { .. });
+            let grant = self
+                .capacity
+                .reserve(request, ReservationPolicy::TryNow(expires))
+                .now_or_never()
+                .unwrap_or(Err(CapacityError::Unavailable));
+            // Closure and expiry precede pressure. The advisory gauge can
+            // only explain exhaustion on a fresh instance reservation.
+            grant.map_err(|cause| match cause {
+                CapacityError::Exhausted
+                    if memory || (activation && self.capacity.starts_paused()) =>
+                {
+                    PlacementError::Pressure
+                }
+                other => other.into(),
+            })
+        }))
+        .unwrap_or(Err(PlacementError::HostPanic))
     }
 
     pub(super) fn reserve_residency(
@@ -48,31 +67,20 @@ impl InstanceManager {
                 },
                 expires,
             )
-            // The authority decides closure and expiry before applying
-            // pressure. Its advisory gauge only explains a refusal.
-            .map_err(|cause| match cause {
-                CapacityError::Exhausted if self.capacity.starts_paused() => {
-                    PlacementError::Pressure
-                }
-                other => other.into(),
-            })
         };
         let resident = match reserve() {
             Err(PlacementError::Busy) if self.recover_room(entry) => reserve(),
             first => first,
         }?;
         let bytes = entry.generation().residency_bytes();
-        let memory = match self.reserve_now(
+        let memory = self.reserve_now(
             CapacityRequest::Memory {
                 revision: revision.clone(),
                 instance: Some(instance),
                 bytes,
             },
             expires,
-        ) {
-            Err(CapacityError::Exhausted) => return Err(PlacementError::Pressure),
-            grant => grant?,
-        };
+        )?;
         Ok(Residency {
             _memory: memory,
             _instance: resident,
@@ -106,7 +114,6 @@ impl InstanceManager {
             invocation: placement.invocation(),
         };
         self.reserve_now(request, placement.expires())
-            .map_err(PlacementError::from)
     }
 }
 

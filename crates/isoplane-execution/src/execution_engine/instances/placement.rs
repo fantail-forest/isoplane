@@ -323,7 +323,10 @@ impl InstanceManager {
                 self.check(request)?;
                 if matches!(
                     cause,
-                    PlacementError::Stopped | PlacementError::Expired | PlacementError::Cancelled
+                    PlacementError::Stopped
+                        | PlacementError::Expired
+                        | PlacementError::Cancelled
+                        | PlacementError::HostPanic
                 ) {
                     return Err(cause);
                 }

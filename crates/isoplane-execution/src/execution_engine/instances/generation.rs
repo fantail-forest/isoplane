@@ -7,7 +7,7 @@ use std::{
 };
 
 use isoplane_contracts::{
-    capacity::{CapacityError, CapacityRequest, WorkClass},
+    capacity::{CapacityRequest, WorkClass},
     identity::{InstanceId, Revision},
     lifecycle::{DrainReport, LifecycleError},
 };
@@ -286,22 +286,18 @@ impl InstanceManager {
             revision: entry.revision().clone(),
             work: WorkClass::Readiness(entry.id()),
         };
-        let worker = self.reserve_now(request, expires).map_err(|e| match e {
-            CapacityError::Stopped => LifecycleError::Stopped,
-            CapacityError::Expired | CapacityError::Exhausted | CapacityError::Unavailable => {
-                LifecycleError::Unavailable
-            }
-        })?;
+        let failure = |cause| match cause {
+            PlacementError::Activation(_) => LifecycleError::Verification,
+            PlacementError::Stopped => LifecycleError::Stopped,
+            _ => LifecycleError::Unavailable,
+        };
+        let worker = self.reserve_now(request, expires).map_err(failure)?;
         validate()?;
         let result = self.restore_private(entry, expires).map(drop);
         drop(worker);
         drop(pin);
         validate()?;
-        result.map_err(|e| match e {
-            PlacementError::Activation(_) => LifecycleError::Verification,
-            PlacementError::Stopped => LifecycleError::Stopped,
-            _ => LifecycleError::Unavailable,
-        })
+        result.map_err(failure)
     }
 }
 
