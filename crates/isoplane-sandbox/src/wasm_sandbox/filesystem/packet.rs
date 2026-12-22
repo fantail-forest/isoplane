@@ -18,6 +18,7 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000;
 const DESCRIPTOR: u32 = 0x77534601;
 const DIRECTORY_STREAM: u32 = 0x77534602;
 const RECORD_BYTES: u32 = 12;
+const FILE_POINTERS: std::ops::Range<u32> = 1..(1 << 31);
 
 #[derive(PartialEq, Eq)]
 pub(super) enum OpenMode {
@@ -145,10 +146,10 @@ impl<'a, M: Memory> FileRequest<'a, M> {
         match answer {
             FileResult::Preopens => {
                 let root = record(memory, DESCRIPTOR, Node::Root)?;
-                let [path, _] = allocate_list(memory, b"/")?;
+                let [path, _] = allocate_bytes(memory, b"/")?;
                 let mut entry = [0u8; 12];
                 write_words(&mut entry, &[root, path, 1]);
-                let [entries, _] = allocate_list(memory, &entry)?;
+                let [entries, _] = allocate_bytes(memory, &entry)?;
                 write_words(&mut result[..8], &[entries, 1]);
             }
             FileResult::Descriptor(node) => {
@@ -158,14 +159,14 @@ impl<'a, M: Memory> FileRequest<'a, M> {
                 write_words(payload, &[record(memory, DIRECTORY_STREAM, node)?])
             }
             FileResult::Entry(Some((child, next))) => {
-                let name = allocate_list(memory, child.name.as_bytes())?;
+                let name = allocate_bytes(memory, child.name.as_bytes())?;
                 payload[0] = 1;
                 payload[4] = descriptor_type(child.node);
                 write_words(&mut payload[8..16], &name);
                 advance = Some(next);
             }
             FileResult::Data { bytes, eof } => {
-                let list = allocate_list(memory, bytes)?;
+                let list = allocate_bytes(memory, bytes)?;
                 write_words(&mut payload[..8], &list);
                 payload[8] = u8::from(eof);
             }
@@ -240,13 +241,9 @@ pub(super) struct Record {
 }
 
 fn record(memory: &mut impl Memory, kind: u32, node: Node) -> Result<u32> {
-    let pointer = memory.allocate(RECORD_BYTES)?;
-    if pointer == 0 || pointer >= (1 << 31) {
-        return Err(AbiFault::InvalidMemory("invalid filesystem allocation").into());
-    }
     let mut words = [0; RECORD_BYTES as usize];
     write_words(&mut words, &[kind, node.word(), 0]);
-    memory.write(pointer, &words)?;
+    let [pointer, _] = allocate_bytes(memory, &words)?;
     Ok(pointer)
 }
 
@@ -258,7 +255,7 @@ fn read_record(
     pointer: u32,
     kind: u32,
 ) -> Option<Record> {
-    if pointer == 0 || pointer >= (1 << 31) {
+    if !FILE_POINTERS.contains(&pointer) {
         return None;
     }
     let mut bytes = [0; RECORD_BYTES as usize];
@@ -293,15 +290,15 @@ fn error(memory: &mut impl Memory, pointer: u32, offset: usize, code: u8) -> Res
     memory.write(pointer, &bytes[..=offset])
 }
 
-/// Copy `bytes` into a fresh guest allocation and return the canonical
-/// `(pointer, length)` pair; the empty list is `(0, 0)`.
-fn allocate_list(memory: &mut impl Memory, bytes: &[u8]) -> Result<[u32; 2]> {
+/// Write a descriptor record or list to the guest. The canonical list
+/// representation uses the pointer and length, with (0, 0) for an empty list.
+fn allocate_bytes(memory: &mut impl Memory, bytes: &[u8]) -> Result<[u32; 2]> {
     if bytes.is_empty() {
         return Ok([0, 0]);
     }
     let length = u32::try_from(bytes.len())?;
     let pointer = memory.allocate(length)?;
-    if pointer == 0 || pointer >= (1 << 31) {
+    if !FILE_POINTERS.contains(&pointer) {
         return Err(AbiFault::InvalidMemory("invalid filesystem allocation").into());
     }
     memory.write(pointer, bytes)?;
