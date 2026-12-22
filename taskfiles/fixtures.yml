@@ -318,18 +318,8 @@ tasks:
     internal: true
     run: once
     deps:
-      - task: '{{if eq OS "linux"}}:managed:packages:prepared{{else}}sdk:available{{end}}'
+      - task: ':managed:packages:{{if eq OS "linux"}}prepared{{else}}available{{end}}'
       - task: ':managed:native-packages:prepared'
-
-  sdk:available:
-    internal: true
-    vars:
-      VERSION:
-        sh: '"{{.DOTNET}}" msbuild Directory.Build.props -nologo -getProperty:Version'
-    preconditions:
-      - msg: Prepare the portable SDK with task fixtures:shared on Linux.
-        sh: 'test -f "{{.PACKAGES}}/Isoplane.Sdk.{{.VERSION}}.nupkg" && test -f "{{.PACKAGES}}/Isoplane.Templates.{{.VERSION}}.nupkg"'
-    cmds: []
 
   runtime:prepared:
     internal: true
