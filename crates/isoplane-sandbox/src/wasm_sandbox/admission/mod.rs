@@ -146,6 +146,19 @@ enum Phase {
 }
 
 impl Phase {
+    fn source(profile: &ModuleProfile) -> Option<Self> {
+        if profile.runtime.shared_runtime_sdk_version().is_none()
+            && (!cfg!(feature = "rust-guests") || profile.purpose != ModulePurpose::Application)
+        {
+            return None;
+        }
+        Some(match profile.purpose {
+            #[cfg(feature = "local-debug")]
+            ModulePurpose::Debug => Self::Debug,
+            ModulePurpose::Baseline | ModulePurpose::Application => Self::Source,
+        })
+    }
+
     fn needs_instrumentation(self, report: &ValidationReport) -> bool {
         self == Self::Source && report.has_initialize()
     }
@@ -306,29 +319,19 @@ fn inspect(wasm: &[u8], profile: &ModuleProfile, phase: Phase) -> Result<Inspect
     )
 }
 
+#[cfg(feature = "rust-guests")]
 fn size_budget(input: &ModuleInput, profile: &ModuleProfile) -> Result<(), AdmissionError> {
     if profile.runtime.shared_runtime_sdk_version().is_some() {
         return Ok(());
     }
-    #[cfg(feature = "rust-guests")]
-    {
-        let limit = profile.module_bytes_compressed.unwrap_or_else(|| {
-            isoplane_contracts::config::Limits::default().module_bytes_compressed
-        });
-        let size = input.compressed_size().map_err(AdmissionError::Compress)?;
-        if size > limit {
-            return Err(AdmissionError::TooLarge { size, limit });
-        }
-        Ok(())
+    let limit = profile
+        .module_bytes_compressed
+        .unwrap_or_else(|| isoplane_contracts::config::Limits::default().module_bytes_compressed);
+    let size = input.compressed_size().map_err(AdmissionError::Compress)?;
+    if size > limit {
+        return Err(AdmissionError::TooLarge { size, limit });
     }
-    #[cfg(not(feature = "rust-guests"))]
-    {
-        let _ = input;
-        Err(AdmissionError::Rejected(vec![Violation::new(
-            ViolationCode::V2ForbiddenFeature,
-            "self-contained applications are disabled",
-        )]))
-    }
+    Ok(())
 }
 
 impl ModuleAdmission {
@@ -345,8 +348,15 @@ impl ModuleAdmission {
     ) -> Result<ValidationReport, AdmissionError> {
         let profile =
             ModuleProfile::for_application(runtime.clone(), manifest, ModulePurpose::Application);
-        let inspection = inspect(input.wasm(), &profile, Phase::Source)
+        let phase = Phase::source(&profile).ok_or_else(|| {
+            AdmissionError::Rejected(vec![Violation::new(
+                ViolationCode::V2ForbiddenFeature,
+                "self-contained applications are disabled",
+            )])
+        })?;
+        let inspection = inspect(input.wasm(), &profile, phase)
             .map_err(|failure| AdmissionError::Rejected(failure.violations))?;
+        #[cfg(feature = "rust-guests")]
         size_budget(input, &profile)?;
         Ok(inspection.report)
     }
@@ -356,16 +366,7 @@ impl ModuleAdmission {
         input: ModuleInput,
         profile: &ModuleProfile,
     ) -> Result<AdmittedModule, AdmissionFault> {
-        let phase = match profile.purpose {
-            #[cfg(feature = "local-debug")]
-            ModulePurpose::Debug => Phase::Debug,
-            ModulePurpose::Baseline | ModulePurpose::Application => Phase::Source,
-        };
-        if profile.runtime.shared_runtime_sdk_version().is_none()
-            && (!cfg!(feature = "rust-guests") || profile.purpose != ModulePurpose::Application)
-        {
-            return Err(AdmissionFault::Denied);
-        }
+        let phase = Phase::source(profile).ok_or(AdmissionFault::Denied)?;
         let mut inspection = inspect(input.wasm(), profile, phase).map_err(Refusal::classify)?;
         if profile.guest_memory_bytes.is_some_and(|limit| {
             isoplane_contracts::config::memory_ceiling_bytes(limit.get())
@@ -378,6 +379,7 @@ impl ModuleAdmission {
         {
             return Err(AdmissionFault::MissingStage);
         }
+        #[cfg(feature = "rust-guests")]
         size_budget(&input, profile).map_err(AdmissionFault::Size)?;
         let instrumented = if phase.needs_instrumentation(&inspection.report) {
             let code = instrumentation::instrument(input.wasm()).map_err(AdmissionFault::State)?;
