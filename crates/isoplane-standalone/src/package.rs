@@ -94,9 +94,10 @@ impl ApplicationPackageReader {
 
     /// Read bounded portable content. The archive cannot supply the module.
     pub(crate) fn read(&self, input: PackageInput<'_>) -> Result<AdmittedPackage, PackageError> {
-        let archive = ArchiveLimits::of(input.policy).read(input.path)?;
+        let limits = ArchiveLimits::of(input.policy);
+        let archive = retry_read(|| limits.read(input.path).map_err(PackageError::from))?;
         let runtime = self.select(&archive.runtime)?;
-        let module = Self::module(runtime)?;
+        let module = retry_read(|| Self::module(runtime))?;
         Ok(AdmittedPackage {
             module: isoplane_sandbox::wasm_sandbox::ModuleInput::new(&module),
             runtime: runtime.profile(),
@@ -120,6 +121,15 @@ impl ApplicationPackageReader {
                         .join(", "),
                 })
             })
+    }
+}
+
+// Reopen a failed file once from the beginning. Keep the original limits
+// or selected release outside the retry. Invalid contents are final.
+fn retry_read<T>(read: impl Fn() -> Result<T, PackageError>) -> Result<T, PackageError> {
+    match read() {
+        Err(PackageError::Read { .. }) => read(),
+        result => result,
     }
 }
 
