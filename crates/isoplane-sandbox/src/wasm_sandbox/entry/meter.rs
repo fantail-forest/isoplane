@@ -17,7 +17,7 @@ pub(in crate::wasm_sandbox) struct SliceTiming {
     pub(in crate::wasm_sandbox) occupancy_ns: Option<u64>,
     pub(in crate::wasm_sandbox) wall_ns: u64,
     pub(in crate::wasm_sandbox) interruption: Option<Interruption>,
-    pub(in crate::wasm_sandbox) entered_grace: bool,
+    pub(super) entered_grace: bool,
 }
 
 impl SliceMeter {

@@ -17,7 +17,11 @@ use isoplane_contracts::identity::DispatchId;
 
 use wasmtime::{Memory, Store, TypedFunc, WasmParams, WasmResults};
 
-pub(super) enum GuestCall<'a> {
+/// A prepared ABI call. Only this adapter chooses an export and the
+/// reserved identity used by a non-request wake.
+pub(super) struct GuestCall<'a>(Export<'a>);
+
+enum Export<'a> {
     Handle(&'a GuestDispatch),
     /// The dispatch the slice runs, the completed future and its result.
     Wake(
@@ -31,43 +35,52 @@ pub(super) enum GuestCall<'a> {
 }
 
 impl GuestCall<'_> {
+    pub(super) fn is_collection(&self) -> bool {
+        matches!(self.0, Export::GcHint(_))
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn gc_hint(pressure: u8) -> Self {
+        Self(Export::GcHint(pressure))
+    }
+
     pub(super) fn export_name(&self) -> &'static str {
-        match self {
-            GuestCall::Handle(_) => guest_exports::HANDLE,
-            GuestCall::Wake(..) => guest_exports::WAKE,
-            GuestCall::GcHint(_) => guest_exports::GC_HINT,
-            GuestCall::Initialize => guest_exports::INITIALIZE,
-            GuestCall::InitializeRuntime => guest_exports::INITIALIZE_RUNTIME,
+        match self.0 {
+            Export::Handle(_) => guest_exports::HANDLE,
+            Export::Wake(..) => guest_exports::WAKE,
+            Export::GcHint(_) => guest_exports::GC_HINT,
+            Export::Initialize => guest_exports::INITIALIZE,
+            Export::InitializeRuntime => guest_exports::INITIALIZE_RUNTIME,
         }
     }
 }
 
 impl<'a> From<SliceEntry<'a>> for GuestCall<'a> {
     fn from(call: SliceEntry<'a>) -> Self {
-        match call {
-            SliceEntry::Start(record) => Self::Handle(record),
+        Self(match call {
+            SliceEntry::Start(record) => Export::Handle(record),
             SliceEntry::Resume {
                 dispatch,
                 operation,
                 result,
-            } => Self::Wake(dispatch, operation, result),
+            } => Export::Wake(dispatch, operation, result),
             SliceEntry::Background { operation, result } => {
-                Self::Wake(DispatchId::BACKGROUND, operation, result)
+                Export::Wake(DispatchId::BACKGROUND, operation, result)
             }
-        }
+        })
     }
 }
 
 impl<'a> From<InitializationStep<'a>> for GuestCall<'a> {
     fn from(step: InitializationStep<'a>) -> Self {
-        match step {
-            InitializationStep::Runtime => Self::InitializeRuntime,
-            InitializationStep::Application => Self::Initialize,
+        Self(match step {
+            InitializationStep::Runtime => Export::InitializeRuntime,
+            InitializationStep::Application => Export::Initialize,
             InitializationStep::Resume {
                 operation, result, ..
-            } => Self::Wake(DispatchId::NONE, operation, result),
-            InitializationStep::Collect => Self::GcHint(guest_exports::GC_HINT_SNAPSHOT),
-        }
+            } => Export::Wake(DispatchId::NONE, operation, result),
+            InitializationStep::Collect => Export::GcHint(guest_exports::GC_HINT_SNAPSHOT),
+        })
     }
 }
 
@@ -137,12 +150,12 @@ impl GuestInterface {
         mut guard: CallGuard<'_>,
         entry: GuestCall<'_>,
     ) -> wasmtime::Result<Option<i64>> {
-        match entry {
-            GuestCall::Handle(record) => {
+        match entry.0 {
+            Export::Handle(record) => {
                 let range = self.handoff(&mut guard, record, "encoding dispatch record")?;
                 guard.invoke(&self.f_handle, range).map(Some)
             }
-            GuestCall::Wake(dispatch, operation, result) => {
+            Export::Wake(dispatch, operation, result) => {
                 let record = WakeRecord {
                     dispatch: dispatch.number(),
                     result,
@@ -152,18 +165,18 @@ impl GuestInterface {
                     .invoke(&self.f_wake, (operation.number() as i64, ptr, len))
                     .map(Some)
             }
-            GuestCall::GcHint(pressure) => {
+            Export::GcHint(pressure) => {
                 if let Some(f) = &self.f_gc_hint {
                     guard.invoke(f, i32::from(pressure))?;
                 }
                 Ok(None)
             }
-            GuestCall::Initialize => self
+            Export::Initialize => self
                 .f_initialize
                 .as_ref()
                 .map(|f| guard.invoke(f, ()))
                 .transpose(),
-            GuestCall::InitializeRuntime => self
+            Export::InitializeRuntime => self
                 .f_initialize_runtime
                 .as_ref()
                 .map(|f| guard.invoke(f, ()))

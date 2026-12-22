@@ -131,7 +131,7 @@ impl SliceExecutor {
         budget: RemainingBudget,
         occupancy_start_ns: u64,
     ) -> SliceReport {
-        let collecting = matches!(entry, GuestCall::GcHint(_));
+        let collecting = entry.is_collection();
         store
             .with_call(
                 entry.export_name(),
