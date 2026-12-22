@@ -9,7 +9,7 @@ use isoplane_local::{
 use isoplane_providers::application_metadata_source::SelectionLookup;
 use std::{collections::VecDeque, sync::Arc};
 
-pub(super) type InstalledSelections = SelectionLookup<Arc<RegistrationPin>, SelectionError>;
+pub(super) type InstalledSelections = SelectionLookup<RegistrationPin, SelectionError>;
 
 pub(super) struct StartupReconciliation {
     installed: Arc<Installation>,

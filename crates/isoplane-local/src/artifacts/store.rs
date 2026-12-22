@@ -72,7 +72,8 @@ mod retirement;
 #[cfg(unix)]
 use super::{
     loader::{ExecutableLoader, InstalledLoader},
-    ArtifactLocator, RegistrationPin, RegistrationPins,
+    pins::LeasedArtifact,
+    ArtifactLocator, RegistrationPins,
 };
 #[cfg(unix)]
 use crate::{
@@ -167,7 +168,7 @@ impl InstalledArtifacts {
 impl LocalArtifactStore {
     pub(super) async fn readback(
         loader: &Arc<InstalledLoader>,
-        pin: Arc<RegistrationPin>,
+        pin: Arc<LeasedArtifact>,
     ) -> Result<ImageLease, ArtifactError> {
         use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 
@@ -198,13 +199,12 @@ impl ArtifactManager<Image> for LocalArtifactStore {
         if pin.receipt().runtime() != runtime {
             return Err(ArtifactError::Incompatible);
         }
-        let lease = pin
-            .acquire(
-                &self.access.retirements,
-                Self::readback(&self.access.loader, pin.clone()),
-            )
-            .await?;
-        Ok(Executable::Ready(lease))
+        // A new registration must check the current receipt and protected
+        // settings even when another generation holds the same files.
+        let lease = Self::readback(&self.access.loader, pin.clone()).await?;
+        lease.verify(revision, runtime)?;
+        pin.retain_for_execution(&self.access.retirements);
+        Ok(Executable::Ready(Arc::new(lease)))
     }
 }
 

@@ -62,7 +62,7 @@ impl SelectionInventory {
 
     pub(super) async fn selected(
         self: &Arc<Self>,
-    ) -> Result<Vec<SelectedRevision<Arc<RegistrationPin>>>, SelectionError> {
+    ) -> Result<Vec<SelectedRevision<RegistrationPin>>, SelectionError> {
         let inventory = self.clone();
         tokio::task::spawn_blocking(move || inventory.load())
             .await
@@ -70,7 +70,7 @@ impl SelectionInventory {
             .map_err(SelectionError::from)
     }
 
-    fn load(&self) -> Result<Vec<SelectedRevision<Arc<RegistrationPin>>>, RecordError> {
+    fn load(&self) -> Result<Vec<SelectedRevision<RegistrationPin>>, RecordError> {
         let read = self.source.read()?;
         self.configured
             .iter()
@@ -94,7 +94,7 @@ impl DeploymentRecords {
         &self,
         owner: &str,
         apps: &[&str],
-    ) -> Result<Vec<SelectedRevision<Arc<RegistrationPin>>>, RecordError> {
+    ) -> Result<Vec<SelectedRevision<RegistrationPin>>, RecordError> {
         SelectionInventory::new(self.selections(owner), apps, RegistrationPins::new(self)).load()
     }
 }

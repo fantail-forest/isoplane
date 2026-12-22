@@ -279,6 +279,35 @@ fn pending_selection_owns_the_checked_bytes_until_a_single_commit() {
 }
 
 #[tokio::test]
+async fn a_retired_version_can_be_selected_again_while_its_last_request_drains() {
+    let (_root, records) = store();
+    let (first, holder, _) = publication(&records, "app", "first");
+    records.select_receipt("owner", &first, &holder).unwrap();
+    drop(holder);
+
+    let pins = RegistrationPins::new(&records);
+    let startup =
+        crate::catalog::LocalApplicationCatalog::startup(&records, "owner", &["app"], pins.clone());
+    let draining = startup.selected().await.unwrap().remove(0).backing;
+    let (second, holder, _) = publication(&records, "app", "second");
+    records.select_receipt("owner", &second, &holder).unwrap();
+    drop(holder);
+
+    let intent = PublicationIntent {
+        owner: "owner".into(),
+        hosts: vec!["app.local".into()].into(),
+        receipt: first,
+    };
+    let fresh = pins.candidate(intent.receipt.clone()).unwrap();
+    assert!(records.prepare_selection(&intent, &draining).is_err());
+    let pending = records.prepare_selection(&intent, &fresh).unwrap();
+    records.confirm_receipt("owner", &second).unwrap();
+    drop(draining);
+    pending.commit().unwrap();
+    records.confirm_selection(&intent).unwrap();
+}
+
+#[tokio::test]
 async fn replacement_retains_only_the_selected_and_live_backing_artifacts() {
     let (_root, store) = store();
     let (old, producer, old_path) = publication(&store, "one", "first");

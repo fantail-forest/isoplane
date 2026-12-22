@@ -16,7 +16,7 @@ pub struct ServingCatalog {
     /// The host retains startup and shutdown and delegates the two control roles.
     pub routes: RoutePublication<crate::catalog::HostRoutes>,
     /// One inventory of the configured applications in startup order.
-    pub startup: SelectionLookup<Arc<RegistrationPin>, SelectionError>,
+    pub startup: SelectionLookup<RegistrationPin, SelectionError>,
     /// Verify and pin a staged receipt for a live command.
     pub candidates: CandidateInventory,
     /// Serving reader bound to the same installation and registration index.
@@ -55,7 +55,7 @@ impl LocalApplicationCatalog<Arc<SelectionInventory>> {
         owner: &str,
         configured: &[&str],
         registrations: Arc<RegistrationPins>,
-    ) -> SelectionLookup<Arc<RegistrationPin>, SelectionError> {
+    ) -> SelectionLookup<RegistrationPin, SelectionError> {
         SelectionLookup::bind(Self(SelectionInventory::new(
             records.selections(owner),
             configured,
@@ -65,12 +65,10 @@ impl LocalApplicationCatalog<Arc<SelectionInventory>> {
 }
 
 #[async_trait::async_trait]
-impl ApplicationMetadataSource<Arc<RegistrationPin>, SelectionError>
+impl ApplicationMetadataSource<RegistrationPin, SelectionError>
     for LocalApplicationCatalog<Arc<SelectionInventory>>
 {
-    async fn selected(
-        &self,
-    ) -> Result<Vec<SelectedRevision<Arc<RegistrationPin>>>, SelectionError> {
+    async fn selected(&self) -> Result<Vec<SelectedRevision<RegistrationPin>>, SelectionError> {
         self.0.selected().await
     }
 }
@@ -86,7 +84,7 @@ impl CandidateInventory {
     pub async fn candidate(
         &self,
         receipt: crate::artifacts::DeploymentReceipt,
-    ) -> Result<Arc<RegistrationPin>, RecordError> {
+    ) -> Result<RegistrationPin, RecordError> {
         let pins = self.0.clone();
         tokio::task::spawn_blocking(move || pins.candidate(receipt))
             .await
@@ -96,7 +94,7 @@ impl CandidateInventory {
     /// A fixture already holds the publication lease. It must still use
     /// the engine's ordinary serving reader and registration path.
     #[cfg(feature = "test-util")]
-    pub fn published(&self, pin: DeploymentPin) -> Result<Arc<RegistrationPin>, RecordError> {
+    pub fn published(&self, pin: DeploymentPin) -> Result<RegistrationPin, RecordError> {
         self.0.published(pin)
     }
 }

@@ -209,7 +209,7 @@ impl Destination for Installation {
         .map_err(|_| ArtifactError::Unavailable)??;
         // Retry the candidate read only. It keeps its original pin and
         // cannot repeat the write or follow a changed selection.
-        let candidate = pin.readback().registration();
+        let candidate = pin.readback().into_backing();
         let lease = read_pinned(
             || LocalArtifactStore::readback(&active.loader, candidate.clone()),
             tokio::time::sleep,

@@ -3,9 +3,10 @@
 use super::ExecutableLoader;
 use crate::artifacts::{
     failure::{private, read_error},
+    pins::LeasedArtifact,
     store::ImageLease,
     writer::StoredBase,
-    DeploymentReceipt, RegistrationPin, ReleaseApprovals,
+    DeploymentReceipt, ReleaseApprovals,
 };
 use crate::protected;
 use isoplane_contracts::identity::{CodeTier, HostGrant};
@@ -63,7 +64,7 @@ impl ExecutableLoader<Installation> {
     /// and a loader pinned to this exact receipt leave the storage worker.
     pub(in crate::artifacts) async fn bind(
         self: &Arc<Self>,
-        pin: Arc<RegistrationPin>,
+        pin: Arc<LeasedArtifact>,
     ) -> Result<(impl ApplicationMetadataSource, ExecutableLoader<Pinned>), ArtifactError> {
         let loader = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -112,7 +113,7 @@ impl ExecutableLoader<Installation> {
 /// between metadata lookup and the first load.
 pub(in crate::artifacts) struct Pinned {
     loader: Arc<ExecutableLoader<Installation>>,
-    pin: Arc<RegistrationPin>,
+    pin: Arc<LeasedArtifact>,
     source: ImageSource,
 }
 
@@ -158,7 +159,7 @@ impl ExecutableLoader<Pinned> {
 impl Installation {
     fn pinned<T>(
         &self,
-        pin: &RegistrationPin,
+        pin: &LeasedArtifact,
         read: impl FnOnce(&DeploymentReceipt) -> Result<T, ArtifactError>,
     ) -> Result<T, ArtifactError> {
         pin.verify(&self.registry).map_err(private)?;
