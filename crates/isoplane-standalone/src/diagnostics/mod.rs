@@ -7,8 +7,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
 use tokio::net::TcpListener;
@@ -20,29 +19,6 @@ use isoplane_ingress::http_server::{
 };
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-
-type AdminBody = BoxBody<Bytes, Infallible>;
-
-fn json(status: StatusCode, v: serde_json::Value) -> Response<AdminBody> {
-    let body = serde_json::to_vec_pretty(&v).expect("a serde_json::Value always serialises");
-    let mut resp = Response::new(Full::new(Bytes::from(body)).boxed());
-    *resp.status_mut() = status;
-    resp.headers_mut().insert(
-        hyper::header::CONTENT_TYPE,
-        hyper::header::HeaderValue::from_static("application/json"),
-    );
-    resp
-}
-
-fn plain(status: StatusCode, body: String) -> Response<AdminBody> {
-    let mut resp = Response::new(Full::new(Bytes::from(body)).boxed());
-    *resp.status_mut() = status;
-    resp.headers_mut().insert(
-        hyper::header::CONTENT_TYPE,
-        hyper::header::HeaderValue::from_static("text/plain; version=0.0.4"),
-    );
-    resp
-}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DiagnosticsError {
@@ -116,18 +92,28 @@ impl DiagnosticsServer {
 }
 
 impl Endpoint {
-    fn respond(&self, request: Request<Incoming>) -> Response<AdminBody> {
-        match (request.method(), request.uri().path()) {
+    fn respond(&self, request: Request<Incoming>) -> Response<Full<Bytes>> {
+        let json =
+            |status, value: serde_json::Value| (status, "application/json", format!("{value:#}"));
+        let (status, media_type, body) = match (request.method(), request.uri().path()) {
             (&Method::GET, "/healthz") => json(StatusCode::OK, serde_json::json!({"status":"ok"})),
-            (&Method::GET, "/metrics") => plain(
+            (&Method::GET, "/metrics") => (
                 StatusCode::OK,
+                "text/plain; version=0.0.4",
                 prometheus::render(&self.node, self.observer.snapshot()),
             ),
             _ => json(
                 StatusCode::NOT_FOUND,
                 serde_json::json!({"error":"not found"}),
             ),
-        }
+        };
+        let mut response = Response::new(Full::new(Bytes::from(body)));
+        *response.status_mut() = status;
+        response.headers_mut().insert(
+            hyper::header::CONTENT_TYPE,
+            hyper::header::HeaderValue::from_static(media_type),
+        );
+        response
     }
 }
 

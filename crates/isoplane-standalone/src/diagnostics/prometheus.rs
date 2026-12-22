@@ -55,17 +55,16 @@ fn latency_family(
     help: &str,
     latency: LatencySnapshot,
 ) -> proto::MetricFamily {
-    summary_family(
-        node,
-        name,
-        help,
-        latency.count,
-        latency.sum_us as f64,
-        vec![
-            quantile(0.5, latency.p50_us as f64),
-            quantile(0.99, latency.p99_us as f64),
-        ],
-    )
+    let mut summary = proto::Summary::default();
+    summary.set_sample_count(latency.count);
+    summary.set_sample_sum(latency.sum_us as f64);
+    summary.set_quantile(vec![
+        quantile(0.5, latency.p50_us as f64),
+        quantile(0.99, latency.p99_us as f64),
+    ]);
+    let mut metric = metric(&[("node", node)]);
+    metric.set_summary(summary);
+    family(name, help, proto::MetricType::SUMMARY, vec![metric])
 }
 
 fn quantile(quantile: f64, value: f64) -> proto::Quantile {
@@ -75,132 +74,116 @@ fn quantile(quantile: f64, value: f64) -> proto::Quantile {
     sample
 }
 
-fn summary(count: u64, sum: f64, quantiles: Vec<proto::Quantile>) -> proto::Summary {
-    let mut summary = proto::Summary::default();
-    summary.set_sample_count(count);
-    summary.set_sample_sum(sum);
-    summary.set_quantile(quantiles);
-    summary
-}
-
-fn summary_family(
+fn grouped_counters(
     node: &str,
     name: &str,
     help: &str,
-    count: u64,
-    sum: f64,
-    quantiles: Vec<proto::Quantile>,
+    label: &str,
+    values: impl IntoIterator<Item = (&'static str, u64)>,
 ) -> proto::MetricFamily {
-    let mut metric = metric(&[("node", node)]);
-    metric.set_summary(summary(count, sum, quantiles));
-    family(name, help, proto::MetricType::SUMMARY, vec![metric])
+    let metrics = values
+        .into_iter()
+        .map(|(key, n)| counter(&[("node", node), (label, key)], n as f64))
+        .collect();
+    family(name, help, proto::MetricType::COUNTER, metrics)
 }
 
 /// Encodes one node snapshot using Prometheus text exposition version 0.0.4.
 pub(super) fn render(node: &str, snap: MetricsSnapshot) -> String {
     let proxy = snap.ingress;
     let node_labels = [("node", node)];
-    let mut families = vec![
+    let total = |name, help, value| {
+        family(
+            name,
+            help,
+            proto::MetricType::COUNTER,
+            vec![counter(&node_labels, value)],
+        )
+    };
+    let families = [
         family(
             "isoplane_activation_paused",
             "New residency paused after safe memory eviction was exhausted",
             proto::MetricType::GAUGE,
             vec![gauge(&node_labels, f64::from(snap.activation_paused))],
         ),
-        family(
+        total(
             "isoplane_memory_refusals_total",
             "Requests refused by memory admission",
-            proto::MetricType::COUNTER,
-            vec![counter(&node_labels, snap.memory_refusals as f64)],
+            snap.memory_refusals as f64,
         ),
-        family(
+        grouped_counters(
+            node,
             "isoplane_dispatches_total",
             "Dispatches handled, by code tier",
-            proto::MetricType::COUNTER,
-            vec![
-                counter(
-                    &[("node", node), ("tier", "fast")],
-                    proxy.dispatches_tier_fast as f64,
-                ),
-                counter(
-                    &[("node", node), ("tier", "optimized")],
-                    proxy.dispatches_tier_optimized as f64,
-                ),
+            "tier",
+            [
+                ("fast", proxy.dispatches_tier_fast),
+                ("optimized", proxy.dispatches_tier_optimized),
             ],
         ),
-        family(
+        grouped_counters(
+            node,
             "isoplane_ingress_responses_total",
             "HTTP response heads handed to the transport, by status class",
-            proto::MetricType::COUNTER,
+            "class",
             ["1xx", "2xx", "3xx", "4xx", "5xx"]
                 .into_iter()
-                .zip(&proxy.committed[1..])
-                .map(|(status, value)| counter(&[("node", node), ("class", status)], *value as f64))
-                .collect(),
+                .zip(proxy.committed.into_iter().skip(1)),
         ),
-        family(
+        grouped_counters(
+            node,
             "isoplane_http_delivery_total",
             "Request delivery including failures after committing a status",
-            proto::MetricType::COUNTER,
+            "outcome",
             [
                 ("complete", snap.execution.http_delivered),
                 ("cancelled", snap.execution.http_cancelled),
                 ("body_error", snap.execution.http_body_errors),
-            ]
-            .into_iter()
-            .map(|(outcome, n)| counter(&[("node", node), ("outcome", outcome)], n as f64))
-            .collect(),
+            ],
         ),
-        family(
+        grouped_counters(
+            node,
             "isoplane_execution_admission_total",
             "Execution admissions by decision",
-            proto::MetricType::COUNTER,
+            "decision",
             [
                 ("accepted", snap.execution.accepted),
                 ("refused", snap.execution.refused),
-            ]
-            .into_iter()
-            .map(|(decision, n)| counter(&[("node", node), ("decision", decision)], n as f64))
-            .collect(),
+            ],
         ),
-        family(
+        grouped_counters(
+            node,
             "isoplane_execution_outcomes_total",
             "Settled work by execution outcome, independent of HTTP delivery",
-            proto::MetricType::COUNTER,
+            "outcome",
             [
                 ("success", snap.execution.succeeded),
                 ("failure", snap.execution.failed),
                 ("cancelled", snap.execution.cancelled),
                 ("budget_exit", snap.execution.budget_exits),
                 ("kill", snap.execution.killed),
-            ]
-            .into_iter()
-            .map(|(outcome, n)| counter(&[("node", node), ("outcome", outcome)], n as f64))
-            .collect(),
+            ],
         ),
-        family(
+        total(
             "isoplane_execution_incomplete_total",
             "Settled work with a missing measurement",
-            proto::MetricType::COUNTER,
-            vec![counter(&node_labels, snap.execution.incomplete as f64)],
+            snap.execution.incomplete as f64,
         ),
-        family(
+        total(
             "isoplane_execution_events_dropped_total",
             "Execution events dropped by observer intake",
-            proto::MetricType::COUNTER,
-            vec![counter(&node_labels, snap.execution.dropped as f64)],
+            snap.execution.dropped as f64,
         ),
-        family(
+        total(
             "isoplane_cell_dispatches_total",
             "Dispatches observed by the execution engine",
-            proto::MetricType::COUNTER,
-            vec![counter(&node_labels, snap.dispatches_total as f64)],
+            snap.dispatches_total as f64,
         ),
-        family(
+        total(
             "isoplane_occupancy_ms_total",
             "Measured occupied-worker milliseconds over execution and reactor intervals",
-            proto::MetricType::COUNTER,
-            vec![counter(&node_labels, snap.occupancy_ms_total)],
+            snap.occupancy_ms_total,
         ),
         latency_family(
             node,
@@ -220,11 +203,10 @@ pub(super) fn render(node: &str, snap: MetricsSnapshot) -> String {
             .map(|(tier, value)| gauge(&[("node", node), ("tier", tier)], value as f64))
             .collect(),
         ),
-        family(
+        total(
             "isoplane_traps_total",
             "Guest faults. Traps are never retried on the same memory.",
-            proto::MetricType::COUNTER,
-            vec![counter(&node_labels, snap.traps_total as f64)],
+            snap.traps_total as f64,
         ),
         family(
             "isoplane_trap_rate",
@@ -239,73 +221,60 @@ pub(super) fn render(node: &str, snap: MetricsSnapshot) -> String {
                 },
             )],
         ),
-        family(
+        total(
             "isoplane_hang_breaker_rejections_total",
             "Requests refused by the hang breaker",
-            proto::MetricType::COUNTER,
-            vec![counter(&node_labels, snap.breaker_rejections as f64)],
+            snap.breaker_rejections as f64,
         ),
-        family(
+        total(
             "isoplane_instance_transitions_refused_total",
             "Lifecycle transitions an instance slot refused. Any count is a host defect.",
-            proto::MetricType::COUNTER,
-            vec![counter(&node_labels, snap.refused_transitions as f64)],
+            snap.refused_transitions as f64,
         ),
-    ];
-    for (name, help, value) in [
-        (
+        total(
             "isoplane_proxy_requests_total",
             "HTTP requests handled after the shutdown check",
-            proxy.requests_total,
+            proxy.requests_total as f64,
         ),
-        (
+        total(
             "isoplane_ingress_accepted_total",
             "HTTP invocations accepted by execution",
-            proxy.accepted,
+            proxy.accepted as f64,
         ),
-        (
+        total(
             "isoplane_proxy_requests_unrouted_total",
             "Requests with no matching route",
-            proxy.requests_404,
+            proxy.requests_404 as f64,
         ),
-        (
+        total(
             "isoplane_proxy_requests_shed_total",
             "Requests refused at ingress before execution",
-            proxy.requests_shed,
+            proxy.requests_shed as f64,
         ),
-        (
+        total(
             "isoplane_proxy_requests_failed_total",
             "Dispatches that returned an error",
-            proxy.requests_failed,
+            proxy.requests_failed as f64,
         ),
-    ] {
-        families.push(family(
-            name,
-            help,
-            proto::MetricType::COUNTER,
-            vec![counter(&node_labels, value as f64)],
-        ));
-    }
-    families.push(family(
-        "isoplane_proxy_route_generation",
-        "Generation of the installed application routing snapshot",
-        proto::MetricType::GAUGE,
-        vec![gauge(&node_labels, proxy.route_generation as f64)],
-    ));
-    for (name, help, histogram) in [
-        (
+        family(
+            "isoplane_proxy_route_generation",
+            "Generation of the installed application routing snapshot",
+            proto::MetricType::GAUGE,
+            vec![gauge(&node_labels, proxy.route_generation as f64)],
+        ),
+        latency_family(
+            node,
             "isoplane_proxy_request_latency_us",
             "End-to-end latency observed at the proxy",
             proxy.request_latency,
         ),
-        (
+        latency_family(
+            node,
             "isoplane_proxy_admission_wait_us",
             "Time spent queued at admission before a slot freed",
             proxy.admission_wait,
         ),
-    ] {
-        families.push(latency_family(node, name, help, histogram));
-    }
+    ];
     TextEncoder::new().encode_to_string(&families).expect(
         "all families above have nonempty names and samples, and String writing cannot fail",
     )
