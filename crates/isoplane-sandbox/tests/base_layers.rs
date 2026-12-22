@@ -57,7 +57,7 @@ fn baseline(engine: &WasmSandbox, wasm: &[u8], directory: &Path) -> RestoredImag
     engine
         .prepare_runtime_baseline(&source, &mut instance, identity(3), Default::default())
         .expect("capture the runtime baseline")
-        .publish(directory)
+        .write_fixture(directory)
         .expect("publish the baseline");
     // SAFETY: the test never changes the published files.
     unsafe {
@@ -92,7 +92,7 @@ fn layer(engine: &WasmSandbox, base: &RestoredImage, directory: &Path) -> Vec<u8
             Default::default(),
         )
         .expect("capture the application as a layer")
-        .publish(directory)
+        .write_fixture(directory)
         .expect("publish the layer");
     instance.memory().to_vec()
 }
@@ -158,7 +158,7 @@ fn distinct_layers_keep_their_mappings_and_release_private_pages_across_eviction
             )
             .expect("distinct layer capture");
         let path = directory.path().join(marker.to_string());
-        product.publish(&path).expect("publish layer");
+        product.write_fixture(&path).expect("publish layer");
         // SAFETY: the fixture owns and keeps every published backing file unchanged.
         let template = unsafe {
             engine.restore_image(

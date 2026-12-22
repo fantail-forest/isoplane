@@ -200,7 +200,7 @@ impl ImageReader<'_> {
         let directory =
             tempfile::tempdir_in(storage).map_err(|error| PreparedError::Engine(error.into()))?;
         let path = directory.path().join("prepared");
-        product.publish_discarded(&path)?;
+        product.write_snapshot(&path)?;
         let selection = ImageSelection::Inputs {
             identity: product.data.manifest.identity,
             base,

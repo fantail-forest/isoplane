@@ -83,7 +83,7 @@ fn prepared_state_matches_portable_state_and_survives_source_removal() {
         .expect("prepare");
     let directory = published_files::tempdir().expect("directory");
     let path = directory.path().join("version");
-    prepared.publish(&path).expect("publish");
+    prepared.write_fixture(&path).expect("publish");
     let loaded = load(&engine, &path, identity(&wasm)).expect("load");
     assert_eq!(
         loaded.memory_image_arc().to_dense(),
@@ -126,7 +126,7 @@ fn changed_payloads_are_rejected_when_the_manifest_is_unchanged() {
         .enumerate()
     {
         let path = directory.path().join(index.to_string());
-        prepared.publish(&path).expect("publish");
+        prepared.write_fixture(&path).expect("publish");
         tamper(&path.join(name));
         assert!(
             matches!(
@@ -151,7 +151,7 @@ fn an_unexpected_runtime_profile_is_rejected() {
             isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
-        .publish(&path)
+        .write_fixture(&path)
         .expect("publish");
     let mut other = identity(&wasm);
     other.runtime_profile[0] ^= 1;
@@ -177,7 +177,7 @@ fn another_initialization_context_cannot_substitute_a_prepared_template() {
             isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
-        .publish(&path)
+        .write_fixture(&path)
         .expect("publish");
     let mut other = identity(&wasm);
     other.initialization_hash[0] ^= 1;
@@ -225,7 +225,7 @@ fn compiled_artifact() -> (
             isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
-        .publish(&directory.path().join("version"))
+        .write_fixture(&directory.path().join("version"))
         .expect("publish");
     (engine, directory, expected)
 }
@@ -323,7 +323,7 @@ fn a_receipt_digest_refuses_a_substituted_manifest() {
             isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
-        .publish(&other)
+        .write_fixture(&other)
         .expect("publish");
     let manifest = path.join("manifest.bin");
     std::fs::remove_file(&manifest).expect("remove the read-only manifest");
@@ -399,7 +399,7 @@ fn receipt_restoration_refuses_a_publication_missing_its_payloads() {
             isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
-        .publish(&path)
+        .write_fixture(&path)
         .expect("publish");
     let digest = engine.prepared_manifest_sha256(&path).expect("receipt");
     for name in ["template.cwasm", "baseline.bin", "state.bin"] {
@@ -444,7 +444,7 @@ fn profiling_an_existing_template_emits_native_symbols_without_rebuilding_it() {
             isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare without profiling")
-        .publish(&path)
+        .write_fixture(&path)
         .expect("publish");
     let dump = std::path::PathBuf::from(format!("jit-{}.dump", std::process::id()));
     assert!(
@@ -506,7 +506,7 @@ fn publish_mapped(
             isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
-        .publish(path)
+        .write_fixture(path)
         .expect("publish");
 }
 

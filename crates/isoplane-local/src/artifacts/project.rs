@@ -1,6 +1,6 @@
 //! Optional development reuse. A disposable layer can be repaired only
 //! under exclusive ownership and never supplies an installation receipt.
-use super::failure::{storage, write_error};
+use super::{failure::storage, writer::write_image};
 use isoplane_providers::artifact_manager::ArtifactError;
 use isoplane_runtime_build::administration::{StorageError, StorageLease};
 use isoplane_sandbox::wasm_sandbox::{
@@ -191,9 +191,7 @@ impl ProjectLayers {
         let save = || -> Result<(), ArtifactError> {
             let lock = self.current()?;
             match fs4::FileExt::try_lock(&lock) {
-                Ok(()) if !self.available()? => {
-                    product.publish(&self.directory).map_err(write_error)
-                }
+                Ok(()) if !self.available()? => write_image(&product, &self.directory),
                 Ok(()) | Err(fs4::TryLockError::WouldBlock) => Ok(()),
                 Err(fs4::TryLockError::Error(error)) => Err(storage(error)),
             }

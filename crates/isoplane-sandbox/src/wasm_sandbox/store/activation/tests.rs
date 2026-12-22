@@ -314,7 +314,7 @@ fn a_quarantined_mapping_cannot_be_rebound_or_replaced_by_identical_bytes_from_a
     let product = product(&sandbox);
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("publication");
-    product.publish(&path).unwrap();
+    product.write_fixture(&path).unwrap();
     let recovered = load(&sandbox, &product);
     let foreign = load(&engine(), &product);
     let identity = recovered.prepared_identity();

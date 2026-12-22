@@ -238,7 +238,7 @@ pub unsafe fn load_in(
         .decode_capture(product, identity, base)
         .expect("the prepared output must decode");
     prepared
-        .publish(directory)
+        .write_fixture(directory)
         .expect("the prepared output must publish");
     // SAFETY: preparation in this process produced the decoded native code,
     // and this function's caller keeps the files in `directory` unchanged.

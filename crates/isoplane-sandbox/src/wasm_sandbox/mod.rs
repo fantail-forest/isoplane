@@ -49,8 +49,8 @@ pub use store::{
 // Immutable inputs, captured output and storage contracts.
 pub use image::{
     ApplicationCapture, CaptureOutput, ImageMismatch, ImageSelection, ImageSource, ModuleHash,
-    NativeLoad, PreparationStatistics, PreparedError, PreparedIdentity, PreparedPayload,
-    PreparedTemplate, ReadAhead, RestoredImage, VerifiedCapture,
+    NativeLoad, PreparationStatistics, PreparedError, PreparedFile, PreparedIdentity,
+    PreparedPayload, PreparedTemplate, ReadAhead, RestoredImage, VerifiedCapture,
 };
 
 // Host policies and opaque handles for engine callbacks.

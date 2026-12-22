@@ -73,7 +73,7 @@ fn layer_publication_preserves_compiled_code_and_restores_globals_and_memory() {
     let product = capture(&engine, &source, &mut instance);
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("layer");
-    product.publish(&path).expect("publish");
+    product.write_fixture(&path).expect("publish");
     assert_eq!(
         std::fs::read(path.join("template.cwasm")).expect("native payload"),
         native_before,

@@ -48,7 +48,7 @@ fn main() -> anyhow::Result<()> {
     let engine = isoplane_sandbox::wasm_sandbox::WasmSandbox::new(input.engine)?;
     let storage = tempfile::tempdir()?;
     let directory = storage.path().join("prepared");
-    product.publish(&directory)?;
+    product.write_fixture(&directory)?;
     let files = [
         PreparedPayload::Native,
         PreparedPayload::Baseline,

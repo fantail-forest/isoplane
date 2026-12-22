@@ -3,7 +3,7 @@
 use super::ArtifactWriter;
 use crate::{
     artifacts::{
-        failure::{private, read_error, storage, write_error},
+        failure::{private, read_error, storage},
         release::{InstalledRelease, SIGNED_BINDING},
     },
     protected,
@@ -79,9 +79,7 @@ impl ArtifactWriter<ReleaseAuthority> {
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in(self.registry.path())
             .map_err(storage)?;
-        product
-            .publish(&pending.path().join("prepared"))
-            .map_err(write_error)?;
+        super::write_image(&product, &pending.path().join("prepared"))?;
         protected::write_new(&pending.path().join(SIGNED_BINDING), &manifest.encode()?)
             .map_err(|_| ArtifactError::Storage)?;
         let (_, restored) = release.verify_at(pending.path(), engine, Some(manifest))?;

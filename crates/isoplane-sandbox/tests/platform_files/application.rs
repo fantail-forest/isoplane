@@ -157,7 +157,7 @@ fn published_application_content_restores_with_the_current_host_trust_file() {
     engine
         .prepare_template_with_files(&wasm, identity, files(&[("/config.json", b"persisted")]))
         .expect("prepare with files")
-        .publish(&directory)
+        .write_fixture(&directory)
         .expect("local publication");
     drop(engine);
     let replacement = WasmSandbox::new(SandboxProfile {
@@ -234,7 +234,7 @@ fn changed_application_bytes_are_rejected_before_loading() {
     engine
         .prepare_template_with_files(&wasm, identity, files(&[("/config.json", content)]))
         .expect("prepare")
-        .publish(&path)
+        .write_fixture(&path)
         .expect("publish");
     let state_path = path.join("state.bin");
     let mut bytes = std::fs::read(&state_path).expect("state payload");
@@ -318,7 +318,7 @@ fn restored_artifacts_cannot_claim_a_path_reserved_by_the_receiving_host() {
         .expect("producer with no reserved paths");
     let root = published_files::tempdir().expect("registry");
     let path = root.path().join("version");
-    prepared.publish(&path).expect("published artifact");
+    prepared.write_fixture(&path).expect("published artifact");
     let receiver = WasmSandbox::new(SandboxProfile {
         platform_files: files(&[("/etc/ssl/certs/ca-certificates.crt", b"host roots")]),
         ..small_engine_config()

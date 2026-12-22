@@ -24,13 +24,8 @@ pub enum PreparedPayload {
 
 impl PreparedPayload {
     /// Canonical file name inside a published prepared-artifact directory.
-    #[cfg(any(test, feature = "test-util"))]
     pub fn file_name(self) -> &'static str {
-        match self {
-            Self::Native => super::NATIVE,
-            Self::Baseline => super::BASELINE,
-            Self::State => super::STATE,
-        }
+        PAYLOAD_NAMES[self.index()]
     }
 
     pub(super) fn index(self) -> usize {
@@ -65,103 +60,71 @@ fn io(operation: &'static str, path: &Path, source: std::io::Error) -> PreparedE
     }
 }
 
-/// Whether a publication must survive a crash of the machine holding it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Persistence {
-    Durable,
-    /// A crash may lose the publication or leave it incomplete; verification
-    /// against the manifest rejects an incomplete one.
-    #[cfg(target_os = "linux")]
-    Unflushed,
+/// One encoded file of a prepared image. The image determines its name
+/// and bytes. The storage provider chooses where and how to retain it.
+pub enum PreparedFile<'a> {
+    /// Unchanged borrowed bytes, including an empty native payload for a layer.
+    Payload(PreparedPayload, &'a [u8]),
+    /// The descriptor of this exact set of payloads.
+    Manifest(Vec<u8>),
+}
+
+impl PreparedFile<'_> {
+    /// Relative name in the prepared image format.
+    pub fn file_name(&self) -> &'static str {
+        match self {
+            Self::Payload(payload, _) => payload.file_name(),
+            Self::Manifest(_) => MANIFEST,
+        }
+    }
+
+    /// Encoded contents, without copying native code or captured memory.
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Payload(_, bytes) => bytes,
+            Self::Manifest(bytes) => bytes,
+        }
+    }
 }
 
 impl PreparedTemplate {
-    /// Atomically publishes a new directory of payloads, read-only on Unix;
-    /// existing versions are never overwritten. Flushes the publication for crash
-    /// durability.
-    pub fn publish(&self, directory: &Path) -> Result<()> {
-        self.publish_as(directory, Persistence::Durable)
+    /// All payloads in schema order, followed by their manifest.
+    pub fn files(&self) -> Result<impl Iterator<Item = PreparedFile<'_>>> {
+        use PreparedPayload::{Baseline, Native, State};
+        let manifest = postcard::to_allocvec(&self.data.manifest)?;
+        let payloads = [Native, Baseline, State]
+            .into_iter()
+            .map(|payload| PreparedFile::Payload(payload, &self.data.payloads[payload.index()]));
+        Ok(payloads.chain(std::iter::once(PreparedFile::Manifest(manifest))))
     }
 
-    /// Publishes without flushing, for a directory no one reads after the caller returns.
-    #[cfg(target_os = "linux")]
-    pub(super) fn publish_discarded(&self, directory: &Path) -> Result<()> {
-        self.publish_as(directory, Persistence::Unflushed)
-    }
-
-    fn publish_as(&self, directory: &Path, persistence: Persistence) -> Result<()> {
-        let parent = directory.parent().ok_or(PreparedError::Invalid(
-            "publication directory has no parent",
-        ))?;
-        std::fs::create_dir_all(parent).map_err(|e| io("create parent", parent, e))?;
-        if directory.exists() {
-            return Err(PreparedError::Invalid(
-                "publication destination already exists",
-            ));
-        }
+    /// Disposable backing for the private restore check. The caller owns
+    /// the parent and removes it once all files have been opened.
+    #[cfg(any(target_os = "linux", test, feature = "test-util"))]
+    pub(super) fn write_snapshot(&self, directory: &Path) -> Result<()> {
         #[cfg(unix)]
-        let staging = {
-            use std::os::unix::fs::PermissionsExt;
-            tempfile::Builder::new()
-                .permissions(std::fs::Permissions::from_mode(0o700))
-                .tempdir_in(parent)
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(directory)
         };
         #[cfg(not(unix))]
-        let staging = tempfile::tempdir_in(parent);
-        let temporary = staging.map_err(|e| io("create staging directory", parent, e))?;
-        for (index, name) in PAYLOAD_NAMES.iter().enumerate() {
-            let path = temporary.path().join(name);
-            write_new(&path, &self.data.payloads[index], persistence)?;
-            // Windows refuses to delete a file carrying its read-only attribute, which would
-            // strand a published artifact in a cache or a scratch directory.
-            #[cfg(unix)]
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "publication owns the permissions of the payloads it writes"
-            )]
-            {
-                let mut permissions = std::fs::metadata(&path)
-                    .map_err(|e| io("stat published payload", &path, e))?
-                    .permissions();
-                permissions.set_readonly(true);
-                std::fs::set_permissions(&path, permissions)
-                    .map_err(|e| io("make published payload read-only", &path, e))?;
-            }
-        }
-        let metadata = postcard::to_allocvec(&self.data.manifest)?;
-        write_new(&temporary.path().join(MANIFEST), &metadata, persistence)?;
-        #[cfg(unix)]
-        if persistence == Persistence::Durable {
-            sync_directory(temporary.path())
-                .map_err(|e| io("sync staging directory", temporary.path(), e))?;
-        }
-        std::fs::rename(temporary.path(), directory)
-            .map_err(|e| io("publish directory", directory, e))?;
-        #[cfg(unix)]
-        if persistence == Persistence::Durable {
-            sync_directory(parent).map_err(|e| io("sync parent", parent, e))?;
+        let created = std::fs::create_dir(directory);
+        created.map_err(|e| io("create snapshot", directory, e))?;
+        for part in self.files()? {
+            let path = directory.join(part.file_name());
+            let mut file =
+                File::create_new(&path).map_err(|e| io("create snapshot file", &path, e))?;
+            file.write_all(part.bytes())
+                .map_err(|e| io("write snapshot", &path, e))?;
         }
         Ok(())
     }
-}
 
-/// Persists the entries that name a directory's contents. Windows documents no
-/// directory flush and NTFS journals directory changes in order, so publication
-/// there flushes only files: a crash can lose the latest publication, and
-/// verification against the manifest rejects any incomplete one.
-#[cfg(unix)]
-fn sync_directory(path: &Path) -> std::io::Result<()> {
-    File::open(path)?.sync_all()
-}
-
-fn write_new(path: &Path, bytes: &[u8], persistence: Persistence) -> Result<()> {
-    let mut file = File::create_new(path).map_err(|e| io("create payload", path, e))?;
-    file.write_all(bytes)
-        .map_err(|e| io("write payload", path, e))?;
-    if persistence == Persistence::Durable {
-        file.sync_all().map_err(|e| io("sync payload", path, e))?;
+    /// Create the backing files for a restore fixture in private scratch space.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn write_fixture(&self, directory: &Path) -> Result<()> {
+        self.write_snapshot(directory)
     }
-    Ok(())
 }
 
 #[tracing::instrument(name = "template_manifest_verify", skip_all)]
@@ -428,7 +391,7 @@ mod tests {
                 crate::wasm_sandbox::GuestFiles::default(),
             )
             .expect("prepare")
-            .publish(&directory.path().join("version"))
+            .write_fixture(&directory.path().join("version"))
             .expect("mapped publication");
         (directory, identity, engine)
     }
@@ -458,21 +421,6 @@ mod tests {
             open_verified(&path, &manifest, true, &[]).is_err(),
             "a later load must reject the replacement"
         );
-    }
-
-    #[test]
-    fn mapped_publication_marks_payloads_read_only() {
-        let (directory, _, _) = fixture();
-        for name in PAYLOAD_NAMES {
-            let path = directory.path().join("version").join(name);
-            assert!(
-                std::fs::metadata(path)
-                    .expect("metadata")
-                    .permissions()
-                    .readonly(),
-                "mapped {name} must discourage accidental writes"
-            );
-        }
     }
 
     #[test]

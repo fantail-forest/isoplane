@@ -62,7 +62,7 @@ fn a_reload_that_yields_a_different_template_is_refused() {
             crate::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
-        .publish(&path)
+        .write_fixture(&path)
         .expect("publish");
     // SAFETY: this engine compiled the artifact into this private directory.
     // Native code and state stay unchanged. Only whole baseline pages are

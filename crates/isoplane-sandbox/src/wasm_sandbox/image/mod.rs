@@ -20,8 +20,8 @@ pub use capture::{CaptureOutput, PreparationStatistics, VerifiedCapture};
 #[cfg(target_os = "linux")]
 pub(super) use fault::install as install_fault_handler;
 pub use format::{
-    ImageMismatch, ImageSelection, NativeLoad, PreparedError, PreparedIdentity, PreparedPayload,
-    PreparedTemplate, ReadAhead,
+    ImageMismatch, ImageSelection, NativeLoad, PreparedError, PreparedFile, PreparedIdentity,
+    PreparedPayload, PreparedTemplate, ReadAhead,
 };
 pub(super) use format::{ImageReader, LinkedModule, NativeIndex};
 pub(super) use mapping::{ImageResources, MappedState};

@@ -69,7 +69,7 @@ fn publish_layer(engine: &WasmSandbox, path: &Path) {
     engine
         .prepare_initialized_template(&source, &mut instance, identity(), Default::default())
         .expect("capture the layer")
-        .publish(path)
+        .write_fixture(path)
         .expect("publish the layer");
 }
 

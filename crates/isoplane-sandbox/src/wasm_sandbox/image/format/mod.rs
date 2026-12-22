@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::wasm_sandbox::WasmSandbox;
 use crate::wasm_sandbox::{image::TemplateImage, RestoredImage};
 
-pub use files::PreparedPayload;
+pub use files::{PreparedFile, PreparedPayload};
 pub use prefetch::ReadAhead;
 
 const FORMAT: u32 = 10;

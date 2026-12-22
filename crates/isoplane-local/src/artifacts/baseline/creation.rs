@@ -1,7 +1,10 @@
 //! Local cache creation. A shared reader can observe only a verified
 //! winner. The exclusive creator rechecks both the receipt and backing.
 use super::{BaselineLease, LocalBaselineCache, Location};
-use crate::artifacts::failure::{read_error, storage, write_error};
+use crate::artifacts::{
+    failure::{read_error, storage},
+    writer::write_image,
+};
 use isoplane_providers::artifact_manager::ArtifactError;
 use isoplane_runtime_build::baseline::{
     BaselineBuildError, BaselineImage, BaselinePreparation, NativeStorage,
@@ -418,9 +421,7 @@ impl Creation {
         if cancelled.is_cancelled() {
             return Err(BaselineBuildError::Cancelled.into());
         }
-        product
-            .publish(&self.entry.directory)
-            .map_err(write_error)?;
+        write_image(&product, &self.entry.directory)?;
         self.cache.read(&self.entry, self.identity, Some(digest))?;
         self.entry.remember(&digest)?;
         Ok(compiled)

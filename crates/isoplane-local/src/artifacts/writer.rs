@@ -1,271 +1,110 @@
-//! A writer owns private staging only. Selection is impossible until the
-//! provider reopens the frozen settings and the persisted application.
-use super::loader::VerifiedOutput;
-use super::{
-    failure::{read_error, storage, write_error},
-    receipt::{StoredBase, StoredInputs},
-    ArtifactLease, StagedReceipt,
-};
-use crate::protected::Directory;
-use crate::{
-    artifacts::DeploymentPin,
-    catalog::{record_io, DeploymentLock, RecordError},
-    protected,
-    settings::SettingsDigest,
-};
+//! Private publication for installations and reusable development images.
+//! Only the installation writer can bind a receipt or install a release.
+
+#[cfg(unix)]
+mod installation;
+#[cfg(all(unix, test))]
+pub(crate) use installation::new_publication;
+#[cfg(unix)]
+pub(super) use installation::ArtifactWriter;
+#[cfg(unix)]
+pub(crate) use installation::SealTarget;
+
+use super::failure::{read_error, storage};
 use isoplane_providers::artifact_manager::ArtifactError;
-use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use isoplane_sandbox::wasm_sandbox::PreparedFile;
+use isoplane_sandbox::wasm_sandbox::PreparedTemplate;
+use std::{fs, io::Write, path::Path};
 
-#[cfg(feature = "offline-publication")]
-mod offline;
-
-pub(super) struct ArtifactWriter<A = Producer> {
-    registry: Directory,
-    authority: A,
-}
-
-pub(super) struct Producer {
-    baseline: Option<StoredBase>,
-    producer: std::sync::Arc<crate::catalog::DeploymentLock>,
-}
-
-pub(super) struct StagedCapture {
-    owner: String,
-    producer: std::sync::Arc<crate::catalog::DeploymentLock>,
-    receipt: StagedReceipt,
-    lock: ArtifactLease,
-    directory: tempfile::TempDir,
-}
-
-/// This borrow pins the publication and its exact manifest until the
-/// envelope digest has been installed in the pending receipt.
-pub(crate) struct SealTarget<'a> {
-    owner: &'a str,
-    publication: &'a ArtifactLease,
-    receipt: &'a mut StagedReceipt,
-}
-
-impl<'a> SealTarget<'a> {
-    #[cfg(test)]
-    pub(crate) fn new(
-        owner: &'a str,
-        publication: &'a ArtifactLease,
-        receipt: &'a mut StagedReceipt,
-    ) -> Self {
-        Self {
-            owner,
-            publication,
-            receipt,
+/// The caller holds the exclusive claim for this location. Only a complete
+/// image becomes visible. On Windows there is no directory flush and the
+/// read-only file attribute would prevent retirement, so flush only files.
+pub(super) fn write_image(
+    product: &PreparedTemplate,
+    directory: &Path,
+) -> Result<(), ArtifactError> {
+    let parent = directory.parent().ok_or(ArtifactError::Corrupt)?;
+    fs::create_dir_all(parent).map_err(storage)?;
+    if directory.exists() {
+        return Err(ArtifactError::Corrupt);
+    }
+    #[cfg(unix)]
+    let staging = {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(parent)
+    };
+    #[cfg(not(unix))]
+    let staging = tempfile::tempdir_in(parent);
+    let staging = staging.map_err(storage)?;
+    for part in product.files().map_err(read_error)? {
+        let mut file =
+            fs::File::create_new(staging.path().join(part.file_name())).map_err(storage)?;
+        file.write_all(part.bytes()).map_err(storage)?;
+        #[cfg(unix)]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the writer owns the permissions of its new private payloads"
+        )]
+        if matches!(part, PreparedFile::Payload(..)) {
+            let mut permissions = file.metadata().map_err(storage)?.permissions();
+            permissions.set_readonly(true);
+            file.set_permissions(permissions).map_err(storage)?;
         }
+        file.sync_all().map_err(storage)?;
     }
-
-    pub(crate) fn binding(&self) -> (&str, &StagedReceipt) {
-        (self.owner, self.receipt)
-    }
-
-    pub(crate) fn directory(&self) -> Result<&std::path::Path, protected::PrivateFileError> {
-        self.publication.verify()?;
-        Ok(self.publication.directory())
-    }
-
-    /// Record the settings writer's result only on this live publication.
-    pub(crate) fn sealed(self, digest: SettingsDigest) -> Result<(), protected::PrivateFileError> {
-        self.publication.verify()?;
-        self.receipt.settings_digest = Some(digest);
-        Ok(())
-    }
+    #[cfg(unix)]
+    crate::protected::sync_directory(staging.path()).map_err(|_| ArtifactError::Storage)?;
+    fs::rename(staging.path(), directory).map_err(storage)?;
+    #[cfg(unix)]
+    crate::protected::sync_directory(parent).map_err(|_| ArtifactError::Storage)?;
+    Ok(())
 }
 
-impl StagedCapture {
-    pub(super) fn seal_target(&mut self) -> SealTarget<'_> {
-        SealTarget {
-            owner: &self.owner,
-            publication: &self.lock,
-            receipt: &mut self.receipt,
-        }
-    }
-}
-
-/// Allocation and marker creation share a transaction with collection.
-/// Missing markers become eligible only after this transaction has ended.
-pub(crate) fn new_publication(
-    producer: &DeploymentLock,
-) -> Result<(tempfile::TempDir, ArtifactLease), RecordError> {
-    let records = producer.verify()?;
-    let transaction = records.transaction()?;
-    let registry = records.artifacts();
-    let directory = tempfile::Builder::new()
-        .prefix("artifact-")
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in(registry.path())
-        .map_err(|error| record_io("allocating publication", registry.path(), error))?;
-    let name = directory
-        .path()
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| RecordError::Identity("publication".into()))?;
-    let lease = ArtifactLease::reserve(registry.child(name, false)?)?;
-    transaction.verify(records)?;
-    Ok((directory, lease))
-}
-
-impl ArtifactWriter {
-    pub(super) fn new(
-        producer: std::sync::Arc<crate::catalog::DeploymentLock>,
-        baseline: Option<StoredBase>,
-    ) -> Self {
-        Self {
-            registry: producer.registry().clone(),
-            authority: Producer { producer, baseline },
-        }
-    }
-
-    /// The directory and its marker are allocated in one collector
-    /// transaction. A failure drops the private directory and its lease.
-    pub(super) fn stage(&self, output: VerifiedOutput) -> Result<StagedCapture, ArtifactError> {
-        self.authority
-            .producer
-            .verify()
-            .map_err(|_| ArtifactError::Denied)?;
-        let expected_digest = output.digest();
-        let (descriptor, product, engine) = output.into_installation();
-        let expected = &descriptor.condition;
-        if descriptor.template.is_some() || descriptor.policy.name != expected.revision.app {
-            return Err(ArtifactError::Conflict);
-        }
-        let inputs = StoredInputs::bind(expected, self.authority.baseline.clone())?;
-        let (directory, lock) =
-            new_publication(&self.authority.producer).map_err(|_| ArtifactError::Storage)?;
-        if let Some(source) = &inputs.baseline {
-            protected::write_new(&directory.path().join("baseline"), source.name().as_bytes())
-                .map_err(|_| ArtifactError::Storage)?;
-        }
-        let path = directory.path().join("prepared");
-        product.publish(&path).map_err(write_error)?;
-        let digest = engine.prepared_manifest_sha256(&path).map_err(read_error)?;
-        if expected_digest != digest {
-            return Err(ArtifactError::Corrupt);
-        }
-        let key = directory
-            .path()
-            .file_name()
-            .and_then(|value| value.to_str())
-            .ok_or(ArtifactError::Storage)?;
-        let receipt = StagedReceipt {
-            version: expected.revision.version.clone(),
-            manifest: descriptor.policy,
-            runtime_profile: expected.runtime.clone(),
-            settings_digest: None,
-            manifest_sha256: digest,
-            artifact_key: key
-                .to_owned()
-                .try_into()
-                .map_err(|_| ArtifactError::Storage)?,
-            inputs,
-        };
-        Ok(StagedCapture {
-            owner: descriptor.owner,
-            producer: self.authority.producer.clone(),
-            directory,
-            receipt,
-            lock,
-        })
-    }
-
-    /// Consume only the sealed image issued by this producer. Neither
-    /// the writer nor the activation path receives private source access.
-    pub(super) fn finish(
-        &self,
-        staged: StagedCapture,
-        digest: SettingsDigest,
-    ) -> Result<DeploymentPin, ArtifactError> {
-        if !std::sync::Arc::ptr_eq(&staged.producer, &self.authority.producer)
-            || staged.directory.path().parent() != Some(self.registry.path())
-        {
-            return Err(ArtifactError::Conflict);
-        }
-        let receipt = staged.receipt.finish(digest)?;
-        self.authority
-            .producer
-            .verify()
-            .map_err(|_| ArtifactError::Denied)?;
-        staged.lock.flush().map_err(storage)?;
-        self.registry.flush().map_err(storage)?;
-        // Readback and cancellation can outlive this call. After the
-        // handoff only lease-aware collection may remove this directory.
-        let _published = staged.directory.keep();
-        Ok(DeploymentPin::from_publication(
-            &staged.owner,
-            &staged.producer,
-            receipt,
-            staged.lock,
-        ))
-    }
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::{catalog::DeploymentRecords, settings::SettingsCapture};
-    use isoplane_contracts::identity::{Revision, RuntimeVersion};
-    use isoplane_providers::application_secret_source::SettingsSnapshot;
-    use std::sync::Arc;
+    use isoplane_sandbox::wasm_sandbox::{
+        GuestFiles, PreparedIdentity, PreparedPayload, SandboxProfile, WasmSandbox,
+    };
 
     #[test]
-    fn settings_digest_cannot_be_swapped_between_two_staging_leases() {
-        let root = tempfile::tempdir().unwrap();
-        let records = DeploymentRecords::open(&root.path().join("private")).unwrap();
-        let owner = Arc::new(records.deployment().unwrap());
-        protected::directory(records.artifacts().path()).unwrap();
-        let writer = ArtifactWriter::new(owner.clone(), None);
-        let settings = SettingsSnapshot::freeze(
-            "owner",
-            Revision::new("app", "one"),
-            Default::default(),
-            vec![],
+    fn mapped_publication_marks_payloads_read_only() {
+        let directory = tempfile::tempdir().expect("fixture directory");
+        let engine = WasmSandbox::new(SandboxProfile {
+            max_instances: 4,
+            ..Default::default()
+        })
+        .expect("engine");
+        let wasm = wat::parse_str(
+            r#"(module (memory (export "memory") 1) (data (i32.const 7) "held inode"))"#,
         )
-        .unwrap();
-        let make = || {
-            let (directory, lock) = new_publication(&owner).unwrap();
-            let receipt = StagedReceipt {
-                inputs: StoredInputs::fixture(settings.epoch()),
-                manifest: toml::from_str("name='app'").unwrap(),
-                version: "one".into(),
-                runtime_profile: RuntimeVersion::SharedRuntime {
-                    sdk_version: "1.0".into(),
-                },
-                artifact_key: directory
-                    .path()
-                    .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .to_owned()
-                    .try_into()
-                    .unwrap(),
-                manifest_sha256: [1; 32],
-                settings_digest: None,
-            };
-            let mut staged = StagedCapture {
-                directory,
-                lock,
-                receipt,
-                owner: "owner".into(),
-                producer: owner.clone(),
-            };
-            let digest = SettingsCapture::seal(&settings, staged.seal_target()).unwrap();
-            (staged, digest)
+        .expect("wasm");
+        let identity = PreparedIdentity {
+            input_hash: [7; 32],
+            runtime_profile: [8; 32],
+            initialization_hash: [3; 32],
         };
-        let (first, first_digest) = make();
-        let (other, other_digest) = make();
-        assert_ne!(first_digest, other_digest);
-        let abandoned = other.directory.path().to_owned();
-        assert!(matches!(
-            writer.finish(other, first_digest),
-            Err(ArtifactError::Conflict)
-        ));
-        assert!(!abandoned.exists());
-        let candidate = writer.finish(first, first_digest).unwrap();
-        assert_eq!(candidate.receipt().template().settings, first_digest);
+        let product = engine
+            .prepare_template_with_files(&wasm, identity, GuestFiles::default())
+            .expect("prepare");
+        let version = directory.path().join("version");
+        write_image(&product, &version).expect("mapped publication");
+        for payload in [
+            PreparedPayload::Native,
+            PreparedPayload::Baseline,
+            PreparedPayload::State,
+        ] {
+            let name = payload.file_name();
+            assert!(
+                fs::metadata(version.join(name))
+                    .expect("metadata")
+                    .permissions()
+                    .readonly(),
+                "mapped {name} must discourage accidental writes"
+            );
+        }
     }
 }

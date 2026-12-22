@@ -15,13 +15,6 @@ pub(super) fn read_error(error: PreparedError) -> ArtifactError {
     }
 }
 
-pub(super) fn write_error(error: PreparedError) -> ArtifactError {
-    match error {
-        PreparedError::Io { .. } => ArtifactError::Storage,
-        other => read_error(other),
-    }
-}
-
 pub(super) fn storage(_: io::Error) -> ArtifactError {
     ArtifactError::Storage
 }

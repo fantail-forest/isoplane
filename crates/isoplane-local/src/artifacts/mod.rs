@@ -10,7 +10,7 @@ pub use receipt::DeploymentReceipt;
 pub(crate) use receipt::StagedReceipt;
 #[cfg(all(unix, test))]
 pub(crate) use receipt::StoredInputs;
-#[cfg(unix)]
+#[cfg(any(unix, feature = "development"))]
 mod writer;
 #[cfg(all(unix, feature = "offline-publication"))]
 pub use store::offline::{offline, OfflineRelease};
