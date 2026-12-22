@@ -23,6 +23,15 @@ struct Inspection {
     exports: CaptureExports,
 }
 
+impl Inspection {
+    fn require_shared_stages(&self) -> Result<(), AdmissionFault> {
+        if !self.report.supports_shared_initialization() {
+            return Err(AdmissionFault::MissingStage);
+        }
+        Ok(())
+    }
+}
+
 /// The WebAssembly proposals the platform speaks, enforced here as V2 and
 /// configured into the engine from this one definition.
 ///
@@ -245,26 +254,45 @@ impl ModuleAdmission {
         Ok(inspection.report.clone())
     }
 
-    pub(super) fn admit_module(
-        self: &Arc<Self>,
-        input: ModuleInput,
+    fn authorize_source(
+        &self,
+        input: &ModuleInput,
         profile: &ModuleProfile,
-    ) -> Result<AdmittedModule, AdmissionFault> {
+    ) -> Result<(Phase, Arc<Inspection>), AdmissionFault> {
         let phase = Phase::source(profile).ok_or(AdmissionFault::Denied)?;
-        let mut inspection = input.inspect(profile, phase).map_err(Refusal::classify)?;
+        let inspection = input.inspect(profile, phase).map_err(Refusal::classify)?;
         if profile.guest_memory_bytes.is_some_and(|limit| {
             isoplane_contracts::config::memory_ceiling_bytes(limit.get())
                 > self.memory_ceiling_bytes
         }) {
             return Err(AdmissionFault::Capacity);
         }
-        if profile.purpose == ModulePurpose::Baseline
-            && !inspection.report.supports_shared_initialization()
-        {
-            return Err(AdmissionFault::MissingStage);
-        }
         #[cfg(feature = "rust-guests")]
-        size_budget(&input, profile).map_err(AdmissionFault::Size)?;
+        size_budget(input, profile).map_err(AdmissionFault::Size)?;
+        Ok((phase, inspection))
+    }
+
+    /// A verified baseline already contains the validated, instrumented code.
+    /// Check the application policy on the original source. ApplicationPlan
+    /// checks the baseline identity before mounting the initialized image.
+    pub(super) fn admit_layer(
+        &self,
+        input: &ModuleInput,
+        profile: &ModuleProfile,
+    ) -> Result<(), AdmissionFault> {
+        let (_, inspection) = self.authorize_source(input, profile)?;
+        inspection.require_shared_stages()
+    }
+
+    pub(super) fn admit_module(
+        self: &Arc<Self>,
+        input: ModuleInput,
+        profile: &ModuleProfile,
+    ) -> Result<AdmittedModule, AdmissionFault> {
+        let (phase, mut inspection) = self.authorize_source(&input, profile)?;
+        if profile.purpose == ModulePurpose::Baseline {
+            inspection.require_shared_stages()?;
+        }
         let instrumented = if phase.needs_instrumentation(&inspection.report) {
             let code = instrumentation::instrument(input.wasm()).map_err(AdmissionFault::State)?;
             inspection =

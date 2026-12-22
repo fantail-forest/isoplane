@@ -256,7 +256,8 @@ impl ApplicationPlan {
         let (backing, compiled) = match self.base {
             ApplicationBase::Shared(image) => {
                 sandbox
-                    .admit_module(source.module.clone(), &source.policy)
+                    .admission()
+                    .admit_layer(&source.module, &source.policy)
                     .map_err(|error| CaptureError::Input(error.into()))?;
                 if source.policy.runtime.shared_runtime_sdk_version().is_none()
                     || image.identity() != runtime

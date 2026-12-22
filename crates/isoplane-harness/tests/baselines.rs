@@ -194,12 +194,26 @@ async fn an_application_is_refused_over_a_baseline_prepared_for_other_limits() {
         guest_memory_bytes: Some(
             isoplane_contracts::config::GuestMemoryBytes::new(2 << 20).expect("a memory limit"),
         ),
-        ..request
+        ..request.clone()
     };
     let refusal = layer_refusal(&runtime, &other).await;
     assert!(
         matches!(refusal, CaptureError::Input(_)),
         "a layer must be prepared over the baseline its own runtime, engine and limits derive: {refusal}"
+    );
+
+    // A previously accepted runtime still has to pass application admission.
+    use isoplane_sandbox::wasm_sandbox::AdmissionFault;
+    let mut restricted = request;
+    restricted.validation_limits.max_functions = 1;
+    let refusal = layer_refusal(&runtime, &restricted).await;
+    assert!(
+        matches!(
+            refusal,
+            CaptureError::Input(ref cause)
+                if matches!(cause.downcast_ref::<AdmissionFault>(), Some(AdmissionFault::Structure(_)))
+        ),
+        "the application must report its own structural limit: {refusal}"
     );
 }
 
