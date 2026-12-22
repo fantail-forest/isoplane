@@ -236,10 +236,7 @@ impl RouteTable {
         target: &RegistrationTarget,
         hosts: Vec<String>,
     ) -> Result<Assignment<'_>, RouteError> {
-        if target.revision().app.trim().is_empty()
-            || target.tenant().trim().is_empty()
-            || target.revision().version.as_str().trim().is_empty()
-        {
+        if target.tenant().trim().is_empty() || !target.revision().is_complete() {
             return Err(RouteError::Identity);
         }
         let writer = self.live_writer()?;

@@ -237,8 +237,7 @@ impl DeploymentRecords {
         let revision = &descriptor.condition.revision;
         if descriptor.template.is_some()
             || descriptor.condition.baseline.is_some()
-            || revision.app.trim().is_empty()
-            || revision.version.as_str().trim().is_empty()
+            || !revision.is_complete()
             || descriptor.policy.name != revision.app
         {
             return Err(MetadataError::Stale);
@@ -279,10 +278,12 @@ impl DeploymentRecords {
     }
 
     fn validate(&self, selection: &Selection, path: &Path) -> Result<(), RecordError> {
-        let receipt = &selection.receipt;
-        let app = &receipt.policy().name;
-        if !receipt.has_identity() || selection.owner.trim().is_empty() || self.path(app) != path {
-            return Err(RecordError::Identity(app.clone()));
+        let revision = selection.receipt.revision();
+        if !revision.is_complete()
+            || selection.owner.trim().is_empty()
+            || self.path(&revision.app) != path
+        {
+            return Err(RecordError::Identity(revision.app));
         }
         Ok(())
     }

@@ -157,7 +157,7 @@ impl RouteTable {
         let select = pending?;
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| PublicationError::Unavailable)?;
-        let Revision { app, version } = intent.receipt.revision();
+        let revision = intent.receipt.revision();
         let token = installation.decisions.token();
         let route = PublishedRoute::bound(registration.pin(), intent.receipt);
         let draining = assignment.install(route)?;
@@ -172,15 +172,15 @@ impl RouteTable {
                 let mut acknowledge = |decision| {
                     if restored.is_ok() {
                         if let Err(error) = registration.confirm(decision) {
-                            tracing::error!(%app,%version,%error,"first-use confirmation failed");
+                            tracing::error!(app = %revision.app, version = %revision.version, %error, "first-use confirmation failed");
                         }
                     }
                 };
                 let committed = weak.upgrade().and_then(|routes| {
                     routes.decide(
-                        &app,
+                        &revision.app,
                         id,
-                        || Self::commit(&app, version.as_str(), restored, || select.commit()),
+                        || Self::commit(&revision, restored, || select.commit()),
                         &mut acknowledge,
                     )
                 });
@@ -200,11 +200,11 @@ impl RouteTable {
     }
 
     fn commit(
-        app: &str,
-        version: &str,
+        revision: &Revision,
         restored: Result<(), LifecycleError>,
         select: impl FnOnce() -> Result<(), RecordError>,
     ) -> SelectionDecision {
+        let Revision { app, version } = revision;
         if let Err(error) = restored {
             tracing::error!(%app,%version,%error,"first restore failed, rolling back deployment");
             return SelectionDecision::Rejected;
@@ -231,7 +231,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_visible_selection_is_kept_on_directory_flush_failure() {
-        let decision = RouteTable::commit("app", "1", Ok(()), || {
+        let decision = RouteTable::commit(&Revision::new("app", "1"), Ok(()), || {
             Err(RecordError::Durability {
                 app: "app".into(),
                 source: std::io::Error::other("flush failed"),
@@ -239,9 +239,11 @@ mod tests {
         });
         assert_eq!(decision, SelectionDecision::VisibleUnconfirmed);
         assert_eq!(
-            RouteTable::commit("app", "2", Err(LifecycleError::Verification), || panic!(
-                "failed restore cannot select"
-            )),
+            RouteTable::commit(
+                &Revision::new("app", "2"),
+                Err(LifecycleError::Verification),
+                || panic!("failed restore cannot select")
+            ),
             SelectionDecision::Rejected
         );
     }

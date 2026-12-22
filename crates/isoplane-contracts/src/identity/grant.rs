@@ -92,10 +92,7 @@ impl SettingsSnapshot {
         configuration: GuestSettings,
         mut endpoints: Vec<SocketAddr>,
     ) -> Result<Self, SettingsError> {
-        if owner.trim().is_empty()
-            || revision.app.trim().is_empty()
-            || revision.version.as_str().trim().is_empty()
-        {
+        if owner.trim().is_empty() || !revision.is_complete() {
             return Err(SettingsError::Denied);
         }
         if !endpoints.iter().all(valid_destination) {

@@ -38,7 +38,7 @@ impl BundleInput {
         let package = &self.package;
         let shared = package.runtime.shared_runtime_sdk_version().is_some();
         if revision.app != self.policy.name
-            || revision.version.as_str().trim().is_empty()
+            || revision.version.is_blank()
             || (!shared && !cfg!(feature = "rust-guests"))
         {
             return Err(BundleError::Denied);

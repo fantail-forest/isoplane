@@ -27,10 +27,7 @@ impl DeploymentRecords<RevisionRecord> {
         scope: TemplateScope,
     ) -> Result<BoundRevision, RecordError> {
         let revision = &descriptor.condition.revision;
-        if descriptor.owner.trim().is_empty()
-            || revision.app.trim().is_empty()
-            || revision.version.as_str().trim().is_empty()
-        {
+        if descriptor.owner.trim().is_empty() || !revision.is_complete() {
             return Err(RecordError::Denied);
         }
         if descriptor.policy.name != revision.app || descriptor.template.is_some() {

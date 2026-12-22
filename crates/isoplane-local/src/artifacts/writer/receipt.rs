@@ -250,11 +250,6 @@ impl DeploymentReceipt {
         self.inputs.baseline.as_ref()
     }
 
-    #[cfg(unix)]
-    pub(crate) fn has_identity(&self) -> bool {
-        !self.manifest.name.trim().is_empty() && !self.version.as_str().trim().is_empty()
-    }
-
     /// Application policy carried by the exact prepared revision.
     pub fn policy(&self) -> &AppManifest {
         &self.manifest

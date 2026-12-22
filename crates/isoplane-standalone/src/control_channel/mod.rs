@@ -192,7 +192,7 @@ struct Installation {
 
 impl Installation {
     fn check_runtime(&self, reference: &TemplateReference) -> Result<(), ControlCause> {
-        if reference.revision.version.as_str().trim().is_empty() {
+        if reference.revision.version.is_blank() {
             return Err(ControlCause::Receipt);
         }
         let sdk = reference

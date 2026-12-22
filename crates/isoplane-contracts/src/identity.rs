@@ -34,6 +34,11 @@ pub struct DeploymentId(String);
 impl OpaqueId for DeploymentId {}
 
 impl DeploymentId {
+    /// Blank deployment names cannot bind a receipt or bundle.
+    pub fn is_blank(&self) -> bool {
+        self.0.trim().is_empty()
+    }
+
     /// The unqualified deployment name carried by operator commands and receipts.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -68,6 +73,12 @@ pub struct Revision {
 }
 
 impl Revision {
+    /// A revision must identify both an application and a deployment.
+    /// Checking presence leaves the exact spelling used for equality intact.
+    pub fn is_complete(&self) -> bool {
+        !self.app.trim().is_empty() && !self.version.is_blank()
+    }
+
     /// Combine an application name and deployment ID without issuing a registration.
     pub fn new(app: impl Into<String>, version: impl Into<DeploymentId>) -> Self {
         Self {

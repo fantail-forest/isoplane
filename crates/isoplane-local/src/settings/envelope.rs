@@ -89,13 +89,14 @@ impl Installed {
         root: &Path,
         receipt: &DeploymentReceipt,
     ) -> Result<Self, SettingsError> {
-        if owner.trim().is_empty() || !receipt.has_identity() {
+        let reference = receipt.template();
+        if owner.trim().is_empty() || !reference.revision.is_complete() {
             return Err(SettingsError::Denied);
         }
         let binding = receipt.settings_binding()?;
         Ok(Self {
             owner: owner.to_owned(),
-            reference: receipt.template(),
+            reference,
             epoch: binding.epoch,
             path: root.join(receipt.locator().as_str()).join(FILE),
             policy: binding.policy,
