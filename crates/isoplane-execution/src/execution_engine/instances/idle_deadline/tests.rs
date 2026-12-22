@@ -21,12 +21,14 @@ fn warm() -> (
             Duration::from_secs(10),
         )
         .expect("request completes");
+    // A response and an idle store can both precede final accounting.
+    // The setup request must release its generation before we claim the store.
+    let entry = executor.lifecycle.current(&module).unwrap();
     assert!(wait_for(
-        || executor.idle_instances(&module) == Some(1),
+        || executor.idle_instances(&module) == Some(1) && entry.remaining().is_empty(),
         Duration::from_secs(10)
     ));
     let slot = executor.slot(result.instance).expect("warm instance");
-    let entry = executor.lifecycle.current(&module).unwrap();
     (executor, entry, slot)
 }
 
