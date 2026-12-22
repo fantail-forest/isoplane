@@ -33,7 +33,7 @@ struct Command {
 /// signing key and opens an installation for publishing a trusted runtime.
 pub async fn publish_runtime() -> anyhow::Result<()> {
     let id = publish(Command::parse()).await?;
-    println!("{}", hex::encode(id.0));
+    println!("{id}");
     Ok(())
 }
 

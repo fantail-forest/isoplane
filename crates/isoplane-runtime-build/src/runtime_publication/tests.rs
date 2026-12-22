@@ -68,7 +68,7 @@ impl BaselinePublisher<RuntimeImage, CaptureOutput> for Installer {
         match self.replies.lock().next().expect("unexpected submission") {
             Reply::Unknown => Err(ArtifactError::Unconfirmed),
             Reply::Conflict => Err(ArtifactError::Conflict),
-            Reply::Different => Ok(BaselineId([0; 32])),
+            Reply::Different => Ok(BaselineId::from_release_digest([0; 32])),
             Reply::Confirm => Ok(id),
         }
     }

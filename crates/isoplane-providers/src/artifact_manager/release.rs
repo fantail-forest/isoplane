@@ -164,7 +164,9 @@ impl Manifest {
         UnparsedPublicKey::new(&ED25519, authority.pin.signer)
             .verify(&message, &self.signature)
             .map_err(|_| ArtifactError::Denied)?;
-        Ok(BaselineId(*blake3::hash(&message).as_bytes()))
+        Ok(BaselineId::from_release_digest(
+            *blake3::hash(&message).as_bytes(),
+        ))
     }
 
     /// SHA-256 of the prepared manifest containing all payload digests.

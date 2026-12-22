@@ -97,7 +97,22 @@ impl fmt::Display for Revision {
 /// Digest of the complete authenticated runtime release, including the
 /// authorized name, signer, build profile and prepared output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct BaselineId(pub [u8; 32]);
+pub struct BaselineId([u8; 32]);
+
+impl OpaqueId for BaselineId {}
+
+impl BaselineId {
+    /// Identify a complete release by the digest of its authenticated binding.
+    pub fn from_release_digest(digest: [u8; 32]) -> Self {
+        Self(digest)
+    }
+}
+
+impl fmt::Display for BaselineId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&hex::encode(self.0))
+    }
+}
 
 /// A guest-visible operation label. A label alone confers no right to
 /// settle an operation. The callback checks its scope and generation.
