@@ -109,7 +109,7 @@ impl InstanceManager {
         self.pressure.fence();
     }
 
-    pub(in crate::execution_engine) fn reclaim_one(
+    pub(in crate::execution_engine) fn reclaim_step(
         &self,
         shortage: Shortage<'_>,
     ) -> ReclaimProgress {

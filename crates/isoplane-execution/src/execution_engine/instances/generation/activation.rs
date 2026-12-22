@@ -76,7 +76,7 @@ impl InstanceManager {
         };
         let result = match attempt(mapping) {
             Err(ActivationError::Capacity)
-                if self.reclaim_one(Shortage::StorePool) == ReclaimProgress::Released =>
+                if self.reclaim_step(Shortage::StorePool) == ReclaimProgress::Released =>
             {
                 attempt(None)
             }

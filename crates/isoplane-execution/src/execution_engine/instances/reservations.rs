@@ -96,11 +96,12 @@ impl InstanceManager {
             name: &entry.revision().app,
             current: entry.id(),
         };
-        if self.reclaim_one(shortage) == ReclaimProgress::Released {
+        if self.reclaim_step(shortage) == ReclaimProgress::Released {
             return true;
         }
         let count = self.residents.count_application(entry);
-        count < limit as usize && self.reclaim_one(Shortage::Residency) == ReclaimProgress::Released
+        count < limit as usize
+            && self.reclaim_step(Shortage::Residency) == ReclaimProgress::Released
     }
 
     pub(super) fn reserve_request(
