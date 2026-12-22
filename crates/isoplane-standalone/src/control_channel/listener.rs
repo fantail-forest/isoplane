@@ -90,8 +90,8 @@ impl CommandListener {
         let registration = self
             .lifecycle
             .register(
-                &template.revision,
-                template.clone(),
+                &intent.receipt.revision(),
+                template,
                 RegistrationSource::Candidate,
             )
             .await

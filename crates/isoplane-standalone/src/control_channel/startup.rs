@@ -84,7 +84,7 @@ impl StartupReconciliation {
             let source = RegistrationSource::Selected(selection.proof);
             let registration = self
                 .lifecycle
-                .register(&selection.revision, selection.template, source)
+                .register(&intent.receipt.revision(), selection.template, source)
                 .await?;
             drop(selection.backing);
             pending.registrations.push_back((intent, registration));

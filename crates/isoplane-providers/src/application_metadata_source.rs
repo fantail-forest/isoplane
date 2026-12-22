@@ -3,7 +3,7 @@ use crate::application_secret_source::{SettingsError, SettingsSnapshot};
 use isoplane_contracts::identity::HostGrant;
 use isoplane_contracts::{
     config::AppManifest,
-    identity::{InvocationTarget, Revision, RuntimeVersion},
+    identity::{InvocationTarget, Revision},
     lifecycle::{PublicationCondition, SelectionProof, TemplateReference},
 };
 
@@ -165,13 +165,10 @@ impl<Pin: Send + 'static, Error: From<LookupError> + Send + 'static> SelectionLo
 
 /// A startup selection holds its own backing until registration takes it.
 pub struct SelectedRevision<Pin> {
-    /// The exact revision selected before this startup.
-    pub revision: Revision,
     /// Manifest to compare in full with the configured application.
     pub policy: AppManifest,
-    /// Runtime version required to register the selected image.
-    pub runtime: RuntimeVersion,
-    /// Durable reference for this selection, independent of the live route table.
+    /// The selected template carries the exact revision and required runtime.
+    /// Both are covered by the durable selection proof.
     pub template: TemplateReference,
     /// Evidence accepted by the installed reader for this exact selection.
     pub proof: SelectionProof,

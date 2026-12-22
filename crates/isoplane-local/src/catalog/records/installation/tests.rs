@@ -114,9 +114,9 @@ async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_h
     let complete = startup(&["beta", "alpha"]).selected().await.unwrap();
     assert_eq!(complete.len(), 2);
     for (loaded, receipt) in complete.iter().zip([&beta, &alpha]) {
-        assert_eq!(loaded.revision, receipt.revision());
+        assert_eq!(loaded.template.revision, receipt.revision());
         assert_eq!(loaded.policy, receipt.manifest);
-        assert_eq!(loaded.runtime, receipt.runtime_profile);
+        assert_eq!(loaded.template.runtime, receipt.runtime_profile);
         assert_eq!(loaded.template, receipt.template());
         records
             .verifier()
