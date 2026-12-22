@@ -570,6 +570,13 @@ fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
         records.confirm_receipt("owner", &changed),
         Err(RecordError::Identity(_))
     ));
+
+    std::fs::remove_file(records.path("app")).unwrap();
+    let retry = records.confirm_receipt("owner", &receipt);
+    assert!(
+        matches!(&retry, Err(RecordError::Missing(app)) if app == "app"),
+        "confirming a selection that has disappeared returned {retry:?}"
+    );
 }
 
 #[test]

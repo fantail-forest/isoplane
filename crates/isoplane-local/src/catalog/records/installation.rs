@@ -26,6 +26,8 @@ use crate::artifacts::DeploymentReceipt;
 /// Encoded size limit applied both when recording a selection and when reopening it.
 pub const MAX_SELECTION_BYTES: usize = 1024 * 1024;
 
+const SELECTION_EXTENSION: &str = "json";
+
 /// A local installation could not be read, selected or reclaimed.
 #[derive(Debug, thiserror::Error)]
 pub enum RecordError {
@@ -257,24 +259,10 @@ impl DeploymentRecords {
     }
 
     fn path(&self, app: &str) -> PathBuf {
-        self.0
-            .selected
-            .path()
-            .join(format!("{}.json", blake3::hash(app.as_bytes()).to_hex()))
-    }
-
-    fn read(&self, path: &Path) -> Result<Selection, RecordError> {
-        let bytes = self.0.selected.read(path, MAX_SELECTION_BYTES + 1)?;
-        if bytes.len() > MAX_SELECTION_BYTES {
-            return Err(RecordError::TooLarge(path.to_owned()));
-        }
-        let selection: Selection =
-            serde_json::from_slice(&bytes).map_err(|source| RecordError::Record {
-                path: path.to_owned(),
-                source,
-            })?;
-        self.validate(&selection, path)?;
-        Ok(selection)
+        self.0.selected.path().join(format!(
+            "{}.{SELECTION_EXTENSION}",
+            blake3::hash(app.as_bytes()).to_hex()
+        ))
     }
 
     fn validate(&self, selection: &Selection, path: &Path) -> Result<(), RecordError> {
@@ -307,10 +295,9 @@ impl DeploymentRecords {
     }
 
     fn confirm_receipt(&self, owner: &str, receipt: &DeploymentReceipt) -> Result<(), RecordError> {
-        let _transaction = self.transaction()?;
+        let transaction = self.transaction()?;
         let app = &receipt.policy().name;
-        let current = self.read(&self.path(app))?;
-        if current.owner != owner || &current.receipt != receipt {
+        if &transaction.current(owner, app)? != receipt {
             return Err(RecordError::Identity(app.clone()));
         }
         self.flush_selections()
@@ -437,18 +424,14 @@ impl DeploymentRecords {
         claim: PendingClaim,
     ) -> Result<(), RecordError> {
         let transaction = self.transaction()?;
-        let path = self.path(app);
-        match self.read(&path) {
-            Ok(old) if old.owner != owner || old.receipt.policy().name != app => {
-                return Err(RecordError::Identity(app.to_owned()));
-            }
-            Ok(_) | Err(RecordError::Protection(protected::PrivateFileError::Missing(_))) => {}
+        match transaction.current(owner, app) {
+            Ok(_) | Err(RecordError::Missing(_)) => {}
             Err(error) => return Err(error),
         }
         if !claim.verify() {
             return Err(RecordError::Identity(app.into()));
         }
-        self.0.selected.replace_if(&path, bytes, || {
+        self.0.selected.replace_if(&self.path(app), bytes, || {
             transaction.verify(self).is_ok() && claim.verify()
         })?;
         self.0
@@ -466,24 +449,14 @@ impl DeploymentRecords {
         restored: crate::catalog::routes::RestoredSet<'_>,
     ) -> Result<(), RecordError> {
         let owner = restored.owner(self)?;
-        let _transaction = self.transaction()?;
+        let transaction = self.transaction()?;
         let mut obsolete = Vec::new();
-        for path in self.0.selected.entries()? {
-            if !path
-                .extension()
-                .is_some_and(|extension| extension == "json")
-            {
-                continue;
-            }
-            let selection = self.read(&path)?;
-            let app = &selection.receipt.policy().name;
-            if selection.owner != owner {
-                return Err(RecordError::Identity(app.clone()));
-            }
-            if !restored.contains(app) {
+        transaction.visit_selections(Some(owner), |path, receipt| {
+            if !restored.contains(&receipt.policy().name) {
                 obsolete.push(path);
             }
-        }
+            Ok(())
+        })?;
         for path in obsolete {
             self.0.selected.remove(&path)?;
         }
@@ -547,21 +520,13 @@ impl SelectionRead<'_> {
             return Err(RecordError::Identity(app.into()));
         }
         let records = self.transaction.records()?;
-        let selection = match records.read(&records.path(app)) {
-            Err(RecordError::Protection(protected::PrivateFileError::Missing(_))) => {
-                return Err(RecordError::Missing(app.to_owned()))
-            }
-            result => result?,
-        };
-        if selection.owner != self.owner || selection.receipt.policy().name != app {
-            return Err(RecordError::Identity(app.to_owned()));
-        }
-        let template = selection.receipt.template();
+        let receipt = self.transaction.current(self.owner, app)?;
+        let template = receipt.template();
         let proof = records
             .0
             .authority
             .selected(&template)
             .map_err(|_| RecordError::Identity(app.to_owned()))?;
-        Ok((selection.receipt, template, proof))
+        Ok((receipt, template, proof))
     }
 }

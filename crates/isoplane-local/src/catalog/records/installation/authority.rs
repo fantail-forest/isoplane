@@ -75,6 +75,67 @@ pub(crate) struct Transaction<'a> {
 }
 
 impl Transaction<'_> {
+    /// Return only a receipt belonging to this application and owner.
+    pub(super) fn current(&self, owner: &str, app: &str) -> Result<DeploymentReceipt, RecordError> {
+        let path = self.records.path(app);
+        let selection = match self.read(&path, Some(owner)) {
+            Err(RecordError::Protection(protected::PrivateFileError::Missing(file)))
+                if file == path =>
+            {
+                return Err(RecordError::Missing(app.to_owned()));
+            }
+            result => result?,
+        };
+        if selection.receipt.policy().name != app {
+            return Err(RecordError::Identity(app.to_owned()));
+        }
+        Ok(selection.receipt)
+    }
+
+    /// Startup supplies its owner. Collection learns it from the first
+    /// selection. Both must see a complete inventory for a single owner.
+    pub(super) fn visit_selections(
+        &self,
+        owner: Option<&str>,
+        mut visit: impl FnMut(PathBuf, DeploymentReceipt) -> Result<(), RecordError>,
+    ) -> Result<(), RecordError> {
+        let mut observed = None;
+        for path in self.records.0.selected.entries()? {
+            if path
+                .extension()
+                .is_some_and(|ext| ext == SELECTION_EXTENSION)
+            {
+                let selection = self.read(&path, owner.or(observed.as_deref()))?;
+                observed = Some(selection.owner);
+                visit(path, selection.receipt)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn read(&self, path: &Path, owner: Option<&str>) -> Result<Selection, RecordError> {
+        let bytes = self
+            .records
+            .0
+            .selected
+            .read(path, MAX_SELECTION_BYTES + 1)?;
+        if bytes.len() > MAX_SELECTION_BYTES {
+            return Err(RecordError::TooLarge(path.to_owned()));
+        }
+        let selection: Selection =
+            serde_json::from_slice(&bytes).map_err(|source| RecordError::Record {
+                path: path.to_owned(),
+                source,
+            })?;
+        self.records.validate(&selection, path)?;
+        if owner.is_some_and(|expected| selection.owner != expected) {
+            return Err(RecordError::Identity(
+                selection.receipt.policy().name.clone(),
+            ));
+        }
+        Ok(selection)
+    }
+
     /// Use the installation that holds the transaction. A caller
     /// cannot acquire a pin from another installation through it.
     pub(super) fn records(&self) -> Result<&DeploymentRecords, RecordError> {

@@ -47,23 +47,12 @@ impl Transaction<'_> {
         let records = self.records()?;
         records.flush_selections()?;
         let mut keys = HashSet::new();
-        let mut owner = None;
-        for path in records.0.selected.entries()? {
-            if !path.extension().is_some_and(|ext| ext == "json") {
-                continue;
+        self.visit_selections(None, |_, receipt| {
+            if !keys.insert(receipt.locator().clone()) {
+                return Err(RecordError::Identity(receipt.policy().name.clone()));
             }
-            let selection = records.read(&path)?;
-            let app = &selection.receipt.policy().name;
-            let receipt = &selection.receipt;
-            if owner
-                .as_ref()
-                .is_some_and(|expected| expected != &selection.owner)
-                || !keys.insert(receipt.locator().clone())
-            {
-                return Err(RecordError::Identity(app.clone()));
-            }
-            owner = Some(selection.owner);
-        }
+            Ok(())
+        })?;
         self.verify(records)?;
         Ok(keys)
     }

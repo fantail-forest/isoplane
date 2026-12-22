@@ -48,8 +48,8 @@ pub enum PublicationError {
     /// The requested host set is empty, malformed or contains a duplicate.
     #[error("invalid or repeated deployment hosts")]
     InvalidHosts,
-    /// The requested deployment is unavailable for registration.
-    #[error("deployment has no active registration")]
+    /// The registration or a selection required for confirmation is absent.
+    #[error("missing deployment registration or selection")]
     Missing,
     /// The offered receipt, registration or pin is no longer current.
     #[error("registration or publication no longer current")]
