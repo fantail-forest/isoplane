@@ -52,7 +52,7 @@ impl InvocationCompletion {
             return;
         };
         failure.select(&owner);
-        self.respond(slot, dispatch, failure.reply(&owner));
+        owner.respond(slot, failure.reply(&owner));
     }
 
     /// Teardown of an instance already chosen for disposal needs no

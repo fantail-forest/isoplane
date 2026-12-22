@@ -1,7 +1,7 @@
 use isoplane_contracts::identity::DispatchId;
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::{Completion, ReplyEnd};
+use isoplane_sandbox::wasm_sandbox::{Completion, ReplyEnd, ReplyOutput};
 
 use super::{
     BoundaryAction, InvocationCompletion, InvocationOwner, InvocationReply, TerminalReason,
@@ -79,35 +79,6 @@ impl InvocationCompletion {
         }
     }
 
-    pub(super) fn respond(
-        &self,
-        slot: &SettlementLease<'_>,
-        did: DispatchId,
-        result: InvocationReply,
-    ) {
-        let Some(owner) = slot.owner(did) else {
-            return;
-        };
-        owner.select_result(&result);
-        let stream = slot
-            .scopes()
-            .dispatch(did)
-            .and_then(|dispatch| dispatch.reply_for(owner.accounting.invocation()?));
-        let stream = stream.filter(|stream| stream.has_started());
-        // Record a failure before settlement can make a bodyless reply
-        // final. Only the successful end belongs to the reply handoff.
-        let end = match (stream, &result.trap) {
-            (Some(stream), Some(error)) => {
-                stream.fail(error.clone());
-                None
-            }
-            (stream, _) => stream,
-        };
-        if let Some(sender) = slot.claim_response(&owner) {
-            owner.handoff(super::ReplyHandoff::new(sender, result, end));
-        }
-    }
-
     /// Answers a dispatch whose response the front end has ended: its client
     /// went away, its transport failed, or it sent a head that has no body.
     /// A bodyless response settles successfully without cancelling guest work.
@@ -152,7 +123,7 @@ impl InvocationCompletion {
                     owner.result(502, vec![], vec![], Completion::Trapped, Some(error))
                 }
             };
-            self.respond(slot, did, result);
+            owner.respond(slot, result);
             // The front end may send the settled reply while guest cleanup continues.
             drop(stream.settlement());
         }
@@ -174,6 +145,58 @@ impl InvocationCompletion {
                 None
             }
             Some(Completion::Trapped | Completion::BudgetKill | Completion::BudgetExit) => None,
+        }
+    }
+}
+
+impl InvocationOwner {
+    /// Buffered calls take the available bytes. With a live transport an
+    /// open stream owns its own handoff and keeps the dispatch parked.
+    pub(super) fn deliver_output(
+        self: &Arc<Self>,
+        slot: &SettlementLease<'_>,
+        output: ReplyOutput,
+    ) -> bool {
+        let (streaming, head, body) = match output {
+            ReplyOutput::Empty => (
+                false,
+                isoplane_contracts::streams::ReplyHead {
+                    status: 204,
+                    headers: Vec::new(),
+                },
+                bytes::Bytes::new(),
+            ),
+            ReplyOutput::Buffered(head, body) => (false, head, body),
+            ReplyOutput::Streaming(None) => return true,
+            ReplyOutput::Streaming(Some((head, body))) => (true, head, body),
+        };
+        self.respond(
+            slot,
+            self.result(head.status, head.headers, body, Completion::Done, None),
+        );
+        streaming
+    }
+
+    /// Use the owner selected by this turn. Consuming the responder
+    /// requires the same owner to still be attached to the instance.
+    pub(super) fn respond(self: &Arc<Self>, slot: &SettlementLease<'_>, result: InvocationReply) {
+        self.select_result(&result);
+        let stream = slot
+            .scopes()
+            .dispatch(self.dispatch_id())
+            .and_then(|dispatch| dispatch.reply_for(self.accounting.invocation()?));
+        let stream = stream.filter(|stream| stream.has_started());
+        // Record a failure before settlement can make a bodyless reply
+        // final. Only the successful end belongs to the reply handoff.
+        let end = match (stream, &result.trap) {
+            (Some(stream), Some(error)) => {
+                stream.fail(error.clone());
+                None
+            }
+            (stream, _) => stream,
+        };
+        if let Some(sender) = slot.claim_response(self) {
+            self.handoff(super::ReplyHandoff::new(sender, result, end));
         }
     }
 }

@@ -56,37 +56,26 @@ impl InvocationCompletion {
     ) -> BoundaryAction {
         let entry = &owner.entry;
         let did = owner.dispatch_id();
-        if slot
-            .scopes()
-            .dispatch(did)
-            .is_some_and(|dispatch| dispatch.cancellation_requested())
-        {
+        let dispatch = slot.scopes().dispatch(did);
+        let cancelling = || {
+            dispatch
+                .as_ref()
+                .is_some_and(|scope| scope.cancellation_requested())
+        };
+        if cancelling() {
             self.cancellation.arm(&slot.grace_target(owner));
         }
-        // A latched trap becomes a trap here, before the guest proceeds as
-        // though the import had succeeded. An exit is left alone: its
-        // latched code is almost always a poisoned import the guest ignored
-        // on its way out, and its slot is consistent.
-        let latched = slot.scopes().take_trap();
-        let mut latched_msg = None;
-        // What the response boundary below is told the slice did. A latched
-        // trap has already cost the slice its instance, so a response the
-        // front end ended cannot finish the dispatch as though it remained.
-        let slice_completion = match latched {
-            Some(code)
-                if matches!(
-                    out.completion,
-                    Completion::Done
-                        | Completion::Cancelled
-                        | Completion::Failed
-                        | Completion::Parked
-                ) =>
-            {
+        // An import fault overrides an ordinary return. An exit in grace
+        // already has a budget outcome and leaves a reusable instance.
+        let (slice_completion, import_fault) = match (out.completion, slot.scopes().take_trap()) {
+            (
+                Completion::Done | Completion::Cancelled | Completion::Failed | Completion::Parked,
+                Some(code),
+            ) => {
                 owner.host_trap(code);
-                latched_msg = Some(format!("{code:?}"));
-                Completion::Trapped
+                (Completion::Trapped, Some(code))
             }
-            _ => out.completion,
+            (completion, _) => (completion, None),
         };
         // A dispatch completes only with a response it created. Several
         // dispatches can share this instance's handle table, so one that names
@@ -106,24 +95,20 @@ impl InvocationCompletion {
             _ => slice_completion,
         };
 
-        let closed_response = slot
-            .scopes()
-            .dispatch(did)
-            .filter(|dispatch| dispatch.has_reply())
-            .and_then(|_| slot.scopes().streams().finished_stream(did));
-        let completion = if slice_completion == Completion::Cancelled
-            && !slot
-                .scopes()
-                .dispatch(did)
-                .is_some_and(|dispatch| dispatch.cancellation_requested())
-        {
-            Completion::Failed
-        } else if slice_completion == Completion::Parked && closed_response.is_some() {
-            Completion::Done
+        let attached = dispatch.as_ref().is_some_and(|scope| scope.has_reply());
+        let closed_response = if attached {
+            slot.scopes().streams().finished_stream(did)
         } else {
-            slice_completion
+            None
         };
-
+        let completion = match slice_completion {
+            Completion::Cancelled if !cancelling() => Completion::Failed,
+            Completion::Parked if closed_response.is_some() => Completion::Done,
+            completion => completion,
+        };
+        // A pending disconnect can close the dispatch below. Do not retain
+        // the scope through teardown or cache cancellation across that call.
+        drop(dispatch);
         if let Some(action) = self.end_stream_at_boundary(slot, did, Some(slice_completion)) {
             return action;
         }
@@ -147,46 +132,15 @@ impl InvocationCompletion {
                     (500, "request_failed")
                 };
                 let result = owner.result(status, vec![], vec![], completion, Some(reason.into()));
-                self.respond(slot, did, result);
+                owner.respond(slot, result);
                 false
             }
             Completion::Done => {
-                // Open response handles retain the active dispatch. A streaming
-                // caller consumes the transport; buffered callers keep their
-                // existing snapshot reply semantics.
-                let response_handle = response_handle.or(closed_response);
-                let streams = slot
-                    .scopes()
-                    .dispatch(did)
-                    .is_some_and(|dispatch| dispatch.has_reply());
-                use isoplane_sandbox::wasm_sandbox::ReplyOutput;
-                let (streaming_open, reply) = match slot
+                let output = slot
                     .scopes()
                     .streams()
-                    .collect_reply(response_handle, streams)
-                {
-                    ReplyOutput::Empty => (
-                        false,
-                        Some((
-                            isoplane_contracts::streams::ReplyHead {
-                                status: 204,
-                                headers: Vec::new(),
-                            },
-                            bytes::Bytes::new(),
-                        )),
-                    ),
-                    ReplyOutput::Buffered(head, body) => (false, Some((head, body))),
-                    ReplyOutput::Streaming(initial) => (true, initial),
-                };
-                if let Some((head, body)) = reply {
-                    self.respond(
-                        slot,
-                        did,
-                        owner.result(head.status, head.headers, body, completion, None),
-                    );
-                }
-
-                streaming_open
+                    .collect_reply(response_handle.or(closed_response), attached);
+                owner.deliver_output(slot, output)
             }
             // The dispatch still fails with `budget_exceeded`, but nothing was
             // killed: the instance stays warm, and the breaker records neither
@@ -206,7 +160,7 @@ impl InvocationCompletion {
                 );
                 let result =
                     owner.result(503, vec![], msg.clone().into_bytes(), completion, Some(msg));
-                self.respond(slot, did, result);
+                owner.respond(slot, result);
                 false
             }
             Completion::Trapped | Completion::BudgetKill => {
@@ -228,7 +182,7 @@ impl InvocationCompletion {
                             code.to_owned()
                         }
                     })
-                    .or_else(|| latched_msg.map(|c| format!("capability_violation: {c}")))
+                    .or_else(|| import_fault.map(|code| format!("capability_violation: {code:?}")))
                     .unwrap_or_else(|| "trap".into());
                 let status = if killed { 503 } else { 500 };
                 let result = owner.result(
@@ -238,7 +192,7 @@ impl InvocationCompletion {
                     completion,
                     Some(msg),
                 );
-                self.respond(slot, did, result);
+                owner.respond(slot, result);
                 false
             }
         };
