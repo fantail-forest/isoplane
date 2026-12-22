@@ -6,14 +6,10 @@ use crate::wasm_sandbox::{
         ApplicationInitialization, CaptureError, InitializationStep, InitializationTurn,
         PreparationId,
     },
-    image::{
-        capture::{CaptureBasis, CaptureState},
-        format::PreparedIdentity,
-        TemplateImage,
-    },
+    image::{CaptureBasis, CaptureState, TemplateImage},
     platform::{InitializationPlatform, Services},
     runtime::StoreRuntime,
-    Completion, ExecutionLimit, GuestTrap, SliceReport,
+    Completion, ExecutionLimit, GuestTrap, PreparedIdentity, SliceReport,
 };
 use std::sync::Arc;
 

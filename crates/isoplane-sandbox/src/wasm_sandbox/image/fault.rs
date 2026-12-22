@@ -3,17 +3,17 @@ use std::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Or
 use std::sync::{Mutex, OnceLock};
 
 /// A range whose failed page-ins read as zeros and are recorded, until dropped.
-pub(crate) struct Watch(&'static Slot);
+pub(super) struct Watch(&'static Slot);
 
 /// What the owner of a watched range may do with a page mapped over a failed one.
 #[derive(Clone, Copy)]
-pub(crate) enum Access {
+pub(super) enum Access {
     Read,
     ReadWrite,
 }
 
 impl Watch {
-    pub(crate) fn new(range: Range<usize>, access: Access) -> std::io::Result<Self> {
+    pub(super) fn new(range: Range<usize>, access: Access) -> std::io::Result<Self> {
         install()?;
         let slot = acquire();
         slot.publish(range, matches!(access, Access::ReadWrite));
@@ -21,7 +21,7 @@ impl Watch {
     }
 
     /// Whether a page-in inside the range failed since the watch began.
-    pub(crate) fn faulted(&self) -> bool {
+    pub(super) fn faulted(&self) -> bool {
         self.0.faulted.load(Ordering::Acquire)
     }
 }
@@ -41,7 +41,7 @@ impl Drop for Watch {
 /// handler sees only the faults wasmtime passes on. Installed after, it would
 /// run first and contain a watched fault that wasmtime should have turned
 /// into a guest trap.
-pub(crate) fn install() -> std::io::Result<()> {
+pub(in crate::wasm_sandbox) fn install() -> std::io::Result<()> {
     static INSTALLED: OnceLock<Result<(), i32>> = OnceLock::new();
     let installed = *INSTALLED.get_or_init(|| {
         // SAFETY: sysconf has no preconditions.

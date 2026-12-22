@@ -112,15 +112,16 @@ impl TemplateImage {
         };
         let memory = instance.memory();
         let memory_ranges =
-            super::residency::present_ranges(memory.as_ptr() as usize, memory.len())
+            super::super::residency::present_ranges(memory.as_ptr() as usize, memory.len())
                 .map_err(|error| PreparedError::Engine(error.into()))?;
         let mut prefetch = Vec::new();
         if base.is_none() {
             let native_range = self.inner.module().image_range();
             let native_address = native_range.start as usize;
             let native_length = native_range.end as usize - native_address;
-            let native_ranges = super::residency::present_ranges(native_address, native_length)
-                .map_err(|error| PreparedError::Engine(error.into()))?;
+            let native_ranges =
+                super::super::residency::present_ranges(native_address, native_length)
+                    .map_err(|error| PreparedError::Engine(error.into()))?;
             prefetch.extend(native_ranges.into_iter().map(|range| ReadAhead {
                 payload: PreparedPayload::Native,
                 offset_bytes: range.start,

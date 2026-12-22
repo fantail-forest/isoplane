@@ -8,7 +8,7 @@ const SWAPPED: u64 = 1 << 62;
 const FILE_OR_SHARED: u64 = 1 << 61;
 
 /// Resident pages of any kind.
-pub(crate) fn present(entry: u64) -> bool {
+pub(super) fn present(entry: u64) -> bool {
     entry & PRESENT != 0
 }
 
@@ -16,14 +16,27 @@ pub(crate) fn present(entry: u64) -> bool {
 /// private file mapping these are exactly the pages written since mapping;
 /// every other page still reads from the file.
 #[cfg(any(test, feature = "test-util"))]
-pub(crate) fn private_copy(entry: u64) -> bool {
+fn private_copy(entry: u64) -> bool {
     entry & SWAPPED != 0 || (entry & PRESENT != 0 && entry & FILE_OR_SHARED == 0)
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl super::super::TemplateImage {
+    /// Only a private file mapping identifies unchanged pages by their backing.
+    pub(in crate::wasm_sandbox) fn changed_ranges(
+        &self,
+        memory: &[u8],
+    ) -> io::Result<Option<Vec<Range<u64>>>> {
+        self.supports_reservation()
+            .then(|| ranges(memory.as_ptr() as usize, memory.len(), private_copy))
+            .transpose()
+    }
 }
 
 /// Byte ranges of the mapping at `address` whose page entries satisfy `select`,
 /// relative to `address` and clipped to `length_bytes`. Reading the entries
 /// faults nothing in.
-pub(crate) fn ranges(
+pub(super) fn ranges(
     address: usize,
     length_bytes: usize,
     select: fn(u64) -> bool,

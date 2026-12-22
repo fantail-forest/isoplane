@@ -10,7 +10,7 @@ use crate::wasm_sandbox::{
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{
     entry::{Entry, SliceExecutor},
-    image::state::CapturedState,
+    image::CapturedState,
     RemainingBudget, SliceReport,
 };
 #[cfg(any(test, feature = "test-util"))]
@@ -154,7 +154,7 @@ impl PrivateStore {
     }
 
     /// Whether the guest supplies a separate runtime stage.
-    pub fn has_initialize_runtime(&self) -> bool {
+    pub(super) fn has_initialize_runtime(&self) -> bool {
         self.mapping.has_runtime_initializer()
     }
 

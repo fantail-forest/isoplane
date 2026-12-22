@@ -1,6 +1,6 @@
 use super::*;
 use crate::wasm_sandbox::{
-    image::format::{PreparedIdentity, PreparedTemplate},
+    image::{PreparedIdentity, PreparedTemplate},
     platform::InstancePlatform,
     Completion, RemainingBudget, RestoredImage, SandboxProfile,
 };

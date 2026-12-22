@@ -5,7 +5,7 @@ use super::{
     SliceExecutor, SliceReport,
 };
 #[cfg(any(test, feature = "test-util"))]
-use crate::wasm_sandbox::{image::state::CapturedState, store::StoreBackend};
+use crate::wasm_sandbox::{image::CapturedState, store::StoreBackend};
 use isoplane_contracts::guest::{invocation::GuestDispatch, result::ResultRecord};
 use isoplane_contracts::identity::DispatchId;
 

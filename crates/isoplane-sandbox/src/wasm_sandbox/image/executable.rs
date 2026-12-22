@@ -18,7 +18,7 @@ impl TemplateImage {
 
     pub(in crate::wasm_sandbox) fn inspect(
         runtime: &crate::wasm_sandbox::runtime::StoreRuntime,
-        native: Arc<super::format::native::LinkedModule>,
+        native: Arc<super::LinkedModule>,
         hash: ModuleHash,
         exports: &crate::wasm_sandbox::admission::CaptureExports,
     ) -> Result<TemplateImage> {

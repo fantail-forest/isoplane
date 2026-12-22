@@ -2,7 +2,7 @@
 //! the evidence for selection and keep any required storage alive.
 use super::WasmSandbox;
 use crate::wasm_sandbox::{
-    image::format::ImageReader, CaptureOutput, ImageSelection, PreparedError, PreparedIdentity,
+    image::ImageReader, CaptureOutput, ImageSelection, PreparedError, PreparedIdentity,
     PreparedTemplate, ReadAhead, RestoredImage,
 };
 use std::path::Path;

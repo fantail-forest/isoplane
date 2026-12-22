@@ -2,7 +2,7 @@
 //! Cache selection, metadata and the compiler all use this exact input.
 mod workers;
 use super::{StoreRuntime, WasmSandbox};
-use crate::wasm_sandbox::image::format::native::NativeIndex;
+use crate::wasm_sandbox::image::NativeIndex;
 use crate::wasm_sandbox::{
     admission::CaptureExports, image::TemplateImage, AdmittedModule, ModuleHash, ModulePurpose,
     PreparedError,

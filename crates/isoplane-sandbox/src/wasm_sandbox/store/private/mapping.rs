@@ -1,7 +1,7 @@
 //! Keep the native store private from instantiation through capture.
 //! Dropping the guest exports leaves only the operations needed by the codec.
 use super::{GuestInterface, LiveMapping, MappedMemory, MappedState, StoreState, TemplateImage};
-use crate::wasm_sandbox::image::state::CapturedState;
+use crate::wasm_sandbox::image::CapturedState;
 #[cfg(target_os = "linux")]
 use anyhow::Context;
 use anyhow::Result;

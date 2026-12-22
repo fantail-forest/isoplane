@@ -7,7 +7,7 @@ use crate::wasm_sandbox::{
         ModuleProfile, ModulePurpose,
     },
     image::TemplateImage,
-    BaselineImage, BaselineRequest, ModuleHash, PreparedIdentity, WasmSandbox,
+    BaselineImage, BaselineRequest, ModuleHash, PreparedIdentity, RuntimeImage, WasmSandbox,
 };
 use isoplane_contracts::capacity::{InitializationLimits, InitializationReservation};
 use std::{path::PathBuf, sync::Arc, time::Instant};
@@ -128,13 +128,10 @@ impl WasmSandbox {
         let result = self
             .capture(store, &input.directory)
             .and_then(|verified| {
-                verified.baseline(
-                    self,
-                    input.identity,
-                    input.started,
-                    spent_ns,
-                    input.compiled,
-                )
+                let (product, template) =
+                    verified.encode(input.started, spent_ns, input.compiled)?;
+                let baseline = RuntimeImage::verified(self.clone(), template, input.identity)?;
+                Ok(BaselineImage { baseline, product })
             })
             .map_err(|error| CaptureError::Verification(Box::new(error)))?;
         if cancel.is_cancelled() {

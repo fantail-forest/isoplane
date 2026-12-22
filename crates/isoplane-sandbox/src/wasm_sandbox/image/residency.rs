@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod linux;
 use std::io;
 use std::ops::Range;
 
@@ -9,11 +11,7 @@ use std::ops::Range;
 pub(super) fn present_ranges(address: usize, length_bytes: usize) -> io::Result<Vec<Range<u64>>> {
     #[cfg(target_os = "linux")]
     {
-        crate::wasm_sandbox::image::pages::ranges(
-            address,
-            length_bytes,
-            crate::wasm_sandbox::image::pages::present,
-        )
+        linux::ranges(address, length_bytes, linux::present)
     }
     #[cfg(not(target_os = "linux"))]
     {

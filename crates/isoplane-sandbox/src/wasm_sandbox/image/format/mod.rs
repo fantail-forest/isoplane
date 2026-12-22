@@ -1,10 +1,10 @@
 mod files;
 mod layer;
 pub(super) use layer::LayerKind;
-pub(crate) mod native;
+mod native;
+pub(in crate::wasm_sandbox) use native::{LinkedModule, NativeIndex};
 mod prefetch;
 pub(super) use prefetch::WorkingSet;
-mod residency;
 mod restore;
 pub(in crate::wasm_sandbox) use restore::ImageReader;
 pub use restore::ImageSelection;

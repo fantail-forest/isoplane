@@ -4,7 +4,7 @@ use super::{
     admission,
     entry::watchdog::Watchdog,
     guest,
-    image::format::native::{LinkedModule, NativeIndex},
+    image::{LinkedModule, NativeIndex},
     platform::PlatformAbstractionLayer,
     store::context::StoreState,
     GuestFiles, SandboxProfile,
@@ -121,7 +121,7 @@ impl WasmSandbox {
     pub fn new(cfg: SandboxProfile) -> Result<Self, SandboxStartError> {
         // Wasmtime chains to the pre-existing handler for faults it does not claim.
         #[cfg(target_os = "linux")]
-        super::image::fault::install().map_err(|source| SandboxStartError::Platform {
+        super::image::install_fault_handler().map_err(|source| SandboxStartError::Platform {
             operation: "installing the image fault handler",
             source,
         })?;

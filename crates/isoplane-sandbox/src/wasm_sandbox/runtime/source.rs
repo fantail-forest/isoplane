@@ -3,7 +3,7 @@ use crate::wasm_sandbox::{
     api::{CaptureError, ModuleInput, ModuleProfile, ModulePurpose},
     SandboxProfile, WasmSandbox,
 };
-use crate::wasm_sandbox::{CaptureOutput, PreparedIdentity, RestoredImage, VerifiedCapture};
+use crate::wasm_sandbox::{CaptureOutput, PreparedIdentity, RestoredImage};
 use std::sync::Arc;
 
 /// The only code and filesystem visible to runtime initialization.
@@ -144,7 +144,7 @@ impl RuntimeImage {
         Self::verified(engine, restored, identity)
     }
 
-    fn verified(
+    pub(super) fn verified(
         engine: Arc<WasmSandbox>,
         restored: RestoredImage,
         identity: PreparedIdentity,
@@ -165,22 +165,5 @@ impl RuntimeImage {
     }
     pub fn restored(&self) -> &RestoredImage {
         &self.restored
-    }
-}
-
-impl VerifiedCapture {
-    /// Bind the encoded result to the checked runtime identity. The live
-    /// initialization store has already been consumed by the sandbox.
-    pub(in crate::wasm_sandbox) fn baseline(
-        self,
-        engine: &Arc<WasmSandbox>,
-        identity: PreparedIdentity,
-        started: std::time::Instant,
-        spent_ns: u64,
-        compiled: bool,
-    ) -> Result<BaselineImage, CaptureError> {
-        let (product, template) = self.encode(started, spent_ns, compiled)?;
-        let baseline = RuntimeImage::verified(engine.clone(), template, identity)?;
-        Ok(BaselineImage { baseline, product })
     }
 }

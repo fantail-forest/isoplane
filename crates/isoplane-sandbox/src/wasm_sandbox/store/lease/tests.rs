@@ -37,7 +37,7 @@ fn guest(marker: i32) -> Vec<u8> {
 
 #[test]
 fn a_reload_that_yields_a_different_template_is_refused() {
-    use crate::wasm_sandbox::image::format::PreparedIdentity;
+    use crate::wasm_sandbox::image::PreparedIdentity;
     let engine = Arc::new(
         WasmSandbox::new(SandboxProfile {
             max_instances: 2,

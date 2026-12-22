@@ -1,29 +1,41 @@
 //! Immutable template state, native code and verified image mappings.
-pub(super) mod capture;
+mod application;
+mod capture;
 // Standalone checkpoint exercises never run during serving or reclamation.
 #[cfg(any(test, feature = "test-util"))]
 pub mod checkpoint;
 mod executable;
 #[cfg(target_os = "linux")]
-pub(super) mod fault;
-pub(super) mod format;
+mod fault;
+mod format;
 mod mapping;
-pub(super) use mapping::{ImageResources, MappedState};
 mod memory;
-#[cfg(target_os = "linux")]
-pub(super) mod pages;
-pub(super) mod state;
+mod residency;
+mod state;
 
+pub use application::ApplicationCapture;
+pub(super) use application::ApplicationSource;
+pub(super) use capture::{CaptureBasis, CaptureState};
+pub use capture::{CaptureOutput, PreparationStatistics, VerifiedCapture};
+#[cfg(target_os = "linux")]
+pub(super) use fault::install as install_fault_handler;
+pub use format::{
+    ImageMismatch, ImageSelection, NativeLoad, PreparedError, PreparedIdentity, PreparedPayload,
+    PreparedTemplate, ReadAhead,
+};
+pub(super) use format::{ImageReader, LinkedModule, NativeIndex};
+pub(super) use mapping::{ImageResources, MappedState};
 pub use memory::MemoryLayer;
 #[cfg(any(test, feature = "test-util"))]
 pub use memory::IMAGE_PAGE_BYTES;
+pub use state::CapturedState;
+#[cfg(any(test, feature = "test-util"))]
+pub use state::{GlobalValue, SnapshotError};
 use std::sync::Arc;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use wasmtime::Module;
-
-use crate::wasm_sandbox::image::state::GlobalValue;
 
 /// An exported mutable global and the value its template holds.
 #[derive(Clone, Serialize, Deserialize)]
@@ -31,7 +43,7 @@ struct TemplateGlobal {
     /// The global's export name.
     name: String,
     /// The value an instance of the template starts with.
-    value: GlobalValue,
+    value: state::GlobalValue,
 }
 
 /// An exported table and its size once the template is instantiated.
@@ -150,9 +162,9 @@ struct ImageBacking {
     filesystem: crate::wasm_sandbox::filesystem::GuestFileSystem,
     /// The compiled module. Prepared templates with the same native payload
     /// share one, and holding it keeps its engine's index entry alive.
-    native: Arc<crate::wasm_sandbox::image::format::native::LinkedModule>,
+    native: Arc<LinkedModule>,
     /// Restored stores share this post-initialization memory image.
-    image: Arc<crate::wasm_sandbox::image::MemoryLayer>,
+    image: Arc<MemoryLayer>,
     memory_pages: u32,
     prepared_resources: isoplane_contracts::guest::native_io::PreparedResources,
     /// Exported mutable globals in module index order, with their template
@@ -299,7 +311,7 @@ impl TemplateImage {
         self.inner.fail_storage();
     }
 
-    pub(super) fn same_backing(&self, other: &TemplateImage) -> bool {
+    fn same_backing(&self, other: &TemplateImage) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
@@ -316,7 +328,7 @@ impl TemplateImage {
 
     /// The pre-initialised linear memory, shared rather than copied.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn memory_image_arc(&self) -> Arc<crate::wasm_sandbox::image::MemoryLayer> {
+    pub fn memory_image_arc(&self) -> Arc<MemoryLayer> {
         Arc::clone(&self.inner.image)
     }
 
@@ -339,4 +351,3 @@ impl TemplateImage {
 mod publication;
 pub(super) use publication::PublishedImage;
 pub use publication::{ImageSource, ReloadedTemplateDiffers};
-pub(super) mod application;

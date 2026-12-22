@@ -48,13 +48,9 @@ pub use store::{
 
 // Immutable inputs, captured output and storage contracts.
 pub use image::{
-    application::ApplicationCapture,
-    capture::{CaptureOutput, PreparationStatistics, VerifiedCapture},
-    format::{
-        ImageMismatch, ImageSelection, NativeLoad, PreparedError, PreparedIdentity,
-        PreparedPayload, PreparedTemplate, ReadAhead,
-    },
-    ImageSource, ModuleHash, RestoredImage,
+    ApplicationCapture, CaptureOutput, ImageMismatch, ImageSelection, ImageSource, ModuleHash,
+    NativeLoad, PreparationStatistics, PreparedError, PreparedIdentity, PreparedPayload,
+    PreparedTemplate, ReadAhead, RestoredImage, VerifiedCapture,
 };
 
 // Host policies and opaque handles for engine callbacks.
@@ -215,7 +211,7 @@ impl WasmSandbox {
         &self,
         store: InstanceStore<Initializing>,
         storage: &std::path::Path,
-    ) -> Result<image::capture::VerifiedCapture, api::CaptureError> {
+    ) -> Result<VerifiedCapture, api::CaptureError> {
         let state = store.into_capture_state(self.stores())?;
         image::TemplateImage::capture(state, self.image_reader(), storage, |image, limit| {
             let mapping = image.map(self.stores(), |runtime, _| Ok(runtime.verification(limit)))?;

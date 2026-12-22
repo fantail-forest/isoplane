@@ -3,8 +3,8 @@
 //! or private content belongs in a runtime baseline or a compilation key.
 use super::{BaselineRequest, RuntimeImage, RuntimeSource, WasmSandbox};
 use crate::wasm_sandbox::{
-    api::InitializationSettings, image::application::ApplicationSource, CaptureError, GuestFiles,
-    ModuleInput, ModuleProfile, ModulePurpose, PreparationNetwork, PreparedIdentity, RestoredImage,
+    api::InitializationSettings, image::ApplicationSource, CaptureError, GuestFiles, ModuleInput,
+    ModuleProfile, ModulePurpose, PreparationNetwork, PreparedIdentity, RestoredImage,
     SandboxProfile,
 };
 use isoplane_contracts::{

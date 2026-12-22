@@ -1,7 +1,7 @@
 //! Inspection, snapshot exercises and custom store implementations for tests.
 use super::{reservation::ReservedMapping, PrivateStore};
 use crate::wasm_sandbox::{
-    entry::SliceExecutor, image::state::CapturedState, Completion, RemainingBudget, SliceEntry,
+    entry::SliceExecutor, image::CapturedState, Completion, RemainingBudget, SliceEntry,
     SliceReport,
 };
 use anyhow::Result;
@@ -124,19 +124,11 @@ impl StoreBackend for PrivateStore {
     }
 
     fn changed_ranges(&mut self) -> Option<Vec<std::ops::Range<u64>>> {
-        // A layered template maps its memory privately from the layer file, so
-        // a page the guest never wrote still reads the template.
         #[cfg(target_os = "linux")]
-        if self.mapping.pages.template().supports_reservation() {
-            let memory = self.mapping.pages.memory();
-            let address = memory.as_ptr() as usize;
-            let length_bytes = memory.len();
-            match crate::wasm_sandbox::image::pages::ranges(
-                address,
-                length_bytes,
-                crate::wasm_sandbox::image::pages::private_copy,
-            ) {
-                Ok(ranges) => return Some(ranges),
+        {
+            let pages = &self.mapping.pages;
+            match pages.template().changed_ranges(pages.memory()) {
+                Ok(ranges) => return ranges,
                 Err(error) => tracing::warn!(
                     %error,
                     "reading guest page-table state failed; comparing every page with the template"

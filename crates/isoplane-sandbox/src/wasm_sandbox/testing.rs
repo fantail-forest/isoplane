@@ -10,9 +10,8 @@ pub use super::{
     admission::{ModuleAdmission, ENGINE_FEATURES},
     entry::clock::with_clock_failure,
     image::{
-        checkpoint,
-        state::{CapturedState, GlobalValue, SnapshotError},
-        BackingFault, MemoryLayer, ReloadedTemplateDiffers, TemplateImage, IMAGE_PAGE_BYTES,
+        checkpoint, BackingFault, CapturedState, GlobalValue, MemoryLayer, ReloadedTemplateDiffers,
+        SnapshotError, TemplateImage, IMAGE_PAGE_BYTES,
     },
     network::{ConnectAttempt, SocketOperation, TcpConnector},
     platform::{

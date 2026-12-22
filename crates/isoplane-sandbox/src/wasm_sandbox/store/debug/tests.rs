@@ -1,7 +1,7 @@
 use super::*;
 use crate::wasm_sandbox::api::DEBUG_BUDGET_MS;
 use crate::wasm_sandbox::{
-    image::state::CapturedState, store::inspection::Quiet, Completion, RemainingBudget,
+    image::CapturedState, store::inspection::Quiet, Completion, RemainingBudget,
 };
 use isoplane_contracts::guest::invocation::{DispatchKind, HttpRequest};
 use isoplane_contracts::guest::{invocation::GuestDispatch, result::ResultRecord};
