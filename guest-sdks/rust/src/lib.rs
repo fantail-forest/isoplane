@@ -25,15 +25,8 @@ pub use init::LazyInit;
 pub use isoplane_contracts::guest::result::FutureError;
 
 /// Guest wire types for SDK consumers, including code that drives a
-/// handler directly. The host's dispatch contract is a separate API.
-pub mod isoplane_abi {
-    pub use isoplane_contracts::config;
-    pub use isoplane_contracts::guest::{
-        calls, exports, filesystem, imports, invocation as dispatch, local_debug_header, native_io,
-        pal, result, status, DispatchKind, DispatchRecord, HttpRequest, ResponseHead, ABI_REV,
-        LOCAL_DEBUG_SECTION, PAGE_SIZE, WASM_PAGE_SIZE,
-    };
-}
+/// handler directly.
+pub mod isoplane_abi;
 
 /// Items the `export_*!` macros need to name. Not a stable surface.
 #[doc(hidden)]
