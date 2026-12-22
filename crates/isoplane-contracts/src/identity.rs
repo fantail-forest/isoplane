@@ -324,11 +324,11 @@ impl RegistrationTarget {
     }
 
     fn local(&self, instance: Option<InstanceId>) -> TargetIdentity {
-        TargetIdentity::Local {
+        TargetIdentity(Selection::Local {
             registration: self.address.clone(),
             tier: self.tier,
             instance,
-        }
+        })
     }
 }
 
@@ -408,7 +408,7 @@ impl RoutePin {
     /// Issue one attempt. A retained observation cannot issue another.
     pub fn issue(self, backing: Arc<dyn Send + Sync>) -> InvocationTarget {
         InvocationTarget {
-            identity: TargetIdentity::Placement(Arc::new(self)),
+            identity: TargetIdentity(Selection::Placement(Arc::new(self))),
             backing: Arc::new(LookupBacking {
                 _route: backing,
                 registration: OnceLock::new(),
@@ -419,42 +419,60 @@ impl RoutePin {
 
 /// Attribution without the right to dispatch or a hold on the backing.
 #[derive(Debug, Clone)]
-pub enum TargetIdentity {
-    /// The host already selected a local generation.
+pub struct TargetIdentity(Selection);
+
+// Clones can observe a selection past the end of the request. Keep the
+// owning pointers private so a remaining observer can only borrow a pin.
+#[derive(Debug, Clone)]
+enum Selection {
     Local {
-        /// Exact registration selected before admission.
         registration: Arc<RegistrationIdentity>,
-        /// Host-selected code tier.
         tier: CodeTier,
-        /// Optional resident to which the attempt is confined.
         instance: Option<InstanceId>,
     },
-    /// An adapter still has to bind this route to a runner.
     Placement(Arc<RoutePin>),
 }
 
 impl TargetIdentity {
+    /// The selected generation and code tier, once a runner has been bound.
+    pub fn local_registration(&self) -> Option<(RegistrationId, CodeTier)> {
+        match &self.0 {
+            Selection::Local {
+                registration, tier, ..
+            } => Some((registration.id(), *tier)),
+            Selection::Placement(_) => None,
+        }
+    }
+
+    /// Compare the original placement with the host's grant before binding.
+    pub fn placement(&self) -> Option<&RoutePin> {
+        match &self.0 {
+            Selection::Placement(pin) => Some(pin),
+            Selection::Local { .. } => None,
+        }
+    }
+
     /// The admission key shared across overlapping deployments.
     pub fn application(&self) -> &ApplicationId {
-        match self {
-            TargetIdentity::Local { registration, .. } => &registration.application,
-            TargetIdentity::Placement(pin) => &pin.application,
+        match &self.0 {
+            Selection::Local { registration, .. } => &registration.application,
+            Selection::Placement(pin) => &pin.application,
         }
     }
 
     /// Deployment resolved before the caller waits for admission.
     pub fn revision(&self) -> &Revision {
-        match self {
-            TargetIdentity::Local { registration, .. } => registration.revision(),
-            TargetIdentity::Placement(pin) => &pin.revision,
+        match &self.0 {
+            Selection::Local { registration, .. } => registration.revision(),
+            Selection::Placement(pin) => &pin.revision,
         }
     }
 
     /// An instance constraint rules out redirecting to any other resident.
     pub fn instance(&self) -> Option<InstanceId> {
-        match self {
-            TargetIdentity::Local { instance, .. } => *instance,
-            TargetIdentity::Placement(pin) => pin.instance,
+        match &self.0 {
+            Selection::Local { instance, .. } => *instance,
+            Selection::Placement(pin) => pin.instance,
         }
     }
 }
@@ -504,9 +522,7 @@ impl InvocationTarget {
         runner: &RegistrationTarget,
     ) -> Result<Self, crate::outcome::TerminalReason> {
         use crate::outcome::TerminalReason::EntryRefused;
-        let TargetIdentity::Placement(pin) = &self.identity else {
-            return Err(EntryRefused);
-        };
+        let pin = self.identity.placement().ok_or(EntryRefused)?;
         pin.authorize(grant).map_err(|_| EntryRefused)?;
         if pin.application.owner.as_ref() != runner.tenant() || pin.revision != *runner.revision() {
             return Err(EntryRefused);
@@ -522,8 +538,8 @@ impl InvocationTarget {
 
     /// Only a bound lookup can enter local admission.
     pub fn into_local(self) -> Result<LocalTarget, crate::dispatch::Refusal> {
-        match self.identity {
-            TargetIdentity::Local {
+        match self.identity.0 {
+            Selection::Local {
                 registration,
                 tier,
                 instance,
@@ -533,7 +549,7 @@ impl InvocationTarget {
                 instance,
                 backing: self.backing,
             }),
-            TargetIdentity::Placement(_) => Err(crate::dispatch::Refusal::Forbidden),
+            Selection::Placement(_) => Err(crate::dispatch::Refusal::Forbidden),
         }
     }
 }

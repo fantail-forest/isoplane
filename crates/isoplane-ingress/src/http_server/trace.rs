@@ -78,19 +78,22 @@ impl RequestTrace {
         self.span
             .record("version", target.revision().version.as_str());
         self.target = Some(target.clone());
-        if let TargetIdentity::Local {
-            registration, tier, ..
-        } = target
-        {
+        if let Some((registration, tier)) = target.local_registration() {
             self.span.record("tier", tracing::field::debug(tier));
             self.span
-                .record("registration", tracing::field::debug(registration.id()));
+                .record("registration", tracing::field::debug(registration));
         }
     }
 
     pub(super) fn admission(&self, accepted: bool) {
-        if let (true, Some(TargetIdentity::Local { tier, .. })) = (accepted, &self.target) {
-            self.reports.metrics.note_tier(*tier);
+        if accepted {
+            if let Some((_, tier)) = self
+                .target
+                .as_ref()
+                .and_then(TargetIdentity::local_registration)
+            {
+                self.reports.metrics.note_tier(tier);
+            }
         }
         self.report(HttpPhase::Admission { accepted });
     }

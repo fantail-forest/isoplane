@@ -57,12 +57,11 @@ fn target(engine: &ExecutionEngine, name: &str) -> InvocationTarget {
 }
 
 fn local_id(target: &InvocationTarget) -> isoplane_contracts::identity::RegistrationId {
-    let isoplane_contracts::identity::TargetIdentity::Local { registration, .. } =
-        target.identity()
-    else {
-        panic!("fixture needs a local registration");
-    };
-    registration.id()
+    let (id, _) = target
+        .identity()
+        .local_registration()
+        .expect("fixture needs a local registration");
+    id
 }
 
 fn engine() -> Arc<ExecutionEngine> {
