@@ -221,15 +221,13 @@ pub(crate) struct OperatorInputs {
     pub(crate) applications: Vec<StartupApplication>,
     pub(crate) sdks: InstalledSdks,
     pub(crate) selections: InstalledSelections,
-    pub(crate) candidates: Arc<CandidateInventory>,
+    pub(crate) candidates: CandidateInventory,
+    pub(crate) restoration: RoutePublication<isoplane_local::catalog::StartupRoutes>,
+    pub(crate) commands: RoutePublication,
 }
 
 impl ControlChannel<Restoring> {
-    pub(crate) fn server(
-        inputs: OperatorInputs,
-        lifecycle: Arc<dyn ApplicationLifecycle>,
-        routes: Arc<RoutePublication>,
-    ) -> Self {
+    pub(crate) fn server(inputs: OperatorInputs, lifecycle: Arc<dyn ApplicationLifecycle>) -> Self {
         let installed = Arc::new(Installation {
             owner: inputs.owner,
             sdks: inputs.sdks,
@@ -240,14 +238,14 @@ impl ControlChannel<Restoring> {
                 inputs.memory_ceiling,
                 inputs.candidates,
                 lifecycle.clone(),
-                routes.clone(),
+                inputs.commands,
             ),
             startup: StartupReconciliation::new(
                 installed,
                 inputs.applications,
                 inputs.selections,
                 lifecycle,
-                routes,
+                inputs.restoration,
             ),
         })
     }

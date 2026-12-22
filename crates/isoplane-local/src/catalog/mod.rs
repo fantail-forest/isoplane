@@ -9,7 +9,7 @@ use isoplane_providers::application_metadata_source::{
 #[cfg(any(unix, test, feature = "test-util"))]
 use routes::RouteTable;
 #[cfg(any(unix, test, feature = "test-util"))]
-pub use routes::{RouteError, RoutePublication};
+pub use routes::{LiveRoutes, RouteError, RoutePublication};
 use std::sync::Arc;
 
 /// The project listener owns its entire address. A shared server requires an exact host.
@@ -113,7 +113,7 @@ pub use records::installation::{DaemonLease, OperatorEndpoint, RecordError, MAX_
 #[cfg(unix)]
 pub use routes::publication::{PublicationError, PublicationIntent, PublicationLimit, RouteStatus};
 #[cfg(unix)]
-pub use routes::StartupGuard;
+pub use routes::{HostRoutes, StartupGuard, StartupRoutes};
 
 #[cfg(any(unix, feature = "development"))]
 mod metadata;

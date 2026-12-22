@@ -1,6 +1,6 @@
 //! The publication capability exposes only control operations. Its intent
 //! checks the owner, ordered host names and registration before a route change.
-use super::{RouteError, RoutePublication, RouteTable, StartupGuard};
+use super::{HostRoutes, RouteError, RoutePublication, RouteTable, StartupGuard, StartupRoutes};
 use crate::artifacts::{DeploymentReceipt, RegistrationPin};
 use crate::catalog::RecordError;
 use isoplane_contracts::identity::DeploymentId;
@@ -121,39 +121,35 @@ impl PublicationIntent {
     }
 }
 
-impl RoutePublication {
-    pub(in crate::catalog) fn bind(routes: Arc<RouteTable>) -> Self {
-        Self { routes }
+impl<Role> RoutePublication<Role> {
+    fn new_role(routes: Arc<RouteTable>) -> Self {
+        Self {
+            routes,
+            role: std::marker::PhantomData,
+        }
     }
+}
 
-    #[cfg(test)]
+impl RoutePublication<HostRoutes> {
+    /// Issue the host's writer together with the read side of a new table.
+    /// A reader of an existing table cannot turn it into a publication handle.
     pub(in crate::catalog) fn installed(
         records: crate::catalog::DeploymentRecords,
         owner: &str,
         limit: usize,
-    ) -> Self {
-        Self::bind(RouteTable::installed(records, owner, limit))
+    ) -> (Self, Arc<RouteTable>) {
+        let table = RouteTable::installed(records, owner, limit);
+        (Self::new_role(table.clone()), table)
     }
 
-    /// Check for an exact repeat before registering a candidate. A new route has no
-    /// matching status. For a selected route, confirm the durable record before replying.
-    pub fn repeated(
-        &self,
-        intent: &PublicationIntent,
-    ) -> Result<Option<RouteStatus>, PublicationError> {
-        self.routes.repeated(intent)
+    /// Give startup reconciliation only the guarded operations.
+    pub fn restoration(&self) -> RoutePublication<StartupRoutes> {
+        RoutePublication::new_role(self.routes.clone())
     }
 
-    /// Transfer a candidate registration to the route table under the matching publication
-    /// pin. A pending reply leaves the first-use decision with the table even if the
-    /// caller disconnects.
-    pub fn stage(
-        &self,
-        intent: PublicationIntent,
-        registration: RevisionRegistration,
-        pin: &RegistrationPin,
-    ) -> Result<RouteStatus, PublicationError> {
-        self.routes.stage(intent, registration, pin)
+    /// Give the live control channel only repeat detection and staging.
+    pub fn commands(&self) -> RoutePublication {
+        RoutePublication::new_role(self.routes.clone())
     }
 
     /// Exclude deployments before taking daemon ownership. The guard
@@ -163,6 +159,14 @@ impl RoutePublication {
         self.routes.begin_startup()
     }
 
+    /// Stop issuing pins before joining outstanding durable writes. No task
+    /// waiting for a first request survives withdrawal.
+    pub async fn shutdown(&self) {
+        self.routes.shutdown().await;
+    }
+}
+
+impl RoutePublication<StartupRoutes> {
     /// Add an already selected registration to this startup transaction. A failed check
     /// retires that registration. The set remains private until startup commits.
     pub fn restore(
@@ -183,10 +187,27 @@ impl RoutePublication {
     ) -> Result<(), PublicationError> {
         self.routes.finish_startup(guard, configured)
     }
+}
 
-    /// Stop issuing pins before joining outstanding durable writes. No task
-    /// waiting for a first request survives withdrawal.
-    pub async fn shutdown(&self) {
-        self.routes.shutdown().await;
+impl RoutePublication {
+    /// Check for an exact repeat before registering a candidate. A new route has no
+    /// matching status. For a selected route, confirm the durable record before replying.
+    pub fn repeated(
+        &self,
+        intent: &PublicationIntent,
+    ) -> Result<Option<RouteStatus>, PublicationError> {
+        self.routes.repeated(intent)
+    }
+
+    /// Transfer a candidate registration to the route table under the matching publication
+    /// pin. A pending reply leaves the first-use decision with the table even if the
+    /// caller disconnects.
+    pub fn stage(
+        &self,
+        intent: PublicationIntent,
+        registration: RevisionRegistration,
+        pin: &RegistrationPin,
+    ) -> Result<RouteStatus, PublicationError> {
+        self.routes.stage(intent, registration, pin)
     }
 }

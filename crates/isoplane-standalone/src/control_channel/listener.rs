@@ -13,18 +13,18 @@ use std::sync::Arc;
 pub(super) struct CommandListener {
     installed: Arc<Installation>,
     memory_ceiling: GuestMemoryBytes,
-    candidates: Arc<CandidateInventory>,
+    candidates: CandidateInventory,
     lifecycle: Arc<dyn ApplicationLifecycle>,
-    routes: Arc<RoutePublication>,
+    routes: RoutePublication,
 }
 
 impl CommandListener {
     pub(super) fn new(
         installed: Arc<Installation>,
         memory_ceiling: GuestMemoryBytes,
-        candidates: Arc<CandidateInventory>,
+        candidates: CandidateInventory,
         lifecycle: Arc<dyn ApplicationLifecycle>,
-        routes: Arc<RoutePublication>,
+        routes: RoutePublication,
     ) -> Self {
         Self {
             installed,

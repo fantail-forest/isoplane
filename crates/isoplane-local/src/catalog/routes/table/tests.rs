@@ -9,6 +9,7 @@ impl RoutePublication {
                 max_applications: Some(limit),
                 ..Default::default()
             }),
+            role: std::marker::PhantomData,
         }
     }
     fn published(&self, host: &str) -> Option<Arc<PublishedRoute>> {

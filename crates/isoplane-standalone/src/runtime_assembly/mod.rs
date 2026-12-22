@@ -186,7 +186,7 @@ struct RuntimeAssembly {
     capacity: Arc<LocalExecutionCapacity>,
     observer: Arc<LocalExecutionObserver>,
     engine: Arc<ExecutionEngine>,
-    routes: Arc<RoutePublication>,
+    routes: RoutePublication<catalog::HostRoutes>,
     http: HTTPServer,
     stop: CancellationToken,
     accepting: TaskTracker,
@@ -195,7 +195,7 @@ struct RuntimeAssembly {
     #[cfg(any(test, feature = "test-util"))]
     sandbox: Arc<WasmSandbox>,
     #[cfg(any(test, feature = "test-util"))]
-    candidates: Arc<catalog::CandidateInventory>,
+    candidates: catalog::CandidateInventory,
 }
 
 // On startup failure Rust drops fields in declaration order. Worker
@@ -331,7 +331,7 @@ impl RuntimeAssembly {
             &names,
             ingress.route_observer(),
         )?;
-        let routes = Arc::new(providers.routes);
+        let routes = providers.routes;
         let exclusion = routes.begin_startup()?;
         let daemon = exclusion.daemon()?;
         let (binding, control) = OperatorBinding::bind(daemon)?;
@@ -373,7 +373,8 @@ impl RuntimeAssembly {
             images,
         )?;
         let lifecycle: Arc<dyn ApplicationLifecycle> = engine.clone();
-        let candidates = Arc::new(providers.candidates);
+        #[cfg(any(test, feature = "test-util"))]
+        let candidates = providers.candidates.clone();
         let inputs = crate::control_channel::OperatorInputs {
             owner: settings.owner.clone(),
             memory_ceiling: verified.guest_memory(),
@@ -389,9 +390,11 @@ impl RuntimeAssembly {
                 .map(|inventory| inventory.into_sdks())
                 .unwrap_or_default(),
             selections: providers.startup,
-            candidates: candidates.clone(),
+            candidates: providers.candidates,
+            restoration: routes.restoration(),
+            commands: routes.commands(),
         };
-        let commands = ControlChannel::server(inputs, lifecycle, routes.clone());
+        let commands = ControlChannel::server(inputs, lifecycle);
         let dispatch: Arc<dyn InvocationDispatcher> = engine.clone();
         let observed = ingress.clone();
         observer.attach(

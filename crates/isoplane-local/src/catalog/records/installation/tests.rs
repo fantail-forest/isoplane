@@ -455,9 +455,12 @@ fn configured_app_retirement_preserves_current_apps_and_live_old_files() {
     store.select_receipt("owner", &first, &producer).unwrap();
     drop(producer);
     let running = store.load("owner", &["one"]).unwrap();
-    let routes = crate::catalog::RoutePublication::installed(store.clone(), "owner", 2);
+    let (routes, _) = crate::catalog::RoutePublication::installed(store.clone(), "owner", 2);
     let mut guard = routes.begin_startup().unwrap();
-    routes.finish_startup(&mut guard, &[]).unwrap();
+    routes
+        .restoration()
+        .finish_startup(&mut guard, &[])
+        .unwrap();
     drop(guard);
     store.collect().unwrap();
     assert!(path.exists());
@@ -536,8 +539,8 @@ fn startup_excludes_producers_until_readiness_even_for_an_empty_inventory() {
     let (receipt, pin, _) = publication(&records, "old", "v1");
     records.select_receipt("owner", &receipt, &pin).unwrap();
     drop(pin);
-    let routes = RoutePublication::installed(records.clone(), "owner", 5);
-    let peer = RoutePublication::installed(records.clone(), "owner", 5);
+    let (routes, _) = RoutePublication::installed(records.clone(), "owner", 5);
+    let (peer, _) = RoutePublication::installed(records.clone(), "owner", 5);
     let producer = records.deployment().unwrap();
     assert!(matches!(
         routes.begin_startup(),
@@ -551,13 +554,18 @@ fn startup_excludes_producers_until_readiness_even_for_an_empty_inventory() {
         Err(PublicationError::Unavailable)
     ));
     assert_eq!(
-        routes.finish_startup(&mut guard, &["unregistered"]),
+        routes
+            .restoration()
+            .finish_startup(&mut guard, &["unregistered"]),
         Err(PublicationError::Stale)
     );
     records
         .confirm_receipt("owner", &receipt)
         .expect("a failed set must not remove omitted applications");
-    routes.finish_startup(&mut guard, &[]).unwrap();
+    routes
+        .restoration()
+        .finish_startup(&mut guard, &[])
+        .unwrap();
     assert!(matches!(
         records.load("owner", &["old"]),
         Err(RecordError::Missing(_))
@@ -579,17 +587,20 @@ fn a_guard_is_bound_to_the_routes_that_acquired_it() {
     use crate::catalog::{PublicationError, RoutePublication};
     let (_root, records) = store();
     let (_other, foreign) = store();
-    let routes = RoutePublication::installed(records.clone(), "owner", 1);
-    let peer = RoutePublication::installed(foreign, "owner", 1);
+    let (routes, _) = RoutePublication::installed(records.clone(), "owner", 1);
+    let (peer, _) = RoutePublication::installed(foreign, "owner", 1);
     let mut guard = routes.begin_startup().unwrap();
     let _peer_guard = peer.begin_startup().unwrap();
     assert_eq!(
-        peer.finish_startup(&mut guard, &[]),
+        peer.restoration().finish_startup(&mut guard, &[]),
         Err(PublicationError::Denied)
     );
     drop(guard);
     let mut fresh = routes.begin_startup().unwrap();
-    routes.finish_startup(&mut fresh, &[]).unwrap();
+    routes
+        .restoration()
+        .finish_startup(&mut fresh, &[])
+        .unwrap();
 }
 
 #[tokio::test]

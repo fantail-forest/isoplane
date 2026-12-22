@@ -56,10 +56,23 @@ fn normalized(names: &[String]) -> Result<Vec<String>, RouteError> {
     })
 }
 
-/// Control capability. Ingress receives only the read catalog.
+/// Authority to acquire startup exclusion and withdraw the table at shutdown.
+#[cfg(unix)]
+pub enum HostRoutes {}
+
+/// Authority to restore selected registrations under a startup guard.
+#[cfg(unix)]
+pub enum StartupRoutes {}
+
+/// Authority to check a repeat or submit a candidate for first use.
+#[derive(Default)]
+pub struct LiveRoutes;
+
+/// A role bound to one table. Only its host can distribute the other roles.
 #[cfg_attr(any(test, feature = "test-util"), derive(Default))]
-pub struct RoutePublication {
+pub struct RoutePublication<Role = LiveRoutes> {
     routes: Arc<RouteTable>,
+    role: std::marker::PhantomData<Role>,
 }
 
 #[cfg(any(test, feature = "test-util"))]

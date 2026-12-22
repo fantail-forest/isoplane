@@ -4,7 +4,7 @@ use super::{ApplicationLifecycle, ControlCause, Installation, SelectionError, St
 use isoplane_contracts::lifecycle::{RegistrationSource, RevisionRegistration};
 use isoplane_local::{
     artifacts::RegistrationPin,
-    catalog::{PublicationIntent, RoutePublication, StartupGuard},
+    catalog::{PublicationIntent, RoutePublication, StartupGuard, StartupRoutes},
 };
 use isoplane_providers::application_metadata_source::SelectionLookup;
 use std::{collections::VecDeque, sync::Arc};
@@ -16,7 +16,7 @@ pub(super) struct StartupReconciliation {
     applications: Vec<StartupApplication>,
     selections: InstalledSelections,
     lifecycle: Arc<dyn ApplicationLifecycle>,
-    routes: Arc<RoutePublication>,
+    routes: RoutePublication<StartupRoutes>,
 }
 
 /// Before publication this attempt owns every selected registration.
@@ -43,7 +43,7 @@ impl StartupReconciliation {
         applications: Vec<StartupApplication>,
         selections: InstalledSelections,
         lifecycle: Arc<dyn ApplicationLifecycle>,
-        routes: Arc<RoutePublication>,
+        routes: RoutePublication<StartupRoutes>,
     ) -> Self {
         Self {
             installed,

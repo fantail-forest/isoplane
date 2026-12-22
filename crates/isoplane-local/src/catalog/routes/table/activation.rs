@@ -45,7 +45,7 @@ impl PublishedRoute {
 }
 
 impl RouteTable {
-    pub(in crate::catalog) fn installed(
+    pub(in crate::catalog::routes) fn installed(
         records: DeploymentRecords,
         owner: &str,
         limit: usize,
@@ -79,10 +79,7 @@ impl RouteTable {
     ) -> Result<Option<RouteStatus>, PublicationError> {
         let installation = self.installation()?;
         let hosts = intent.hosts_for(&installation.owner)?;
-        let writer = self.writer.lock();
-        if !writer.can_assign() {
-            return Err(PublicationError::Unavailable);
-        }
+        let _writer = self.live_writer()?;
         let table = self.table.read();
         let receipt = &intent.receipt;
         let Some(set) = table

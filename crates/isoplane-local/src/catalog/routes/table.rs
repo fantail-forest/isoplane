@@ -204,12 +204,6 @@ enum Writer {
     Closed,
 }
 
-impl Writer {
-    fn can_assign(&self) -> bool {
-        matches!(self, Self::Fresh | Self::Live)
-    }
-}
-
 impl RouteTable {
     pub(in crate::catalog) fn resolve(
         &self,
@@ -229,6 +223,14 @@ impl RouteTable {
 
     /// Serialize the collision and capacity checks with the switch.
     /// Neither the writer nor the lookup lock covers receipt encoding.
+    fn live_writer(&self) -> Result<parking_lot::MutexGuard<'_, Writer>, RouteError> {
+        let writer = self.writer.lock();
+        if *writer != Writer::Live {
+            return Err(RouteError::Closed);
+        }
+        Ok(writer)
+    }
+
     fn assign(
         &self,
         target: &RegistrationTarget,
@@ -240,16 +242,13 @@ impl RouteTable {
         {
             return Err(RouteError::Identity);
         }
-        let writer = self.writer.lock();
-        if !writer.can_assign() {
-            return Err(RouteError::Closed);
-        }
+        let writer = self.live_writer()?;
         self.table
             .read()
             .check(&hosts, &target.revision().app, self.max_applications)?;
         Ok(Assignment {
             routes: self,
-            writer,
+            _writer: writer,
             generation: target.id(),
             hosts,
         })
@@ -271,6 +270,13 @@ impl RouteTable {
         hosts: Vec<String>,
         pending: bool,
     ) -> Result<Option<DeploymentId>, RouteError> {
+        // Synthetic routes have no installed selection to restore.
+        {
+            let mut writer = self.writer.lock();
+            if *writer == Writer::Fresh {
+                *writer = Writer::Live;
+            }
+        }
         let app = candidate.revision().app.clone();
         let id = candidate.target().id();
         let draining = self.assign(candidate.target(), hosts)?.install(candidate)?;
@@ -300,10 +306,9 @@ impl RouteTable {
         commit: impl FnOnce() -> SelectionDecision,
         acknowledge: impl FnOnce(SelectionDecision),
     ) -> Option<SelectionDecision> {
-        let writer = self.writer.lock();
+        let _writer = self.live_writer().ok()?;
         let table = self.table.read();
-        if *writer != Writer::Live
-            || !table.pending.contains_key(app)
+        if !table.pending.contains_key(app)
             || !table
                 .live
                 .applications
@@ -355,16 +360,13 @@ impl RouteTable {
 
 struct Assignment<'a> {
     routes: &'a RouteTable,
-    writer: parking_lot::MutexGuard<'a, Writer>,
+    _writer: parking_lot::MutexGuard<'a, Writer>,
     generation: RegistrationId,
     hosts: Vec<String>,
 }
 
 impl Assignment<'_> {
-    fn install(
-        mut self,
-        mut candidate: PublishedRoute,
-    ) -> Result<Option<DeploymentId>, RouteError> {
+    fn install(self, mut candidate: PublishedRoute) -> Result<Option<DeploymentId>, RouteError> {
         if candidate.target().id() != self.generation {
             return Err(RouteError::Stale);
         }
@@ -392,7 +394,6 @@ impl Assignment<'_> {
         }
         let superseded = table.pending.insert(app, hold);
         table.live.install(replacement);
-        *self.writer = Writer::Live;
         table.generation = table.generation.saturating_add(1);
         drop(table);
         // Only an unconfirmed candidate can be superseded here. The

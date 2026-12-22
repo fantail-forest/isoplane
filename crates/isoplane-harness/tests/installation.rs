@@ -251,7 +251,11 @@ async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offl
     let server = site.serving();
     let mut guard = server.routes.begin_startup().unwrap();
     let _daemon = guard.daemon().unwrap();
-    server.routes.finish_startup(&mut guard, &[]).unwrap();
+    server
+        .routes
+        .restoration()
+        .finish_startup(&mut guard, &[])
+        .unwrap();
     drop(guard);
     let lease = site.begin().await.unwrap();
     let stage = site.stage(&lease).await;

@@ -3,9 +3,7 @@ use super::*;
 use crate::artifacts::DeploymentPin;
 use crate::artifacts::{InstalledArtifacts, RegistrationPin, RegistrationPins};
 use crate::catalog::inventory::{SelectionError, SelectionInventory};
-use crate::catalog::{
-    DeploymentRecords, RecordError as StorageError, RoutePublication, RouteTable,
-};
+use crate::catalog::{DeploymentRecords, RecordError as StorageError, RoutePublication};
 use isoplane_providers::application_metadata_source::{
     RouteLookup, SelectedRevision, SelectionLookup,
 };
@@ -15,8 +13,8 @@ use isoplane_providers::application_metadata_source::{
 pub struct ServingCatalog {
     /// Ingress can pin live targets without acquiring publication authority.
     pub lookup: RouteLookup,
-    /// Writer for startup and live route changes.
-    pub routes: RoutePublication,
+    /// The host retains startup and shutdown and delegates the two control roles.
+    pub routes: RoutePublication<crate::catalog::HostRoutes>,
     /// One inventory of the configured applications in startup order.
     pub startup: SelectionLookup<Arc<RegistrationPin>, SelectionError>,
     /// Verify and pin a staged receipt for a live command.
@@ -36,10 +34,10 @@ pub fn serving(
 ) -> Result<ServingCatalog, StorageError> {
     let records = DeploymentRecords::open(root)?;
     let (artifacts, registrations) = InstalledArtifacts::bound(records.clone(), owner);
-    let table = RouteTable::installed(records.clone(), owner, limit);
+    let (routes, table) = RoutePublication::installed(records.clone(), owner, limit);
     Ok(ServingCatalog {
-        lookup: RouteLookup::bind(LocalApplicationCatalog::installed(table.clone(), observe)),
-        routes: RoutePublication::bind(table),
+        lookup: RouteLookup::bind(LocalApplicationCatalog::installed(table, observe)),
+        routes,
         startup: LocalApplicationCatalog::startup(
             &records,
             owner,
@@ -79,6 +77,7 @@ impl ApplicationMetadataSource<Arc<RegistrationPin>, SelectionError>
 
 /// A live command can bind the receipt presented by the operator. It
 /// cannot enumerate deployments or replace an active registration.
+#[cfg_attr(feature = "test-util", derive(Clone))]
 pub struct CandidateInventory(Arc<RegistrationPins>);
 
 impl CandidateInventory {

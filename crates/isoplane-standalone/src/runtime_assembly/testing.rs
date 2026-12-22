@@ -121,8 +121,8 @@ impl StandaloneFixture {
         self.configuration.inputs()
     }
     /// Probe route publication against a test deployment.
-    pub fn routes(&self) -> &RoutePublication {
-        &self.runtime.routes
+    pub fn routes(&self) -> RoutePublication {
+        self.runtime.routes.commands()
     }
     /// Drive a single connection under a test tracing subscriber.
     pub fn http(&self) -> HTTPServer {
