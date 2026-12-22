@@ -95,8 +95,8 @@ fn retained_non_timer_work_arms_the_idle_stop() {
             .test_platform()
             .test_context(&slot.scopes().test_platform().test_retained())
             .unwrap();
-        assert!(slot.idle.admit());
-        slot.idle.arm(Duration::ZERO);
+        assert!(slot.scopes().idle_deadline().admit());
+        slot.scopes().idle_deadline().arm(Duration::ZERO);
 
         // Keep the turn while the expiry worker waits. A retained task
         // with available credit must already be unable to run.
@@ -120,12 +120,12 @@ fn retained_non_timer_work_arms_the_idle_stop() {
 
 #[tokio::test(start_paused = true)]
 async fn request_completion_starts_a_fresh_idle_window() {
-    use crate::execution_engine::background::BackgroundWork;
     use isoplane_contracts::identity::InstanceId;
     use tokio::time::Instant;
 
-    let (work, _) = BackgroundWork::bind(InstanceId::fixture(1), None, Default::default());
-    let idle = work.test_deadline();
+    let resident = crate::fakes::instance_ctx(InstanceId::fixture(1), Default::default());
+    let idle = resident.idle_deadline();
+    let work = resident.background();
     let limit = Duration::from_secs(300);
     idle.arm(limit);
     tokio::time::advance(Duration::from_secs(200)).await;
@@ -200,7 +200,8 @@ fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
     let entry = executor.lifecycle.current(&module).unwrap();
     let watch = || {
         let _execution = slot.lock_execution();
-        slot.idle
+        slot.scopes()
+            .idle_deadline()
             .window
             .lock()
             .as_ref()
@@ -221,8 +222,8 @@ fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
     assert_eq!(held.id(), first.instance);
     {
         let _execution = held.lock_execution();
-        assert!(held.idle.admit());
-        held.idle.arm(Duration::ZERO);
+        assert!(held.scopes().idle_deadline().admit());
+        held.scopes().idle_deadline().arm(Duration::ZERO);
         assert!(
             !executor.instances.admit_start(&held, source),
             "expiry is rechecked after acquisition"

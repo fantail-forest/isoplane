@@ -116,23 +116,6 @@ impl Credit {
     }
 }
 
-/// The instance owner supplies both bounds at activation. Only isolated
-/// fixtures can run without a registration.
-#[cfg_attr(any(test, feature = "test-util"), derive(Default))]
-pub(in crate::execution_engine) struct BackgroundLifetime {
-    idle: Arc<IdleDeadline>,
-    source: Option<WorkSource>,
-}
-
-impl BackgroundLifetime {
-    pub(in crate::execution_engine) fn new(idle: Arc<IdleDeadline>, source: WorkSource) -> Self {
-        Self {
-            idle,
-            source: Some(source),
-        }
-    }
-}
-
 enum Demand {
     Inactive,
     Throttled,
@@ -143,7 +126,9 @@ pub(in crate::execution_engine) struct BackgroundWork {
     credit: Mutex<Credit>,
     instance: InstanceId,
     signals: Option<RetainedSignals>,
-    lifetime: BackgroundLifetime,
+    idle: Arc<IdleDeadline>,
+    /// Only isolated fixtures can run without a registration.
+    source: Option<WorkSource>,
     requested: AtomicBool,
     refill_watch: AtomicBool,
     changed: tokio::sync::Notify,
@@ -155,10 +140,19 @@ impl BackgroundWork {
     pub(in crate::execution_engine) fn bind(
         instance: InstanceId,
         operations: Option<&ResidentOperations>,
-        lifetime: BackgroundLifetime,
+        idle: Arc<IdleDeadline>,
+        source: Option<WorkSource>,
     ) -> (Arc<Self>, Option<OperationContext>) {
-        let signals = operations.map(ResidentOperations::background_signals);
-        let work = Arc::new(Self::new(instance, signals, lifetime));
+        let work = Arc::new(Self {
+            credit: Mutex::new(Credit::new(idle.now())),
+            instance,
+            signals: operations.map(ResidentOperations::background_signals),
+            idle,
+            source,
+            requested: AtomicBool::new(false),
+            refill_watch: AtomicBool::new(false),
+            changed: tokio::sync::Notify::new(),
+        });
         let context = operations.and_then(|account| {
             let attribution = super::accounting::reactor::Attribution::new(&work);
             let turn = Arc::downgrade(&work);
@@ -167,26 +161,9 @@ impl BackgroundWork {
         (work, context)
     }
 
-    fn new(
-        instance: InstanceId,
-        signals: Option<RetainedSignals>,
-        lifetime: BackgroundLifetime,
-    ) -> Self {
-        let start = lifetime.idle.now();
-        Self {
-            credit: Mutex::new(Credit::new(start)),
-            instance,
-            signals,
-            lifetime,
-            requested: AtomicBool::new(false),
-            refill_watch: AtomicBool::new(false),
-            changed: tokio::sync::Notify::new(),
-        }
-    }
-
     #[cfg(test)]
-    pub(in crate::execution_engine) fn test_deadline(&self) -> Arc<IdleDeadline> {
-        self.lifetime.idle.clone()
+    pub(in crate::execution_engine) fn isolated(instance: InstanceId) -> Arc<Self> {
+        Self::bind(instance, None, Default::default(), None).0
     }
 
     pub(in crate::execution_engine) fn has_work(&self) -> bool {
@@ -234,11 +211,7 @@ impl BackgroundWork {
             let Some(work) = work.upgrade() else {
                 return;
             };
-            if work
-                .lifetime
-                .idle
-                .claim_callback(&window, || work.request())
-            {
+            if work.idle.claim_callback(&window, || work.request()) {
                 work.turns().schedule(&scope);
             }
         }))
@@ -265,7 +238,7 @@ impl BackgroundWork {
         if credit.retired {
             return Demand::Inactive;
         }
-        match credit.allowance(self.lifetime.idle.now()) {
+        match credit.allowance(self.idle.now()) {
             Ok(credit) => Demand::Eligible(credit),
             Err(_) => Demand::Throttled,
         }
@@ -300,7 +273,7 @@ impl BackgroundWork {
 
     fn notify(&self) -> bool {
         // A refill or donation may have arrived after the idle cutoff.
-        if self.lifetime.idle.live_time().is_none() {
+        if self.idle.live_time().is_none() {
             self.requested.store(false, Ordering::Release);
             return false;
         }
@@ -336,13 +309,13 @@ impl BackgroundWork {
     }
 
     fn allowance(&self) -> Result<Duration, Instant> {
-        self.credit.lock().allowance(self.lifetime.idle.now())
+        self.credit.lock().allowance(self.idle.now())
     }
 
     fn queued(&self) {
         // Sample after locking, as for a charge or donation. An earlier
         // timestamp could rewind the last refill when these race.
-        self.credit.lock().queued(self.lifetime.idle.now());
+        self.credit.lock().queued(self.idle.now());
     }
 
     fn take_thread_wait(&self) -> Duration {
@@ -351,14 +324,12 @@ impl BackgroundWork {
             .eligible_since
             .take()
             .map_or(Duration::ZERO, |at| {
-                self.lifetime.idle.now().saturating_duration_since(at)
+                self.idle.now().saturating_duration_since(at)
             })
     }
 
     pub(in crate::execution_engine) fn charge(&self, occupied: Duration) {
-        self.credit
-            .lock()
-            .charge(self.lifetime.idle.now(), occupied);
+        self.credit.lock().charge(self.idle.now(), occupied);
     }
 
     pub(in crate::execution_engine) fn retire(&self) {
@@ -372,7 +343,7 @@ impl BackgroundWork {
         if credit.retired {
             return;
         }
-        credit.donate(self.lifetime.idle.now(), unused);
+        credit.donate(self.idle.now(), unused);
         drop(credit);
         self.changed.notify_waiters();
         if self.requested.load(Ordering::Acquire) && self.allowance().is_ok() {
@@ -459,7 +430,7 @@ impl BackgroundTurns<'_> {
     /// arm a timer, and a donation wakes it without waiting for the timer.
     pub(super) fn schedule(self, tasks: &TaskScope) {
         let work = self.0;
-        if tasks.stopped() || work.lifetime.idle.live_time().is_none() {
+        if tasks.stopped() || work.idle.live_time().is_none() {
             return;
         }
         match work.demand() {
@@ -490,7 +461,7 @@ impl RequestBackgroundTurn for BackgroundWork {
     fn request_turn(&self) -> bool {
         // Coalesced and throttled requests can return without a callback.
         // Check the manager's original deadline before accepting either.
-        if self.lifetime.idle.live_time().is_none() {
+        if self.idle.live_time().is_none() {
             return false;
         }
         {
@@ -511,7 +482,7 @@ impl PollAccount for BackgroundWork {
         let mut credit = self.credit.lock();
         // A retained task may wake independently of the store. The idle
         // cutoff applies even while the expiry worker is waiting for a turn.
-        let now = self.lifetime.idle.live_time().ok_or(PollBlocked::Closed)?;
+        let now = self.idle.live_time().ok_or(PollBlocked::Closed)?;
         if credit.retired {
             return Err(PollBlocked::Closed);
         }
@@ -524,7 +495,7 @@ impl PollAccount for BackgroundWork {
         // Count one background owner across overlapping polls. No join
         // is held while a task is waiting for credit or for I/O.
         if credit.active_polls == 0 {
-            if let Some(source) = &self.lifetime.source {
+            if let Some(source) = &self.source {
                 credit.work = Some(source.join().ok_or(PollBlocked::Closed)?);
             }
         }
@@ -535,7 +506,7 @@ impl PollAccount for BackgroundWork {
     fn leave(&self, ns: Option<u64>) {
         let mut credit = self.credit.lock();
         if let Some(ns) = ns {
-            credit.charge(self.lifetime.idle.now(), Duration::from_nanos(ns));
+            credit.charge(self.idle.now(), Duration::from_nanos(ns));
         } else {
             credit.unmeasured_intervals = credit.unmeasured_intervals.saturating_add(1);
         }
@@ -568,7 +539,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_late_donation_cannot_revive_retired_instance_work() {
-        let pool = BackgroundWork::new(InstanceId::fixture(4), None, Default::default());
+        let pool = BackgroundWork::isolated(InstanceId::fixture(4));
         pool.charge(Duration::from_secs(1));
         pool.retire();
         pool.credit_unused(Duration::from_secs(3));
@@ -578,7 +549,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn refill_and_donations_repay_debt_without_exceeding_the_credit_cap() {
-        let pool = BackgroundWork::new(InstanceId::fixture(1), None, Default::default());
+        let pool = BackgroundWork::isolated(InstanceId::fixture(1));
         assert_eq!(pool.allowance(), Ok(Duration::from_secs(5)));
         pool.queued();
         pool.charge(Duration::from_millis(10));
@@ -626,7 +597,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(pool.allowance(), Ok(Duration::from_secs(5)));
         assert_eq!(
-            BackgroundWork::new(InstanceId::fixture(2), None, Default::default()).allowance(),
+            BackgroundWork::isolated(InstanceId::fixture(2)).allowance(),
             Ok(Duration::from_secs(5))
         );
     }
@@ -635,11 +606,7 @@ mod tests {
         use crate::execution_engine::accounting::reactor::{Attribution, TaskUsage};
         use std::future::{poll_fn, Future};
         use std::task::{Context, Poll, Waker};
-        let pool = Arc::new(BackgroundWork::new(
-            InstanceId::fixture(1),
-            None,
-            Default::default(),
-        ));
+        let pool = BackgroundWork::isolated(InstanceId::fixture(1));
         pool.charge(Duration::from_secs(6));
         let attribution = Attribution::new(&pool);
         let meters = Arc::new(crate::execution_engine::accounting::ApplicationUsage::new());

@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use isoplane_contracts::guest::status::TrapCode;
 
+use super::IdleDeadline;
 use crate::execution_engine::accounting::{reactor::Attribution, ApplicationUsage};
-use crate::execution_engine::background::{BackgroundLifetime, BackgroundWork};
+use crate::execution_engine::background::BackgroundWork;
+use crate::execution_engine::lifecycle::WorkSource;
 use crate::execution_engine::operations::{ResidentOperations, ServingOperations};
-use crate::execution_engine::state::DispatchAddress;
+use crate::execution_engine::state::{tasks::ReactorClock, DispatchAddress};
 use isoplane_contracts::identity::{DispatchId, InstanceId, OperationId, Revision};
 use isoplane_sandbox::wasm_sandbox::{
     DispatchExit, DispatchScope, ParkedDispatch, ReplySettlement,
@@ -21,6 +23,7 @@ use isoplane_sandbox::wasm_sandbox::{IdleTimers, InstancePlatform, RequestStream
 
 /// The instance manager is the only producer of serving scopes.
 pub struct ResidentBindings {
+    idle: Arc<IdleDeadline>,
     background: Arc<BackgroundWork>,
     platform: Arc<InstancePlatform>,
     /// Fixtures can exercise placement without starting a reactor.
@@ -28,6 +31,10 @@ pub struct ResidentBindings {
 }
 
 impl ResidentBindings {
+    pub(super) fn idle_deadline(&self) -> &IdleDeadline {
+        &self.idle
+    }
+
     pub(super) fn settlement(&self) -> SettlementScopes<'_> {
         SettlementScopes(&self.platform)
     }
@@ -122,6 +129,7 @@ impl ResidentBindings {
             runtime,
             crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
             Default::default(),
+            None,
         )
     }
 
@@ -130,14 +138,16 @@ impl ResidentBindings {
         meters: Arc<ApplicationUsage>,
         runtime: Arc<ServingOperations>,
         requests_per_instance: std::num::NonZeroU16,
-        lifetime: BackgroundLifetime,
+        clock: ReactorClock,
+        source: WorkSource,
     ) -> Self {
         Self::assemble(
             platform,
             meters,
             Some(runtime),
             requests_per_instance,
-            lifetime,
+            clock,
+            Some(source),
         )
     }
 
@@ -146,7 +156,8 @@ impl ResidentBindings {
         meters: Arc<ApplicationUsage>,
         runtime: Option<Arc<ServingOperations>>,
         requests_per_instance: std::num::NonZeroU16,
-        lifetime: BackgroundLifetime,
+        clock: ReactorClock,
+        source: Option<WorkSource>,
     ) -> Self {
         let instance = platform.instance();
         let operations = runtime.as_ref().map(|host| {
@@ -158,7 +169,10 @@ impl ResidentBindings {
                 meters,
             )
         });
-        let (background, retained) = BackgroundWork::bind(instance, operations.as_ref(), lifetime);
+        // A resident and all its callbacks must observe the same idle window.
+        let idle = Arc::new(IdleDeadline::new(clock));
+        let (background, retained) =
+            BackgroundWork::bind(instance, operations.as_ref(), idle.clone(), source);
         let cleanup = runtime.clone();
         let retiring = background.clone();
         let platform = platform.serving(
@@ -181,6 +195,7 @@ impl ResidentBindings {
             })
         };
         Self {
+            idle,
             background,
             platform: Arc::new(platform),
             operations,

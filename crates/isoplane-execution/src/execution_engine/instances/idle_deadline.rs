@@ -154,7 +154,7 @@ impl IdleDeadline {
 
 impl InstanceManager {
     pub(super) fn arm_idle(&self, slot: &ResidentInstance) {
-        slot.idle.arm(self.policy.idle_limit);
+        slot.scopes().idle_deadline().arm(self.policy.idle_limit);
     }
 
     /// Always arm the stop, even for a resident without background work.
@@ -165,7 +165,7 @@ impl InstanceManager {
         entry: &Arc<Registration>,
     ) {
         let timers = slot.scopes().on_idle(&self.tasks);
-        slot.idle.watch(
+        slot.scopes().idle_deadline().watch(
             |window| {
                 let manager = Arc::downgrade(self);
                 let watched = Arc::downgrade(slot);
@@ -192,7 +192,11 @@ impl InstanceManager {
         window: &Arc<IdleWindow>,
     ) {
         let execution = slot.lock_execution();
-        if !slot.idle.if_current(window, |now| now >= window.deadline()) {
+        if !slot
+            .scopes()
+            .idle_deadline()
+            .if_current(window, |now| now >= window.deadline())
+        {
             return;
         }
         if self.placement(entry).take_parked(slot.id()).is_none() {

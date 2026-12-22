@@ -204,7 +204,7 @@ impl InstanceManager {
             slot.retire();
             // An idle reclamation claim or pending reuse can delay actual
             // disposal. Do not let its reactor restart after drain.
-            if slot.idle.has_window() && !self.occupied(slot.id()) {
+            if slot.scopes().idle_deadline().has_window() && !self.occupied(slot.id()) {
                 slot.background().retire();
             }
             if slot.state() == LifecycleTier::Discarded {
@@ -226,7 +226,7 @@ impl InstanceManager {
         if source == Allocation::Joined && !self.occupancy.can_start_join(slot.id()) {
             return false;
         }
-        if !slot.idle.admit() {
+        if !slot.scopes().idle_deadline().admit() {
             slot.retire();
             return false;
         }

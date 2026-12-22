@@ -221,7 +221,6 @@ pub(super) struct ParkBoundary {
 pub struct ResidentInstance {
     scopes: Arc<ResidentBindings>,
     store: InstanceStore,
-    pub(super) idle: Arc<super::IdleDeadline>,
     execution: Mutex<Execution>,
     execution_available: parking_lot::Condvar,
     wake_reserved: AtomicBool,
@@ -238,19 +237,13 @@ impl ResidentInstance {
         scopes: Arc<ResidentBindings>,
         store: InstanceStore,
     ) -> Self {
-        let idle = scopes.background().test_deadline();
-        Self::new(scopes, store, idle)
+        Self::new(scopes, store)
     }
 
-    pub(super) fn new(
-        scopes: Arc<ResidentBindings>,
-        store: InstanceStore,
-        idle: Arc<super::IdleDeadline>,
-    ) -> Self {
+    pub(super) fn new(scopes: Arc<ResidentBindings>, store: InstanceStore) -> Self {
         Self {
             scopes,
             store,
-            idle,
             execution: Mutex::default(),
             execution_available: parking_lot::Condvar::new(),
             wake_reserved: AtomicBool::default(),
@@ -317,12 +310,12 @@ impl ResidentInstance {
     }
 
     pub(super) fn idle_expired(&self) -> bool {
-        self.idle.live_time().is_none()
+        self.scopes.idle_deadline().live_time().is_none()
     }
 
     #[cfg(test)]
     pub(in crate::execution_engine) fn idle_stop_at(&self) -> Option<tokio::time::Instant> {
-        self.idle.stop_at()
+        self.scopes.idle_deadline().stop_at()
     }
 
     #[cfg(test)]
@@ -429,7 +422,7 @@ impl ResidentInstance {
     }
 
     pub fn discard(&self) {
-        self.idle.stop_watching();
+        self.scopes.idle_deadline().stop_watching();
         self.store.discard()
     }
 }
