@@ -57,6 +57,7 @@ impl CaptureState {
 
 /// Only a fully verified capture reaches this type.
 pub struct VerifiedCapture {
+    encoding: std::time::Duration,
     prepared: PreparedTemplate,
     restored: RestoredImage,
     pal_calls: Vec<CapabilityCount>,
@@ -85,6 +86,7 @@ impl TemplateImage {
         let target = reader.target();
         let template = guest.template().clone();
         let layer = |kind| template.encode_layer(target, guest, identity, resources, kind);
+        let encoding = std::time::Instant::now();
         let (prepared, captured) = match &state.source {
             CaptureBasis::Runtime => layer(LayerKind::RuntimeBaseline),
             CaptureBasis::Over(_) => layer(LayerKind::Over),
@@ -101,6 +103,7 @@ impl TemplateImage {
             CaptureBasis::Whole => layer(LayerKind::Application),
         }
         .map_err(|e| CaptureError::mapping(e.into()))?;
+        let encoding = encoding.elapsed();
         let base = match &state.source {
             CaptureBasis::Over(base) => Some(base),
             _ => None,
@@ -125,6 +128,7 @@ impl TemplateImage {
             return Err(CaptureError::RestoreMismatch("mutable state"));
         }
         Ok(VerifiedCapture {
+            encoding,
             prepared,
             restored,
             pal_calls: state.record.calls,

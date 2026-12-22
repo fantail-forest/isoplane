@@ -117,10 +117,18 @@ struct Manifest {
 ///     postcard::from_bytes(bytes)
 /// }
 /// ```
-#[derive(Serialize)]
-#[serde(transparent)]
+#[derive(Clone)]
 pub struct PreparedTemplate {
-    data: PreparedTemplateData,
+    data: std::sync::Arc<PreparedTemplateData>,
+}
+
+impl Serialize for PreparedTemplate {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.data.serialize(serializer)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,6 +136,8 @@ struct PreparedTemplateData {
     manifest: Manifest,
     #[serde(with = "byte_payloads")]
     payloads: [Vec<u8>; 3],
+    #[serde(skip)]
+    packet: std::sync::OnceLock<Vec<u8>>,
 }
 
 impl PreparedTemplate {
@@ -303,7 +313,12 @@ impl TemplateImage {
             base,
         };
         Ok(PreparedTemplate {
-            data: PreparedTemplateData { manifest, payloads },
+            data: PreparedTemplateData {
+                manifest,
+                payloads,
+                packet: Default::default(),
+            }
+            .into(),
         })
     }
 }
@@ -350,6 +365,16 @@ impl PreparedTemplateData {
 }
 
 impl PreparedTemplate {
+    /// A provider retry must see the same immutable packet. Storage that
+    /// takes the three files directly never needs this allocation.
+    pub(in crate::wasm_sandbox::image) fn packet(&self) -> Result<&[u8]> {
+        if let Some(packet) = self.data.packet.get() {
+            return Ok(packet);
+        }
+        let bytes = self.encode_builder_output()?;
+        Ok(self.data.packet.get_or_init(|| bytes))
+    }
+
     /// Encodes complete preparation output for the host.
     pub fn encode_builder_output(&self) -> Result<Vec<u8>> {
         Ok(postcard::to_allocvec(self)?)
@@ -420,8 +445,9 @@ mod tests {
     #[test]
     fn builder_output_with_inconsistent_state_is_rejected() {
         let (engine, mut prepared, identity) = prepared();
-        prepared.data.payloads[1][32..40].copy_from_slice(&u64::MAX.to_le_bytes());
-        prepared.data.manifest.files[1] = files::FileRecord::new(&prepared.data.payloads[1]);
+        let data = std::sync::Arc::get_mut(&mut prepared.data).unwrap();
+        data.payloads[1][32..40].copy_from_slice(&u64::MAX.to_le_bytes());
+        data.manifest.files[1] = files::FileRecord::new(&data.payloads[1]);
         let bytes = prepared.encode_builder_output().expect("encode");
         // SAFETY: this is a deliberately malformed output from the test-owned producer, not customer code.
         assert!(

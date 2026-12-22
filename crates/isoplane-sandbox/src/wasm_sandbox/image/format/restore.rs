@@ -143,6 +143,18 @@ impl WasmSandbox {
 }
 
 impl ImageTarget<'_> {
+    fn product_contents(
+        self,
+        prepared: &PreparedTemplateData,
+        base: Option<&TemplateImage>,
+    ) -> Result<(state::State, MemoryLayer)> {
+        prepared.verify_payloads()?;
+        let [_, baseline, state] = &prepared.payloads;
+        let state = postcard::from_bytes(state)?;
+        let image = self.contents(ImageStorage::Owned(baseline.clone()), base, &state)?;
+        Ok((state, image))
+    }
+
     /// Stored files and in-memory captures use the same dimensions,
     /// growth limits and baseline-relative interpretation.
     fn contents(
@@ -169,24 +181,29 @@ impl ImageReader<'_> {
 
     /// # Safety
     /// Only the controlled host compiler may produce these immutable bytes.
+    #[cfg(any(test, feature = "test-util"))]
     pub(in crate::wasm_sandbox) unsafe fn decode(
         &self,
         bytes: &[u8],
         expected: PreparedIdentity,
         base: Option<&RestoredImage>,
     ) -> Result<PreparedTemplate> {
-        let prepared: PreparedTemplateData = postcard::from_bytes(bytes)?;
+        let data: PreparedTemplateData = postcard::from_bytes(bytes)?;
+        self.verify_product(&PreparedTemplate { data: data.into() }, expected, base)
+    }
+
+    pub(in crate::wasm_sandbox) fn verify_product(
+        &self,
+        product: &PreparedTemplate,
+        expected: PreparedIdentity,
+        base: Option<&RestoredImage>,
+    ) -> Result<PreparedTemplate> {
+        let prepared = &product.data;
         prepared.manifest.check(self.target, expected)?;
         let base = matching_base(&prepared.manifest, base)?;
-        prepared.verify_payloads()?;
-        let state = postcard::from_bytes(&prepared.payloads[2])?;
-        self.target.contents(
-            ImageStorage::Owned(prepared.payloads[1].clone()),
-            base,
-            &state,
-        )?;
+        let (state, _) = self.target.product_contents(prepared, base)?;
         state.filesystem(self.platform)?;
-        Ok(PreparedTemplate { data: prepared })
+        Ok(product.clone())
     }
 
     /// Linux keeps the mappings after the private directory is unlinked.
@@ -224,12 +241,8 @@ impl ImageReader<'_> {
         let manifest = &product.data.manifest;
         manifest.check(self.target, manifest.identity)?;
         let base = matching_base(manifest, base)?;
-        product.data.verify_payloads()?;
-        let [native, baseline, state] = &product.data.payloads;
-        let state = postcard::from_bytes(state)?;
-        let image = self
-            .target
-            .contents(ImageStorage::Owned(baseline.clone()), base, &state)?;
+        let (state, image) = self.target.product_contents(&product.data, base)?;
+        let native = &product.data.payloads[0];
         let selected = self
             .natives
             .select(manifest, base, NativeLoad::ShareVerified);

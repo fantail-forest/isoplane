@@ -75,13 +75,8 @@ pub(in crate::execution_engine) struct Initialized {
 }
 
 impl Initialized {
-    pub(in crate::execution_engine) async fn encode(
-        self,
-    ) -> Result<ApplicationCapture, CaptureError> {
-        blocking(move || {
-            ApplicationCapture::encode(self.capture, self.start, self.occupied, self.compiled)
-        })
-        .await
+    pub(in crate::execution_engine) fn encode(self) -> Result<ApplicationCapture, CaptureError> {
+        ApplicationCapture::encode(self.capture, self.start, self.occupied, self.compiled)
     }
 }
 

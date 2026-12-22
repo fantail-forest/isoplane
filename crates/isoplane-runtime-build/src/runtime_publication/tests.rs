@@ -162,8 +162,8 @@ async fn an_uncertain_installation_reuses_the_identical_signed_image_and_checks_
         assert_eq!(calls[0].0, calls[1].0);
         assert_eq!(calls[0].0.verify(&policy), Ok(id));
         assert!(std::ptr::eq(
-            calls[0].1.product.prepared_bytes(),
-            calls[1].1.product.prepared_bytes()
+            calls[0].1.product.prepared_bytes().unwrap(),
+            calls[1].1.product.prepared_bytes().unwrap()
         ));
     }
     for (replies, expected) in [

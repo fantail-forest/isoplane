@@ -81,7 +81,6 @@ pub mod testing {
         )
         .await?
         .encode()
-        .await
     }
 
     pub use super::accounting::{wall_millis, ApplicationUsage, OccupancyInterval};

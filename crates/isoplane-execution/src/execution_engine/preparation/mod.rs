@@ -238,17 +238,14 @@ impl TemplatePreparation {
             diagnostic: Some(Arc::new(diagnostic)),
         })?;
         stages.preinit_ms = Some(preinit.elapsed().as_secs_f64() * 1000.);
-        let mut payload = initialized
-            .encode()
-            .await
-            .map_err(|cause| PreparationFailure {
-                phase: PreparationPhase::PreparedEncoding,
-                stages,
-                cause: LifecycleError::Verification,
-                diagnostic: Some(Arc::new(cause)),
-            })?;
+        let mut payload = initialized.encode().map_err(|cause| PreparationFailure {
+            phase: PreparationPhase::PreparedEncoding,
+            stages,
+            cause: LifecycleError::Verification,
+            diagnostic: Some(Arc::new(cause)),
+        })?;
         stages.preinit_ms = Some(payload.output().preinit_ms);
-        stages.prepared_encoding_ms = Some(payload.output().compile_ms);
+        stages.prepared_encoding_ms = Some(payload.output().prepared_encoding_ms);
         let (capabilities, withheld) = payload.take_statistics();
         let compiled = payload.output().initialized.compiled;
         let mut warnings = Vec::new();

@@ -22,9 +22,9 @@ pub struct CaptureOutput {
     pub initialized: PreparationStatistics,
     /// Initialization, compilation and state-verification wall time.
     pub preinit_ms: f64,
-    /// Native output encoding.
-    pub compile_ms: f64,
-    prepared: std::sync::Arc<Vec<u8>>,
+    /// Native, memory, state and manifest encoding, excluding the restore check.
+    pub prepared_encoding_ms: f64,
+    prepared: super::PreparedTemplate,
     manifest_sha256: [u8; 32],
 }
 
@@ -35,9 +35,13 @@ impl CaptureOutput {
         self.manifest_sha256
     }
 
-    /// Encoded native module and explicit state for a matching sandbox.
-    pub fn prepared_bytes(&self) -> &[u8] {
+    pub(in crate::wasm_sandbox) fn prepared(&self) -> &super::PreparedTemplate {
         &self.prepared
+    }
+
+    /// Pack the complete image only when the provider needs a single buffer.
+    pub fn prepared_bytes(&self) -> Result<&[u8], crate::wasm_sandbox::PreparedError> {
+        self.prepared.packet()
     }
 }
 
@@ -50,13 +54,15 @@ impl VerifiedCapture {
         occupied_ns: u64,
         compiled: bool,
     ) -> Result<(CaptureOutput, RestoredImage), CaptureError> {
-        let preinit_ms = start.elapsed().as_secs_f64() * 1000.0;
+        // Capture encodes the files before checking an independent restore.
+        // Charge that interval exactly once, to the encoding stage.
+        let preinit_ms = start.elapsed().saturating_sub(self.encoding).as_secs_f64() * 1000.0;
         let encoding = Instant::now();
-        let prepared = self
+        let manifest_sha256 = self
             .prepared
-            .encode_builder_output()
+            .manifest_sha256()
             .map_err(|error| CaptureError::Artifact(error.into()))?;
-        let compile_ms = encoding.elapsed().as_secs_f64() * 1000.0;
+        let prepared_encoding_ms = (self.encoding + encoding.elapsed()).as_secs_f64() * 1000.0;
         let output = CaptureOutput {
             initialized: PreparationStatistics {
                 preparation_occupancy_ns: occupied_ns,
@@ -65,12 +71,9 @@ impl VerifiedCapture {
                 compiled,
             },
             preinit_ms,
-            compile_ms,
-            prepared: prepared.into(),
-            manifest_sha256: self
-                .prepared
-                .manifest_sha256()
-                .map_err(|error| CaptureError::Artifact(error.into()))?,
+            prepared_encoding_ms,
+            prepared: self.prepared,
+            manifest_sha256,
         };
         Ok((output, self.restored))
     }

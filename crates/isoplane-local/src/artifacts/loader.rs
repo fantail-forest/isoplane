@@ -128,7 +128,7 @@ impl ExecutableLoader<ApplicationPlan> {
         Ok(hit)
     }
 
-    /// Decode only the immutable output paired with this verified
+    /// Accept only the immutable output paired with this verified
     /// mapping. A repeated publication must still prove its contents.
     pub(super) async fn capture(
         &self,

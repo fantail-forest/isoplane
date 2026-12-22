@@ -29,12 +29,8 @@ impl WasmSandbox {
         expected: PreparedIdentity,
         baseline: Option<&RestoredImage>,
     ) -> Result<PreparedTemplate, PreparedError> {
-        // SAFETY: only VerifiedCapture::encode issues this immutable buffer.
-        // Its native bytes come from the sandbox's compiled module.
-        unsafe {
-            self.image_reader()
-                .decode(output.prepared_bytes(), expected, baseline)
-        }
+        self.image_reader()
+            .verify_product(output.prepared(), expected, baseline)
     }
 
     /// Check the selected manifest and retain the verified sparse baseline.
