@@ -50,6 +50,21 @@ fn build_error(error: BaselineBuildError) -> ArtifactError {
     }
 }
 
+/// The same observation is made under a shared lease and again after
+/// taking the creation lock. Only a disposable project may need repair.
+enum EntryState {
+    Ready(RestoredImage),
+    Absent,
+    Unrecorded,
+    Damaged,
+}
+
+enum Claim {
+    Read,
+    Publish,
+    Repair,
+}
+
 enum Access {
     Ready(RestoredImage),
     Retry,
@@ -99,6 +114,25 @@ impl Entry {
             // The project retention lease excludes directory removal, and
             // Windows denies replacing the opened lock file.
             Ok(lock.metadata().map_err(storage)?.is_file())
+        }
+    }
+
+    /// A writer may need this same worker pool to finish publishing.
+    /// Leave contention to the async caller and recheck a replaced lock.
+    fn claim(&self, claim: Claim) -> Result<Option<File>, ArtifactError> {
+        let file = self.open()?;
+        let result = match claim {
+            Claim::Read => fs4::FileExt::try_lock_shared(&file),
+            Claim::Publish | Claim::Repair => fs4::FileExt::try_lock(&file),
+        };
+        match result {
+            Ok(()) if self.current(&file)? => Ok(Some(file)),
+            // A live mapping can prevent repair indefinitely.
+            Err(fs4::TryLockError::WouldBlock) if matches!(claim, Claim::Repair) => {
+                Err(ArtifactError::Unavailable)
+            }
+            Ok(()) | Err(fs4::TryLockError::WouldBlock) => Ok(None),
+            Err(fs4::TryLockError::Error(error)) => Err(storage(error)),
         }
     }
 
@@ -217,72 +251,71 @@ impl LocalBaselineCache {
         &self,
         entry: &Entry,
         identity: PreparedIdentity,
-    ) -> Result<Option<RestoredImage>, ArtifactError> {
-        let receipt = entry.receipt()?;
-        if receipt.is_some() {
+    ) -> Result<EntryState, ArtifactError> {
+        if let Some(digest) = entry.receipt()? {
             if !directory::present(&entry.directory)? {
                 return Err(ArtifactError::Missing);
             }
-            return self.read(entry, identity, receipt).map(Some);
+            return self
+                .read(entry, identity, Some(digest))
+                .map(EntryState::Ready);
         }
         #[cfg(unix)]
         if entry.referenced()? {
             return Err(ArtifactError::Missing);
         }
-        if !directory::present(&entry.directory)? || entry.receipt.is_some() {
-            return Ok(None);
+        if !directory::present(&entry.directory)? {
+            return Ok(EntryState::Absent);
+        }
+        if entry.receipt.is_some() {
+            return Ok(EntryState::Unrecorded);
         }
         match self.read(entry, identity, None) {
-            Ok(template) => Ok(Some(template)),
+            Ok(template) => Ok(EntryState::Ready(template)),
             Err(ArtifactError::Missing | ArtifactError::Corrupt | ArtifactError::Incompatible) => {
-                Ok(None)
+                Ok(EntryState::Damaged)
             }
             Err(error) => Err(error),
         }
     }
 
-    /// A writer may need this same pool to compile or finish publishing.
-    /// Never hold a worker waiting for another owner to release the file.
     fn inspect(self, identity: PreparedIdentity) -> Result<Access, ArtifactError> {
         let entry = self.entry(&identity);
-        let shared = entry.open()?;
-        match fs4::FileExt::try_lock_shared(&shared) {
-            Ok(()) if entry.current(&shared)? => {}
-            Ok(()) | Err(fs4::TryLockError::WouldBlock) => return Ok(Access::Retry),
-            Err(fs4::TryLockError::Error(error)) => return Err(storage(error)),
-        }
-        if let Some(mut template) = self.existing(&entry, identity)? {
-            template.retain_storage(Arc::new(shared));
-            match self.location {
-                #[cfg(feature = "development")]
-                Location::Project(lease) => template.retain_storage(lease),
-                #[cfg(unix)]
-                Location::Installation { .. } => {}
+        let Some(shared) = entry.claim(Claim::Read)? else {
+            return Ok(Access::Retry);
+        };
+        let claim = match self.existing(&entry, identity)? {
+            EntryState::Ready(mut template) => {
+                template.retain_storage(Arc::new(shared));
+                match self.location {
+                    #[cfg(feature = "development")]
+                    Location::Project(lease) => template.retain_storage(lease),
+                    #[cfg(unix)]
+                    Location::Installation { .. } => {}
+                }
+                return Ok(Access::Ready(template));
             }
-            return Ok(Access::Ready(template));
-        }
-        let damaged = entry.receipt.is_none() && directory::present(&entry.directory)?;
+            EntryState::Absent | EntryState::Unrecorded => Claim::Publish,
+            EntryState::Damaged => Claim::Repair,
+        };
         drop(shared);
-
-        let exclusive = entry.open()?;
-        match fs4::FileExt::try_lock(&exclusive) {
-            Ok(()) if entry.current(&exclusive)? => {}
-            // A live mapping can prevent repair of a disposable entry indefinitely.
-            Err(fs4::TryLockError::WouldBlock) if damaged => {
-                return Err(ArtifactError::Unavailable)
+        let Some(exclusive) = entry.claim(claim)? else {
+            return Ok(Access::Retry);
+        };
+        match self.existing(&entry, identity)? {
+            EntryState::Ready(_) => return Ok(Access::Retry),
+            EntryState::Unrecorded => {
+                // A rename won before its receipt was flushed. Reverify and
+                // record that exact image without replaying initialization.
+                let digest = self.read(&entry, identity, None)?.manifest_sha256()?;
+                entry.remember(&digest)?;
+                return Ok(Access::Retry);
             }
-            Ok(()) | Err(fs4::TryLockError::WouldBlock) => return Ok(Access::Retry),
-            Err(fs4::TryLockError::Error(error)) => return Err(storage(error)),
-        }
-        if self.existing(&entry, identity)?.is_some() {
-            return Ok(Access::Retry);
-        }
-        if entry.receipt.is_some() && directory::present(&entry.directory)? {
-            // A rename may have succeeded before the receipt was flushed.
-            // Recover that exact verified image without replaying startup.
-            let digest = self.read(&entry, identity, None)?.manifest_sha256()?;
-            entry.remember(&digest)?;
-            return Ok(Access::Retry);
+            EntryState::Damaged => {
+                tracing::warn!(path=%entry.directory.display(),"retiring an invalid disposable runtime baseline");
+                std::fs::remove_dir_all(&entry.directory).map_err(storage)?;
+            }
+            EntryState::Absent => {}
         }
         let creation = Creation::begin(self, entry, identity, exclusive)?;
         Ok(Access::Create(Box::new(creation)))
@@ -346,10 +379,6 @@ impl Creation {
             },
             #[cfg(feature = "development")]
             Location::Project(lease) => {
-                if directory::present(&entry.directory)? {
-                    tracing::warn!(path=%entry.directory.display(),"retiring an invalid disposable runtime baseline");
-                    std::fs::remove_dir_all(&entry.directory).map_err(storage)?;
-                }
                 let directory =
                     directory::temporary(Some(lease.directory()), "compiler-").map_err(storage)?;
                 // SAFETY: the new temporary directory is private and empty.
