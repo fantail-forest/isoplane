@@ -15,6 +15,8 @@ mod diagnostics;
 mod ingress_capacity;
 mod memory_pressure;
 mod observation;
+#[cfg(feature = "offline-publication")]
+mod offline;
 mod package;
 mod runtime_assembly;
 
@@ -36,4 +38,4 @@ pub mod testing {
 }
 
 #[cfg(feature = "offline-publication")]
-pub use runtime_assembly::offline::ApprovedRelease;
+pub use offline::publish_runtime;

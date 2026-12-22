@@ -1,8 +1,8 @@
 //! Process startup is linear. Only the supervisor owns the installation,
 //! and each accept task receives its own listener and its direct dependencies.
-#[cfg(feature = "offline-publication")]
-pub(crate) mod offline;
 mod releases;
+#[cfg(feature = "offline-publication")]
+pub(crate) use releases::installed as installed_release;
 mod supervision;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) mod testing;

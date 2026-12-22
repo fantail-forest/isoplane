@@ -32,7 +32,7 @@ pub(super) fn bind(
 
 /// Resolve the operator's exact SDK when there is no application package.
 /// During deployment the package reader has already checked that module.
-pub(super) fn installed(
+pub(crate) fn installed(
     pin: &ConfiguredRelease,
     manifest: &AppManifest,
     engine: &WasmSandbox,
