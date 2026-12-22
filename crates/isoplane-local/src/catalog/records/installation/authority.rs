@@ -68,11 +68,6 @@ impl DeploymentLock {
     }
 }
 
-fn own(directory: &Directory, name: &str, mode: LockMode) -> Result<Lock, RecordError> {
-    Lock::acquire(directory, name, mode)?
-        .ok_or_else(|| RecordError::Busy(directory.path().join(name).display().to_string()))
-}
-
 pub(crate) struct Transaction<'a> {
     records: &'a DeploymentRecords,
     file: Lock,
@@ -125,10 +120,16 @@ impl DeploymentRecords {
         Ok(())
     }
 
+    fn lock(&self, directory: &Directory, name: &str, mode: LockMode) -> Result<Lock, RecordError> {
+        self.verify()?;
+        let held = Lock::acquire(directory, name, mode)?
+            .ok_or_else(|| RecordError::Busy(directory.path().join(name).display().to_string()))?;
+        self.verify()?;
+        Ok(held)
+    }
+
     pub fn daemon(&self) -> Result<DaemonLease, RecordError> {
-        self.verify()?;
-        let held = own(&self.0.root, "daemon.lock", LockMode::Try)?;
-        self.verify()?;
+        let held = self.lock(&self.0.root, "daemon.lock", LockMode::Try)?;
         Ok(DaemonLease {
             held,
             records: self.clone(),
@@ -136,9 +137,7 @@ impl DeploymentRecords {
     }
 
     pub fn deployment(&self) -> Result<DeploymentLock, RecordError> {
-        self.verify()?;
-        let held = own(&self.0.root, "deploy.lock", LockMode::Try)?;
-        self.verify()?;
+        let held = self.lock(&self.0.root, "deploy.lock", LockMode::Try)?;
         Ok(DeploymentLock {
             held,
             records: self.clone(),
@@ -149,9 +148,7 @@ impl DeploymentRecords {
     pub(crate) fn transaction(&self) -> Result<Transaction<'_>, RecordError> {
         static LOCAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
         let local = LOCAL.lock();
-        self.verify()?;
-        let file = own(self.artifacts(), "store.lock", LockMode::Wait)?;
-        self.verify()?;
+        let file = self.lock(self.artifacts(), "store.lock", LockMode::Wait)?;
         Ok(Transaction {
             records: self,
             file,
