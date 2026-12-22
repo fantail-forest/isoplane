@@ -56,16 +56,34 @@ impl Credit {
         }
     }
 
+    /// Elapsed time and unused request allowance both repay debt before
+    /// filling the balance. Only credit that fits counts toward the source.
+    fn deposit(&mut self, now: Instant, ns: u128) -> u64 {
+        let room = CAPACITY_NS.saturating_sub(self.balance_ns);
+        let accepted = ns.min(room as u128) as i64;
+        self.balance_ns += accepted;
+        if self.balance_ns >= INITIAL_NS {
+            if let Some(since) = self.throttled_since.take() {
+                self.throttled += now.saturating_duration_since(since);
+            }
+        }
+        accepted as u64
+    }
+
     fn refill(&mut self, now: Instant) {
         let elapsed_ns = now.saturating_duration_since(self.updated).as_nanos();
         let available_ns = elapsed_ns + u128::from(self.refill_remainder_ns);
-        let earned_ns = (available_ns / u128::from(REFILL_DIVISOR)).min(i64::MAX as u128) as i64;
-        self.refill_remainder_ns = (available_ns % u128::from(REFILL_DIVISOR)) as u64;
-        let accepted_ns = earned_ns.min(CAPACITY_NS.saturating_sub(self.balance_ns));
-        self.balance_ns = self.balance_ns.saturating_add(accepted_ns);
-        self.refilled_ns = self.refilled_ns.saturating_add(accepted_ns as u64);
+        let divisor = u128::from(REFILL_DIVISOR);
+        self.refill_remainder_ns = (available_ns % divisor) as u64;
+        let accepted = self.deposit(now, available_ns / divisor);
+        self.refilled_ns = self.refilled_ns.saturating_add(accepted);
         self.updated = now;
-        self.resume_if_ready(now);
+    }
+
+    fn donate(&mut self, now: Instant, unused: Duration) {
+        self.refill(now);
+        let accepted = self.deposit(now, unused.as_nanos());
+        self.donated_ns = self.donated_ns.saturating_add(accepted);
     }
 
     fn allowance(&mut self, now: Instant) -> Result<Duration, Instant> {
@@ -90,11 +108,10 @@ impl Credit {
         self.consumed_ns = self.consumed_ns.saturating_add(ns as u64);
     }
 
-    fn resume_if_ready(&mut self, now: Instant) {
+    fn queued(&mut self, now: Instant) {
+        self.refill(now);
         if self.balance_ns >= INITIAL_NS {
-            if let Some(since) = self.throttled_since.take() {
-                self.throttled += now.saturating_duration_since(since);
-            }
+            self.eligible_since.get_or_insert(now);
         }
     }
 }
@@ -323,12 +340,9 @@ impl BackgroundWork {
     }
 
     fn queued(&self) {
-        let now = self.lifetime.idle.now();
-        let mut credit = self.credit.lock();
-        credit.refill(now);
-        if credit.balance_ns >= INITIAL_NS {
-            credit.eligible_since.get_or_insert(now);
-        }
+        // Sample after locking, as for a charge or donation. An earlier
+        // timestamp could rewind the last refill when these race.
+        self.credit.lock().queued(self.lifetime.idle.now());
     }
 
     fn take_thread_wait(&self) -> Duration {
@@ -358,12 +372,7 @@ impl BackgroundWork {
         if credit.retired {
             return;
         }
-        credit.refill(self.lifetime.idle.now());
-        let ns = (unused.as_nanos().min(i64::MAX as u128) as i64)
-            .min(CAPACITY_NS.saturating_sub(credit.balance_ns));
-        credit.balance_ns = credit.balance_ns.saturating_add(ns);
-        credit.donated_ns = credit.donated_ns.saturating_add(ns as u64);
-        credit.resume_if_ready(self.lifetime.idle.now());
+        credit.donate(self.lifetime.idle.now(), unused);
         drop(credit);
         self.changed.notify_waiters();
         if self.requested.load(Ordering::Acquire) && self.allowance().is_ok() {
