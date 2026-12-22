@@ -109,6 +109,5 @@ pub(super) fn region(
 
 mod imports;
 pub(super) use imports::DeclaredImport;
-pub(super) mod layout;
 mod memory;
 pub(super) use memory::{ImportContext, Memory, MemoryExports};

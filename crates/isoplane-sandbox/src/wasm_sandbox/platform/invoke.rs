@@ -2,21 +2,17 @@
 //! identifies the store and bounds the lifetime of all borrowed input.
 use super::{canonical, GuestImport, ImportScope, PlatformAbstractionLayer};
 use crate::wasm_sandbox::{
-    abi::{layout, AbiFault, DeclaredImport, ImportContext},
+    abi::{AbiFault, ImportContext},
     api::OperationId,
 };
 use isoplane_contracts::guest::imports::{
-    BufSpec, HostImport, ImportKind, MAX_ABORT_MESSAGE_BYTES, MAX_IN_BUFFER_BYTES,
-    MAX_OUT_BUFFER_BYTES,
+    HostImport, ImportKind, MAX_ABORT_MESSAGE_BYTES, MAX_IN_BUFFER_BYTES, MAX_OUT_BUFFER_BYTES,
 };
 use wasmtime::Result;
 
-/// Wasmtime checked the arity and scalar types against this declaration.
-/// The platform must still authorize the service and check its memory windows.
-pub(in crate::wasm_sandbox) struct HostCall<'a> {
-    pub(in crate::wasm_sandbox) import: DeclaredImport,
-    pub(in crate::wasm_sandbox) arguments: &'a [u64],
-}
+mod arguments;
+pub(in crate::wasm_sandbox) use arguments::HostCall;
+use arguments::{Arguments, Buffer};
 
 pub(in crate::wasm_sandbox) enum HostResult {
     /// Includes canonical operation results written to the guest's return area.
@@ -32,27 +28,28 @@ impl PlatformAbstractionLayer {
         call: HostCall<'_>,
     ) -> Result<HostResult> {
         let ImportScope(platform) = ctx.scope()?;
-        let raw = call.arguments;
-        let def = match call.import {
-            DeclaredImport::Native(pal) => {
-                let operation = pal.operation;
-                platform.authorize(operation.service)?;
-                return canonical::call(ctx, operation, raw)
+        let HostCall {
+            operation,
+            arguments,
+        } = call;
+        platform.authorize(operation)?;
+        let (scalars, buffer) = match arguments {
+            Arguments::Native(definition, values) => {
+                return canonical::call(ctx, definition, values)
                     .map(HostResult::Immediate)
                     .map_err(wasmtime::Error::from_anyhow);
             }
-            DeclaredImport::Service(def) => def,
+            Arguments::Service(scalars, buffer) => (scalars, buffer),
         };
-        platform.authorize(def.operation)?;
-        match def.operation {
+        match operation {
             HostImport::MemoryLimitBytes => return Ok(HostResult::Immediate(ctx.memory_limit())),
             HostImport::SocketCall | HostImport::PollCall => {
                 return canonical::packet(
                     ctx,
-                    def.operation,
-                    raw[0] as u32,
-                    raw[1] as u32,
-                    raw[2] as u32,
+                    operation,
+                    scalars[0] as u32,
+                    scalars[1] as u32,
+                    scalars[2] as u32,
                 )
                 .map(HostResult::Immediate)
                 .map_err(wasmtime::Error::from_anyhow)
@@ -61,9 +58,9 @@ impl PlatformAbstractionLayer {
                 let files = platform.files.clone();
                 let request = crate::wasm_sandbox::filesystem::FileRequest::decode(
                     ctx,
-                    raw[0] as u32,
-                    raw[1] as u32,
-                    raw[2] as u32,
+                    scalars[0] as u32,
+                    scalars[1] as u32,
+                    scalars[2] as u32,
                 )?;
                 files.apply(request).map_err(wasmtime::Error::from_anyhow)?;
                 return Ok(HostResult::Immediate(0));
@@ -71,53 +68,47 @@ impl PlatformAbstractionLayer {
             HostImport::ClockNowCoarse => return Ok(HostResult::Immediate(ctx.clock_ms())),
             #[cfg(feature = "rust-guests")]
             HostImport::UnsafeToTrap => {
-                ctx.defer_grace(raw[0] != 0);
+                ctx.defer_grace(scalars[0] != 0);
                 return Ok(HostResult::Immediate(0));
-            }
-            HostImport::Abort => {
-                // Best effort only. The bounded diagnostic stays private.
-                let bytes = ctx
-                    .bytes(raw[0] as u32, raw[1] as usize)
-                    .unwrap_or_default();
-                let message =
-                    String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_ABORT_MESSAGE_BYTES)])
-                        .into_owned();
-                return Err(AbiFault::Abort(message).into());
             }
             _ => {}
         }
 
         let mut call = GuestImport {
-            import: def.operation,
+            import: operation,
             payload: &[],
-            scalars: layout::scalars_of(def, raw),
+            scalars,
         };
-        let platform = match def.buf {
-            BufSpec::None => platform,
-            BufSpec::In(i) => {
-                let i = usize::from(i);
-                let (ptr, len) = (raw[i] as usize, raw[i + 1] as usize);
+        let platform = match buffer {
+            Buffer::None => platform,
+            Buffer::Input(ptr, len) if operation == HostImport::Abort => {
+                // Best effort only. The bounded diagnostic stays private.
+                let bytes = ctx.bytes(ptr, len).unwrap_or_default();
+                let message =
+                    String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_ABORT_MESSAGE_BYTES)])
+                        .into_owned();
+                return Err(AbiFault::Abort(message).into());
+            }
+            Buffer::Input(ptr, len) => {
                 // Response writes reserve their own instance byte budget.
-                if !matches!(def.operation, HostImport::RespNew | HostImport::RespWrite)
+                if !matches!(operation, HostImport::RespNew | HostImport::RespWrite)
                     && len > MAX_IN_BUFFER_BYTES
                 {
                     return Err(AbiFault::InvalidMemory("input exceeds the host byte cap").into());
                 }
-                let (ImportScope(platform), input) = ctx.window(ptr, len)?;
+                let (ImportScope(platform), input) = ctx.window(ptr as usize, len)?;
                 call.payload = input;
                 platform
             }
-            BufSpec::Out(i) => {
-                let i = usize::from(i);
-                let (ptr, cap) = (raw[i] as usize, raw[i + 1] as usize);
+            Buffer::Output(ptr, cap) => {
                 if cap > MAX_OUT_BUFFER_BYTES {
                     return Err(AbiFault::InvalidMemory("output exceeds the host byte cap").into());
                 }
-                let (ImportScope(platform), target) = ctx.window(ptr, cap)?;
+                let (ImportScope(platform), target) = ctx.window(ptr as usize, cap)?;
                 return platform.fill(call, target);
             }
         };
-        match def.kind {
+        match operation.definition().kind {
             ImportKind::Sync => Ok(HostResult::Immediate(platform.call_sync(call)? as u64)),
             ImportKind::Future => {
                 let id = platform.call_future(call)?;

@@ -45,10 +45,7 @@ fn define(linker: &mut Linker<StoreState>, import: DeclaredImport) -> Result<()>
                 _ => wasmtime::bail!("expected integer import parameter"),
             };
         }
-        let call = HostCall {
-            import,
-            arguments: &scalars[..args.len()],
-        };
+        let call = HostCall::linked(import, &scalars);
         let result = PlatformAbstractionLayer::invoke(&mut ImportContext::new(caller), call)?;
         if let Some(slot) = results.first_mut() {
             let value = match result {
