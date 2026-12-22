@@ -65,10 +65,9 @@ use std::{
 use isoplane_contracts::identity::InstanceId;
 use parking_lot::Mutex;
 
-use self::{
-    idle::Allocation,
-    resident::{LifecycleTier, ResidentInstance},
-};
+#[cfg(test)]
+use self::idle::Allocation;
+use self::resident::{LifecycleTier, ResidentInstance};
 use super::{
     accounting::statistics::ExecutionMetrics,
     lifecycle::Registration,
@@ -212,25 +211,6 @@ impl InstanceManager {
             }
         }
         suspension
-    }
-}
-
-impl InstanceManager {
-    /// Reservations can outlive the turn that made them eligible. A new
-    /// template at its memory limit is permitted exactly one initial start.
-    fn admit_start(&self, slot: &ResidentInstance, source: Allocation) -> bool {
-        if source != Allocation::Restored && !slot.accepts_another_request() {
-            slot.retire();
-            return false;
-        }
-        if source == Allocation::Joined && !self.occupancy.can_start_join(slot.id()) {
-            return false;
-        }
-        if !slot.scopes().idle_deadline().admit() {
-            slot.retire();
-            return false;
-        }
-        true
     }
 }
 

@@ -644,12 +644,46 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
 
 #[test]
 fn a_queued_join_rechecks_memory_before_starting() {
-    let executor = ExecutionEngine::build(
+    use isoplane_contracts::capacity::*;
+    use tokio::sync::Semaphore;
+
+    // The first request holds the only grant on this store. A join that
+    // became ineligible must move before requesting a slot from this host.
+    #[derive(Default)]
+    struct SingleSlot(Mutex<BTreeMap<InstanceId, Arc<Semaphore>>>);
+
+    #[async_trait::async_trait]
+    impl ExecutionCapacity for SingleSlot {
+        async fn reserve(
+            &self,
+            request: CapacityRequest,
+            policy: ReservationPolicy,
+        ) -> Result<CapacityLease, CapacityError> {
+            policy.check(false)?;
+            if let CapacityRequest::RequestSlot { instance, .. } = request {
+                return self
+                    .0
+                    .lock()
+                    .entry(instance)
+                    .or_insert_with(|| Arc::new(Semaphore::new(1)))
+                    .clone()
+                    .try_acquire_owned()
+                    .map(CapacityLease::hold)
+                    .map_err(|_| CapacityError::Exhausted);
+            }
+            Ok(CapacityLease::hold(()))
+        }
+    }
+
+    let executor = ExecutionEngine::assemble(
         ExecutionConfig {
             exec_threads: 1,
             ..crate::fakes::execution_config("join-recheck")
         },
         crate::execution_engine::fixtures::services(),
+        Arc::new(SingleSlot::default()),
+        Default::default(),
+        EngineSource::Isolated,
     )
     .expect("executor without workers");
     let wasm = wat::parse_str(
@@ -750,8 +784,8 @@ fn a_queued_join_rechecks_memory_before_starting() {
     let owner = job.owner().clone();
     executor.scheduler.run_dispatch(job);
     assert_ne!(
-        owner.instance(),
-        Some(slot.id()),
+        owner.instance().expect("rerouted join entered"),
+        slot.id(),
         "another instance handles the request"
     );
     assert_eq!(

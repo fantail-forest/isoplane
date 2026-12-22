@@ -125,9 +125,28 @@ impl InstanceManager {
         })
     }
 
-    /// Recheck the pin with both the instance guard and sandbox claim held.
-    /// The request lease stays local until all checks, including the second
-    /// cancellation check after reservation, have succeeded.
+    /// A waiting join may outlive the slice that made it eligible.
+    /// A fresh template at its memory limit may run its initial request.
+    fn recheck_start(&self, slot: &ResidentInstance, source: Allocation) -> bool {
+        if source != Allocation::Restored && !slot.accepts_another_request() {
+            slot.retire();
+            return false;
+        }
+        source != Allocation::Joined || self.occupancy.can_start_join(slot.id())
+    }
+
+    /// Only the final decision under the placement guard renews the idle window.
+    pub(super) fn admit_start(&self, slot: &ResidentInstance, source: Allocation) -> bool {
+        if !self.recheck_start(slot, source) {
+            return false;
+        }
+        if !slot.scopes().idle_deadline().admit() {
+            slot.retire();
+            return false;
+        }
+        true
+    }
+
     fn authorize_start(
         &self,
         slot: &Arc<ResidentInstance>,
@@ -142,16 +161,21 @@ impl InstanceManager {
         {
             return Err(PlacementError::Stale.into());
         }
+        let unavailable = if request.instance().is_some() {
+            Withdrawal::Failed(PlacementError::Stale)
+        } else {
+            Withdrawal::Retry
+        };
+        // An obsolete join returns to scheduling even if the host could
+        // no longer grant a request slot on the original instance.
+        if !self.recheck_start(slot, source) {
+            return Err(unavailable);
+        }
         let lease = self.reserve_request(slot, request)?;
-        // Invalidate the idle window under the same guard as retirement.
         let _placement = self.placement(request.entry());
         self.check(request)?;
         if !self.admit_start(slot, source) {
-            return if request.instance().is_some() {
-                Err(PlacementError::Stale.into())
-            } else {
-                Err(Withdrawal::Retry)
-            };
+            return Err(unavailable);
         }
         Ok(lease)
     }
