@@ -595,14 +595,24 @@ tasks:
   debugger:hotreload:package:prepared:
     internal: true
     deps: [package:debugger:prepared]
+    env:
+      ISOPLANE_RUNTIME_DIRECTORY: '{{.MODULES}}'
     sources:
       - '{{.ROOT_DIR}}/.build/clr-anycpu/package-fixtures/debugger.tar'
+      - '{{.MANAGED}}/bin/Debugger/**/*'
+      - '{{.MANAGED}}/obj/Debugger/project.assets.json'
+      - '{{.CLI}}'
+      - '{{.MODULES}}/runtime.json'
       - '{{.ROOT_DIR}}/taskfiles/fixtures.yml'
     generates:
       - '{{.HOT_RELOAD_ARTIFACTS}}/debugger.tar'
     cmds:
       - 'mkdir -p "{{.HOT_RELOAD_ARTIFACTS}}"'
-      - 'cp "{{.ROOT_DIR}}/.build/clr-anycpu/package-fixtures/debugger.tar" "{{.HOT_RELOAD_ARTIFACTS}}/debugger.tar"'
+      # Hot Reload needs the exact module and source paths used to compile this host's deltas.
+      - cmd: 'cp "{{.ROOT_DIR}}/.build/clr-anycpu/package-fixtures/debugger.tar" "{{.HOT_RELOAD_ARTIFACTS}}/debugger.tar"'
+        platforms: [linux]
+      - cmd: '"{{.DOTNET}}" "{{.CLI}}" bundle --no-build --project "{{.ROOT_DIR}}/guest-runtime/tests/packages/debugger" --output "{{.HOT_RELOAD_ARTIFACTS}}/debugger.tar"'
+        platforms: [darwin, windows]
 
   debugger:hotreload:package:
     desc: Prepare the reusable guest whose symbols match this host's compiler paths
