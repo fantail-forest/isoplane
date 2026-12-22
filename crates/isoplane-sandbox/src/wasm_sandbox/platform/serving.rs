@@ -1,7 +1,5 @@
 use super::NativeRequest;
-use super::NativeRequest::{Handle, Socket};
 use super::{DispatchScope, InstancePlatform};
-use crate::wasm_sandbox::{network::SocketOperation, resources::HandleRequest};
 use std::sync::Arc;
 
 use super::{BindingError, GuestImport};
@@ -134,48 +132,17 @@ impl ServingPlatform {
         isoplane_contracts::guest::native_io::Response,
         isoplane_contracts::guest::native_io::Error,
     > {
-        let starts_work = match &request {
-            Handle(HandleRequest::Timer(duration)) => duration.0 != 0,
-            Handle(HandleRequest::Network | HandleRequest::Subscribe(_)) => true,
-            Handle(
-                HandleRequest::Ready(_)
-                | HandleRequest::ErrorMessage(_)
-                | HandleRequest::ErrorCode(_)
-                | HandleRequest::Poll(_)
-                | HandleRequest::Drop { .. },
-            ) => false,
-            Socket(
-                SocketOperation::SocketAddress { .. }
-                | SocketOperation::NoDelay { .. }
-                | SocketOperation::KeepAlive { .. }
-                | SocketOperation::BufferSize { .. }
-                | SocketOperation::Shutdown { .. },
-            ) => false,
-            Socket(
-                SocketOperation::Resolve { .. }
-                | SocketOperation::NextAddress(_)
-                | SocketOperation::CreateTcp(_)
-                | SocketOperation::Connect { .. }
-                | SocketOperation::FinishConnect(_)
-                | SocketOperation::Read { .. }
-                | SocketOperation::TrySend { .. },
-            ) => true,
-        };
         let owner = self.native_dispatch().ok_or_else(|| {
             isoplane_contracts::guest::native_io::Error::Denied(
                 "native I/O dispatch has ended".into(),
             )
         })?;
-        if starts_work && self.work_cancelled(&owner) {
-            return Err(isoplane_contracts::guest::native_io::Error::Denied(
-                "dispatch is cancelled".into(),
-            ));
-        }
         let context = self.platform.context_for(&owner);
         super::native::apply(
             &self.platform.resources,
             request,
             NativeIo::bind(self.platform.connection_owner(), context),
+            || self.work_cancelled(&owner),
         )
     }
 

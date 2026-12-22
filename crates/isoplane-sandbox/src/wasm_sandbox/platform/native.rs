@@ -21,33 +21,47 @@ pub(super) fn apply(
     resources: &GuestResourceTable,
     request: NativeRequest,
     bindings: NativeIo<'_>,
+    cancelled: impl FnOnce() -> bool,
 ) -> Result<Response, Error> {
-    let operation = match &request {
-        Handle(HandleRequest::Network) => "network",
-        Socket(SocketOperation::Resolve { .. }) => "resolve",
-        Socket(SocketOperation::NextAddress(_)) => "next_address",
-        Socket(SocketOperation::CreateTcp(_)) => "create_tcp",
-        Socket(SocketOperation::Connect { .. }) => "connect",
-        Socket(SocketOperation::FinishConnect(_)) => "finish_connect",
-        Socket(SocketOperation::Read { .. }) => "read",
-        Socket(SocketOperation::TrySend { .. }) => "send",
-        Handle(HandleRequest::ErrorMessage(_)) => "error_message",
-        Handle(HandleRequest::ErrorCode(_)) => "error_code",
-        Socket(SocketOperation::SocketAddress { .. }) => "socket_address",
-        Socket(SocketOperation::NoDelay { .. }) => "no_delay",
-        Socket(SocketOperation::KeepAlive { .. }) => "keep_alive",
-        Socket(SocketOperation::BufferSize { .. }) => "buffer_size",
-        Socket(SocketOperation::Shutdown { .. }) => "shutdown",
-        Handle(HandleRequest::Subscribe(_)) => "subscribe",
-        Handle(HandleRequest::Timer(_)) => "timer",
-        Handle(HandleRequest::Ready(_)) => "ready",
-        Handle(HandleRequest::Poll(_)) => "poll",
-        Handle(HandleRequest::Drop { .. }) => "drop",
+    // Cancellation leaves immediate queries and cleanup available. A
+    // completion can also carry a failure already reported by its producer.
+    enum Work {
+        Immediate,
+        Start,
+        Completion,
+    }
+    let (operation, work) = match &request {
+        Handle(HandleRequest::Network) => ("network", Work::Start),
+        Socket(SocketOperation::Resolve { .. }) => ("resolve", Work::Start),
+        Socket(SocketOperation::NextAddress(_)) => ("next_address", Work::Completion),
+        Socket(SocketOperation::CreateTcp(_)) => ("create_tcp", Work::Start),
+        Socket(SocketOperation::Connect { .. }) => ("connect", Work::Start),
+        Socket(SocketOperation::FinishConnect(_)) => ("finish_connect", Work::Completion),
+        Socket(SocketOperation::Read { .. }) => ("read", Work::Start),
+        Socket(SocketOperation::TrySend { .. }) => ("send", Work::Start),
+        Handle(HandleRequest::ErrorMessage(_)) => ("error_message", Work::Immediate),
+        Handle(HandleRequest::ErrorCode(_)) => ("error_code", Work::Immediate),
+        Socket(SocketOperation::SocketAddress { .. }) => ("socket_address", Work::Immediate),
+        Socket(SocketOperation::NoDelay { .. }) => ("no_delay", Work::Immediate),
+        Socket(SocketOperation::KeepAlive { .. }) => ("keep_alive", Work::Immediate),
+        Socket(SocketOperation::BufferSize { .. }) => ("buffer_size", Work::Immediate),
+        Socket(SocketOperation::Shutdown { .. }) => ("shutdown", Work::Immediate),
+        Handle(HandleRequest::Subscribe(_)) => ("subscribe", Work::Start),
+        Handle(HandleRequest::Timer(duration)) => (
+            "timer",
+            if duration.0 == 0 {
+                Work::Immediate
+            } else {
+                Work::Start
+            },
+        ),
+        Handle(HandleRequest::Ready(_)) => ("ready", Work::Immediate),
+        Handle(HandleRequest::Poll(_)) => ("poll", Work::Immediate),
+        Handle(HandleRequest::Drop { .. }) => ("drop", Work::Immediate),
     };
-    let observes_completion = matches!(
-        &request,
-        Socket(SocketOperation::NextAddress(_) | SocketOperation::FinishConnect(_))
-    );
+    if !matches!(work, Work::Immediate) && cancelled() {
+        return Err(Error::Denied("dispatch is cancelled".into()));
+    }
     let span = tracing::info_span!("native_io", tenant = %bindings.connection.tenant(), instance = %bindings.connection.instance(), operation);
     let _entered = span.enter();
     let result = match request {
@@ -55,7 +69,7 @@ pub(super) fn apply(
         Socket(request) => OutboundConnections::operate(resources, request, bindings),
     };
     if let Err(error) = &result {
-        let already_reported = observes_completion
+        let already_reported = matches!(work, Work::Completion)
             && matches!(
                 error,
                 Error::Dns { .. } | Error::Connection { .. } | Error::Denied(_)
@@ -98,7 +112,7 @@ mod fixture {
             request: NativeRequest,
             owner: &ServingPlatform,
         ) -> Result<Response, Error> {
-            owner.test_native_io(|scope| apply(self, request, scope))
+            owner.test_native_io(|scope| apply(self, request, scope, || false))
         }
     }
 

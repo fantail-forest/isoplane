@@ -65,6 +65,7 @@ impl PreparationOperations {
             &self.resources,
             request,
             NativeIo::bind(&self.owner, Some(&self.runtime)),
+            || false, // Private initialization has no request cancellation.
         )
     }
 
