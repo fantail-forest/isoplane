@@ -4,7 +4,7 @@ use super::{write_image, ArtifactWriter};
 use crate::artifacts::{
     failure::{read_error, storage},
     loader::VerifiedOutput,
-    receipt::{StoredBase, StoredInputs},
+    receipt::{SettingsBinding, StoredBase, StoredInputs},
     ArtifactLease, StagedReceipt,
 };
 use crate::{
@@ -13,7 +13,10 @@ use crate::{
     protected,
     settings::SettingsDigest,
 };
-use isoplane_providers::artifact_manager::ArtifactError;
+use isoplane_contracts::identity::Revision;
+use isoplane_providers::{
+    application_secret_source::SettingsError, artifact_manager::ArtifactError,
+};
 
 #[cfg(feature = "offline-publication")]
 mod offline;
@@ -53,20 +56,26 @@ impl<'a> SealTarget<'a> {
         }
     }
 
-    pub(crate) fn binding(&self) -> (&str, &StagedReceipt) {
-        (self.owner, self.receipt)
+    pub(crate) fn identity(&self) -> (&'a str, Revision) {
+        (self.owner, self.receipt.revision())
     }
 
-    pub(crate) fn directory(&self) -> Result<&std::path::Path, protected::PrivateFileError> {
+    /// Only a completed write against the same lease can finish this receipt.
+    pub(crate) fn write(
+        self,
+        persist: impl FnOnce(&std::path::Path, SettingsBinding) -> Result<SettingsDigest, SettingsError>,
+    ) -> Result<SettingsDigest, SettingsError> {
         self.publication.verify()?;
-        Ok(self.publication.directory())
-    }
-
-    /// Record the settings writer's result only on this live publication.
-    pub(crate) fn sealed(self, digest: SettingsDigest) -> Result<(), protected::PrivateFileError> {
+        let directory = self.publication.directory();
+        if self.receipt.settings_digest.is_some()
+            || directory.file_name() != Some(std::ffi::OsStr::new(self.receipt.locator().as_str()))
+        {
+            return Err(SettingsError::WrongEpoch);
+        }
+        let digest = persist(directory, self.receipt.settings_binding()?)?;
         self.publication.verify()?;
         self.receipt.settings_digest = Some(digest);
-        Ok(())
+        Ok(digest)
     }
 }
 

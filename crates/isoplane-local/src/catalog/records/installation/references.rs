@@ -56,7 +56,7 @@ impl Transaction<'_> {
             if owner
                 .as_ref()
                 .is_some_and(|expected| expected != &selection.owner)
-                || !keys.insert(receipt.artifact_key.clone())
+                || !keys.insert(receipt.locator().clone())
             {
                 return Err(RecordError::Identity(app.clone()));
             }

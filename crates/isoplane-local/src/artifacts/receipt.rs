@@ -5,6 +5,8 @@ use isoplane_contracts::{
     identity::{DeploymentId, Revision, SettingsEpoch},
     lifecycle::{SettingsDigest, TemplateReference, TemplateScope},
 };
+#[cfg(unix)]
+use isoplane_providers::application_secret_source::SettingsError;
 
 /// An opaque directory name beneath this node's prepared-artifact registry.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -151,7 +153,37 @@ impl StoredInputs {
     }
 }
 
+/// The part of a receipt that a protected settings envelope must match.
+#[cfg(unix)]
+pub(crate) struct SettingsBinding {
+    pub(crate) epoch: SettingsEpoch,
+    pub(crate) manifest_sha256: [u8; 32],
+    pub(crate) policy: [u8; 32],
+}
+
 impl<Seal> DeploymentReceipt<Seal> {
+    /// Preserve the stored policy digest across staging and readback.
+    #[cfg(unix)]
+    pub(crate) fn settings_binding(&self) -> Result<SettingsBinding, SettingsError> {
+        let encoded = serde_json::to_vec(&(
+            &self.manifest,
+            &self.runtime_profile,
+            &self.artifact_key,
+            &self.inputs,
+        ))
+        .map_err(|_| SettingsError::Malformed)?;
+        Ok(SettingsBinding {
+            epoch: self.inputs.epoch,
+            manifest_sha256: self.manifest_sha256,
+            policy: *blake3::hash(&encoded).as_bytes(),
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn locator(&self) -> &ArtifactLocator {
+        &self.artifact_key
+    }
+
     #[cfg(unix)]
     pub(crate) fn condition(&self) -> PublicationCondition {
         PublicationCondition {

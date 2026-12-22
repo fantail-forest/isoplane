@@ -24,24 +24,17 @@ struct Envelope {
     allowed_destinations: Vec<std::net::SocketAddr>,
 }
 
-fn policy<S>(receipt: &DeploymentReceipt<S>) -> Result<[u8; 32], SettingsError> {
-    let encoded = serde_json::to_vec(&(
-        &receipt.manifest,
-        &receipt.runtime_profile,
-        &receipt.artifact_key,
-        &receipt.inputs,
-    ))
-    .map_err(|_| SettingsError::Malformed)?;
-    Ok(*blake3::hash(&encoded).as_bytes())
-}
-
-fn classify(error: PrivateFileError) -> SettingsError {
-    match error {
-        PrivateFileError::Missing(_) => SettingsError::Missing,
-        PrivateFileError::Protection(_) | PrivateFileError::Unsupported => {
-            SettingsError::UnsafePermissions
+impl From<PrivateFileError> for SettingsError {
+    fn from(error: PrivateFileError) -> Self {
+        match error {
+            PrivateFileError::Missing(_) => SettingsError::Missing,
+            PrivateFileError::Protection(_) | PrivateFileError::Unsupported => {
+                SettingsError::UnsafePermissions
+            }
+            PrivateFileError::Changed(_) | PrivateFileError::Io { .. } => {
+                SettingsError::Unavailable
+            }
         }
-        PrivateFileError::Changed(_) | PrivateFileError::Io { .. } => SettingsError::Unavailable,
     }
 }
 
@@ -50,38 +43,35 @@ impl SettingsCapture {
         settings: &SettingsSnapshot,
         target: SealTarget<'_>,
     ) -> Result<SettingsDigest, SettingsError> {
-        let (owner, receipt) = target.binding();
-        settings.authorize(owner, &receipt.revision())?;
-        let directory = target.directory().map_err(classify)?;
-        if settings.epoch() != receipt.condition().settings
-            || receipt.settings_digest.is_some()
-            || directory.file_name() != Some(std::ffi::OsStr::new(receipt.artifact_key.as_str()))
-        {
-            return Err(SettingsError::WrongEpoch);
-        }
-        let mut configuration = Vec::new();
-        settings
-            .configuration()
-            .write_json(&mut configuration)
-            .map_err(|_| SettingsError::Unavailable)?;
-        let envelope = Envelope {
-            tenant: owner.to_owned(),
-            application: receipt.manifest.name.clone(),
-            version: receipt.version.clone(),
-            manifest_sha256: receipt.manifest_sha256,
-            policy: policy(receipt)?,
-            epoch: settings.epoch(),
-            configuration,
-            allowed_destinations: settings.destinations().to_vec(),
-        };
-        let encoded = serde_json::to_vec(&envelope).map_err(|_| SettingsError::Malformed)?;
-        if encoded.len() > MAX_BYTES {
-            return Err(SettingsError::Malformed);
-        }
-        let digest = SettingsDigest(*blake3::hash(&encoded).as_bytes());
-        protected::write_new(&directory.join(FILE), &encoded).map_err(classify)?;
-        target.sealed(digest).map_err(classify)?;
-        Ok(digest)
+        let (owner, revision) = target.identity();
+        settings.authorize(owner, &revision)?;
+        target.write(|directory, binding| {
+            if settings.epoch() != binding.epoch {
+                return Err(SettingsError::WrongEpoch);
+            }
+            let mut configuration = Vec::new();
+            settings
+                .configuration()
+                .write_json(&mut configuration)
+                .map_err(|_| SettingsError::Unavailable)?;
+            let envelope = Envelope {
+                tenant: owner.to_owned(),
+                application: revision.app,
+                version: revision.version,
+                manifest_sha256: binding.manifest_sha256,
+                policy: binding.policy,
+                epoch: settings.epoch(),
+                configuration,
+                allowed_destinations: settings.destinations().to_vec(),
+            };
+            let encoded = serde_json::to_vec(&envelope).map_err(|_| SettingsError::Malformed)?;
+            if encoded.len() > MAX_BYTES {
+                return Err(SettingsError::Malformed);
+            }
+            let digest = SettingsDigest(*blake3::hash(&encoded).as_bytes());
+            protected::write_new(&directory.join(FILE), &encoded)?;
+            Ok(digest)
+        })
     }
 }
 
@@ -99,18 +89,20 @@ impl Installed {
         root: &Path,
         receipt: &DeploymentReceipt,
     ) -> Result<Self, SettingsError> {
+        let reference = receipt.template();
         if owner.trim().is_empty()
-            || receipt.manifest.name.trim().is_empty()
-            || receipt.version.as_str().trim().is_empty()
+            || reference.revision.app.trim().is_empty()
+            || reference.revision.version.as_str().trim().is_empty()
         {
             return Err(SettingsError::Denied);
         }
+        let binding = receipt.settings_binding()?;
         Ok(Self {
             owner: owner.to_owned(),
-            reference: receipt.template(),
-            epoch: receipt.condition().settings,
-            path: root.join(receipt.artifact_key.as_str()).join(FILE),
-            policy: policy(receipt)?,
+            reference,
+            epoch: binding.epoch,
+            path: root.join(receipt.locator().as_str()).join(FILE),
+            policy: binding.policy,
         })
     }
 
@@ -131,7 +123,7 @@ impl Installed {
         if &self.reference != receipt || &receipt.revision != revision {
             return Err(SettingsError::WrongEpoch);
         }
-        let encoded = protected::read(&self.path, MAX_BYTES + 1).map_err(classify)?;
+        let encoded = protected::read(&self.path, MAX_BYTES + 1)?;
         if encoded.len() > MAX_BYTES {
             return Err(SettingsError::Malformed);
         }
