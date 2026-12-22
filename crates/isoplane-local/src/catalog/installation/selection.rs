@@ -115,6 +115,12 @@ pub enum OfflineSelection {
     },
 }
 
+enum SettingsInput {
+    Configured,
+    #[cfg(any(test, feature = "test-util"))]
+    Frozen(SettingsSnapshot),
+}
+
 impl DeploymentInstallation {
     /// Obtain exclusion before opening the package or reserving a revision.
     ///
@@ -155,12 +161,8 @@ impl DeploymentInstallation {
         package: AdmittedPackage,
         request: InstallationRequest,
     ) -> Result<StagedRevision, InstallationError> {
-        let capture = self.capture.clone();
-        self.stage_with(lease, package, request, move |records, app| {
-            let revision = records.reserve(app)?;
-            Ok(capture.freeze(&revision)?)
-        })
-        .await
+        self.stage_with(lease, package, request, SettingsInput::Configured)
+            .await
     }
 
     /// Tests control the version and configuration bytes. All admission,
@@ -173,7 +175,7 @@ impl DeploymentInstallation {
         request: InstallationRequest,
         settings: SettingsSnapshot,
     ) -> Result<StagedRevision, InstallationError> {
-        self.stage_with(lease, package, request, |_, _| Ok(settings))
+        self.stage_with(lease, package, request, SettingsInput::Frozen(settings))
             .await
     }
 
@@ -184,13 +186,11 @@ impl DeploymentInstallation {
         lease: &InstallationLease,
         package: AdmittedPackage,
         request: InstallationRequest,
-        freeze: impl FnOnce(&DeploymentRecords, &str) -> Result<SettingsSnapshot, InstallationError>
-            + Send
-            + 'static,
+        input: SettingsInput,
     ) -> Result<StagedRevision, InstallationError> {
         self.check(lease)?;
         let active = lease.active.clone();
-        let owner = self.capture.owner().to_owned();
+        let capture = self.capture.clone();
         tokio::task::spawn_blocking(move || {
             let InstallationRequest {
                 policy,
@@ -200,7 +200,15 @@ impl DeploymentInstallation {
                 limits,
             } = request;
             let target = InstallationTarget::open(&active.producer, engine, release, limits)?;
-            let settings = freeze(&active.records, &policy.name)?;
+            let settings = match input {
+                SettingsInput::Configured => {
+                    let revision = active.records.reserve(&policy.name)?;
+                    capture.freeze(&revision)?
+                }
+                #[cfg(any(test, feature = "test-util"))]
+                SettingsInput::Frozen(settings) => settings,
+            };
+            let owner = capture.owner().to_owned();
             let network = Self::authorize_network(&owner, &policy, &settings, network)?;
             let revision = settings.revision().clone();
             let runtime = package.runtime.clone();
