@@ -1,5 +1,6 @@
 use super::*;
 use crate::testing::{measured::*, StandaloneFixture};
+use isoplane_contracts::config::LifecycleTier;
 use isoplane_harness::fakes::FakeBehaviour;
 use std::collections::VecDeque;
 
@@ -135,10 +136,18 @@ fn healthy_or_failed_samples_retain_ownership_and_recovery_stops_after_one_relea
         &fixture,
         [Some(sample(50)), None, Some(sample(5)), Some(sample(15))],
     );
+    let parked = engine.resident_ids();
+    assert_eq!(parked.len(), 2);
+    let assert_retained = || {
+        assert_eq!(engine.resident_ids().len(), parked.len());
+        for &instance in &parked {
+            assert_eq!(engine.instance_state(instance), Some(LifecycleTier::Parked));
+        }
+    };
     monitor.reclaim_memory(&stop).unwrap();
-    assert_eq!(engine.resident_ids().len(), 2);
+    assert_retained();
     assert!(monitor.reclaim_memory(&stop).is_err());
-    assert_eq!(engine.resident_ids().len(), 2);
+    assert_retained();
     monitor.reclaim_memory(&stop).unwrap();
     assert!(!fixture.capacity().start_gauge().paused());
     assert!(!*monitor.reclaiming.lock());
