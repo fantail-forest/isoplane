@@ -23,7 +23,7 @@ mod test_runtime;
 /// Direct control of cache keys and retention budgets for platform fixtures.
 #[cfg(feature = "test-util")]
 pub mod testing {
-    pub use crate::compilation_cache::retention::{
+    pub use crate::compilation_cache::{
         CacheBytes, Retention, StorageKey, PROJECT_CACHE_BYTES, RUNTIME_CACHE_BYTES,
     };
 }

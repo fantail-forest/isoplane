@@ -2,16 +2,22 @@
 //! both the portable module identity and the sandbox compatibility profile.
 //! Retention manages independent leases on sets of compiled artifacts.
 use anyhow::{bail, Context, Result};
-use isoplane_contracts::capacity::InitializationSlot;
+use isoplane_contracts::capacity::{InitializationReservation, InitializationSlot};
 use isoplane_sandbox::wasm_sandbox::{
-    CompiledModule, CompilerInput, ModuleHash, NativeInputError, RuntimeCode,
+    BaselineRequest, CaptureError, CompiledModule, CompilerInput, ModuleHash, NativeInputError,
+    RuntimeCode, RuntimeInitialization,
 };
 
 #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
-pub(crate) mod retention;
+mod retention;
 mod storage;
+#[cfg(feature = "test-util")]
+pub use retention::PROJECT_CACHE_BYTES;
+pub use retention::{CacheBytes, Entry, Error as StorageError, RemovalFailure, StorageLease};
+#[cfg(any(test, feature = "test-util"))]
+pub use retention::{Retention, StorageKey, RUNTIME_CACHE_BYTES};
 use storage::write_atomic;
 #[cfg(feature = "test-util")]
 pub use storage::ArtifactPaths;
@@ -77,15 +83,31 @@ impl From<NativeInputError> for CacheError {
 pub(crate) struct CodeLease {
     code: RuntimeCode,
     compilation: Compilation,
+    directory: std::path::PathBuf,
 }
 
 impl CodeLease {
+    #[cfg(test)]
     /// Report whether this lease required a new native compilation.
     pub(crate) fn compilation(&self) -> Compilation {
         self.compilation
     }
-    pub(crate) fn into_code(self) -> RuntimeCode {
-        self.code
+
+    /// Bind this mapping to its own reconstruction directory and compilation
+    /// result. The preparation worker supplies the request and its reservation.
+    pub(crate) fn bind(
+        self,
+        request: BaselineRequest,
+        reservation: InitializationReservation,
+        started: std::time::Instant,
+    ) -> Result<RuntimeInitialization, CaptureError> {
+        self.code.bind(
+            request,
+            reservation,
+            self.directory,
+            started,
+            self.compilation.compiled(),
+        )
     }
 }
 
@@ -223,7 +245,7 @@ impl CompilationCache<HostLibrary> {
         let lease = self.lease(&source.0)?;
         // SAFETY: the authorization for this compiler covers all entries
         // under its root. The code lease retains the verified entry.
-        let compiler = unsafe { NativeStorage::from_lease(lease) }?;
+        let compiler = unsafe { NativeStorage::leased(lease) }?;
         CompilationCache::native(&compiler).lookup(input)
     }
 }
@@ -289,7 +311,7 @@ impl NativeStorage {
         })
     }
 
-    #[cfg(any(feature = "local-debug", feature = "test-util"))]
+    #[cfg(feature = "test-util")]
     /// Open a leased compiler directory. Its mapping stays pinned even
     /// after the cache handle itself is dropped.
     ///
@@ -299,14 +321,16 @@ impl NativeStorage {
     pub unsafe fn from_lease(
         lease: std::sync::Arc<retention::StorageLease>,
     ) -> Result<Self, CacheError> {
+        // SAFETY: the fixture supplies the same provenance as a library binding.
+        unsafe { Self::leased(lease) }
+    }
+
+    #[cfg(any(feature = "local-debug", feature = "test-util"))]
+    unsafe fn leased(lease: std::sync::Arc<StorageLease>) -> Result<Self, CacheError> {
         // SAFETY: the caller established provenance for this lease.
         let mut compiler = unsafe { Self::from_trusted_directory(lease.directory().into()) }?;
         compiler.backing = Some(lease);
         Ok(compiler)
-    }
-
-    pub(crate) fn initialization_slot(&self) -> &InitializationSlot {
-        &self.initialization
     }
 
     #[cfg(feature = "rust-guests")]
@@ -353,8 +377,8 @@ impl CompilationCache<NativeStorage> {
         }
     }
 
-    pub(crate) fn storage(&self) -> &NativeStorage {
-        &self.scope
+    pub(crate) fn initialization_slot(&self) -> &InitializationSlot {
+        &self.scope.initialization
     }
 
     /// Pin only the code matching this exact baseline admission and profile.
@@ -370,6 +394,7 @@ impl CompilationCache<NativeStorage> {
         Ok(CodeLease {
             code,
             compilation: image.compilation,
+            directory: self.scope.directory.clone(),
         })
     }
 

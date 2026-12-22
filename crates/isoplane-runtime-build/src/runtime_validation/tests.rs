@@ -170,7 +170,10 @@ async fn overlapping_offline_builds_share_the_compiler_reservation() {
         limits: Default::default(),
     };
     let builder = BaselinePreparation::new(&compiler);
-    let held = compiler.initialization_slot().try_reserve().unwrap();
+    let held = CompilationCache::native(&compiler)
+        .initialization_slot()
+        .try_reserve()
+        .unwrap();
     assert!(matches!(
         builder.build_blocking(request.clone()),
         Err(BaselineBuildError::Capacity)
@@ -254,12 +257,10 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
         .unwrap()
         .validate(source.clone())
         .unwrap();
-    let code = CompilationCache::native(&compiler)
-        .get_or_compile(&admission)
-        .unwrap()
-        .into_code();
+    let cache = CompilationCache::native(&compiler);
+    let code = cache.get_or_compile(&admission).unwrap();
     let bind = || {
-        let reservation = compiler.initialization_slot().try_reserve().unwrap();
+        let reservation = cache.initialization_slot().try_reserve().unwrap();
         let request = BaselineRequest {
             source: RuntimeSource {
                 module: source.clone(),
@@ -268,18 +269,13 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
             },
             limits: Default::default(),
         };
-        code.clone().bind(
-            request,
-            reservation,
-            directory.path().to_owned(),
-            std::time::Instant::now(),
-            true,
-        )
+        code.clone()
+            .bind(request, reservation, std::time::Instant::now())
     };
 
     let input = bind().unwrap();
     assert!(matches!(
-        compiler.initialization_slot().try_reserve(),
+        cache.initialization_slot().try_reserve(),
         Err(isoplane_contracts::capacity::CapacityError::Exhausted)
     ));
     assert!(matches!(
@@ -292,5 +288,5 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
         profile.engine.initialize_runtime(bind().unwrap()).await,
         Err(CaptureError::Initialization { .. })
     ));
-    assert!(compiler.initialization_slot().try_reserve().is_ok());
+    assert!(cache.initialization_slot().try_reserve().is_ok());
 }

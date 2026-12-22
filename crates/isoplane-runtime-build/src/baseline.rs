@@ -6,8 +6,7 @@ pub use crate::compilation_cache::{CacheError, NativeStorage};
 #[cfg(feature = "test-util")]
 pub use crate::compilation_cache::{Compilation, CompilationOutput};
 use crate::{
-    compilation_cache::retention::StorageLease,
-    compilation_cache::{CodeLease, CompilationCache, HostLibrary},
+    compilation_cache::{CodeLease, CompilationCache, HostLibrary, StorageLease},
     runtime_validation::{BuildProfile, RuntimeValidation, ValidationError},
 };
 use isoplane_contracts::capacity::InitializationReservation;
@@ -133,7 +132,7 @@ impl BaselinePreparation {
         code: Option<CodeLease>,
         request: BaselineRequest,
     ) -> Result<BaselineImage, BaselineBuildError> {
-        let reservation = self.cache.storage().initialization_slot().reserve().await;
+        let reservation = self.cache.initialization_slot().reserve().await;
         let cancel = CancellationToken::new();
         let _abandon = cancel.clone().drop_guard();
         let worker = self.clone();
@@ -162,7 +161,6 @@ impl BaselinePreparation {
     ) -> Result<BaselineImage, BaselineBuildError> {
         let reservation = self
             .cache
-            .storage()
             .initialization_slot()
             .try_reserve()
             .map_err(|_| BaselineBuildError::Capacity)?;
@@ -199,15 +197,7 @@ impl BaselinePreparation {
             Some(lease) => lease,
             None => self.compile(&request)?,
         };
-        let compiled = code.compilation().compiled();
-        code.into_code()
-            .bind(
-                request,
-                reservation,
-                self.cache.storage().directory().to_owned(),
-                started,
-                compiled,
-            )
+        code.bind(request, reservation, started)
             .map_err(|error| match error {
                 CaptureError::InvalidRequest(_) => ValidationError::UnauthorizedProfile.into(),
                 _ => BaselineBuildError::capture(error),

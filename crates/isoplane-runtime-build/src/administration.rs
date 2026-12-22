@@ -1,8 +1,8 @@
 //! Local cache commands, separate from credentials for a deployment or
 //! for loading a native artifact.
 pub use crate::compilation_cache::{
-    retention::{CacheBytes, Entry, Error as StorageError, RemovalFailure, StorageLease},
-    CacheInventory, ClearReport, HostLibrary,
+    CacheBytes, CacheInventory, ClearReport, Entry, HostLibrary, RemovalFailure, StorageError,
+    StorageLease,
 };
 use crate::{
     baseline::{BaselineBuildError, BaselinePreparation, RuntimeBaselines},
@@ -152,7 +152,7 @@ impl CacheAdministration<HostLibrary> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compilation_cache::retention::{Retention, StorageKey, RUNTIME_CACHE_BYTES};
+    use crate::compilation_cache::{Retention, StorageKey, RUNTIME_CACHE_BYTES};
     use std::fs;
 
     #[test]
