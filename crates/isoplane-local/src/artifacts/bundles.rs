@@ -43,8 +43,7 @@ impl BundleInput {
         {
             return Err(BundleError::Denied);
         }
-        let limits = ArchiveLimits::of(&self.policy);
-        if !package.files.within_limits(limits.files, limits.bytes) {
+        if !ArchiveLimits::of(&self.policy).admits_tree(&package.files) {
             return Err(BundleError::Invalid);
         }
         let report =

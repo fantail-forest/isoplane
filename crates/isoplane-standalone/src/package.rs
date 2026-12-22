@@ -7,7 +7,7 @@ pub(crate) struct ApplicationPackageReader {
     inventory: RuntimeInventory,
 }
 
-use isoplane_local::catalog::archive::{ApplicationArchive, ArchiveError, ArchiveLimits};
+use isoplane_local::catalog::archive::{ArchiveError, ArchiveLimits};
 use isoplane_local::catalog::AdmittedPackage;
 
 pub(crate) struct PackageInput<'a> {
@@ -94,10 +94,7 @@ impl ApplicationPackageReader {
 
     /// Read bounded portable content. The archive cannot supply the module.
     pub(crate) fn read(&self, input: PackageInput<'_>) -> Result<AdmittedPackage, PackageError> {
-        self.admit(ArchiveLimits::of(input.policy).read(input.path)?)
-    }
-
-    fn admit(&self, archive: ApplicationArchive) -> Result<AdmittedPackage, PackageError> {
+        let archive = ArchiveLimits::of(input.policy).read(input.path)?;
         let runtime = self.select(&archive.runtime)?;
         let module = Self::module(runtime)?;
         Ok(AdmittedPackage {
@@ -105,11 +102,6 @@ impl ApplicationPackageReader {
             runtime: runtime.profile(),
             files: archive.files,
         })
-    }
-
-    #[cfg(test)]
-    fn decode(&self, bytes: &[u8], limits: ArchiveLimits) -> Result<AdmittedPackage, PackageError> {
-        self.admit(isoplane_local::catalog::archive::decode(bytes, limits)?)
     }
 
     fn select(&self, identity: &SdkRuntime) -> Result<&InstalledRuntime, PackageError> {
@@ -137,6 +129,21 @@ mod tests {
     use crate::configuration::{ConfigurationError, IDENTITY, INVENTORY};
     use isoplane_contracts::identity::RUNTIME_MODULE;
     use sha2::Digest;
+    impl ApplicationPackageReader {
+        fn read_fixture(
+            &self,
+            bytes: &[u8],
+            policy: &isoplane_contracts::config::AppManifest,
+        ) -> Result<AdmittedPackage, PackageError> {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), bytes).unwrap();
+            self.read(PackageInput {
+                path: file.path(),
+                policy,
+            })
+        }
+    }
+
     fn checked(directory: &Path) -> Result<ApplicationPackageReader, ConfigurationError> {
         RuntimeInventory::load(directory).map(ApplicationPackageReader::new)
     }
@@ -186,10 +193,7 @@ mod tests {
         let runtimes = checked(root.path()).unwrap();
         let manifest = toml::from_str("name = 'app'").unwrap();
         let resolved = runtimes
-            .decode(
-                &package(&identity_json("1.0.0", MODULE), 1),
-                isoplane_local::catalog::archive::ArchiveLimits::of(&manifest),
-            )
+            .read_fixture(&package(&identity_json("1.0.0", MODULE), 1), &manifest)
             .unwrap();
         assert_eq!(
             resolved.runtime.shared_runtime_sdk_version(),
@@ -295,10 +299,7 @@ mod tests {
         manifest.validation_limits.max_package_files = 4;
         assert!(
             matches!(
-                runtimes.decode(
-                    &archive,
-                    isoplane_local::catalog::archive::ArchiveLimits::of(&manifest)
-                ),
+                runtimes.read_fixture(&archive, &manifest),
                 Err(PackageError::Limit(
                     isoplane_local::catalog::archive::ArchiveError::TooManyFiles { limit: 4 }
                 ))
@@ -331,19 +332,18 @@ mod tests {
         let runtimes = checked(root.path()).expect("loads");
         let manifest: isoplane_contracts::config::AppManifest =
             toml::from_str("name = \"app\"").expect("an application manifest");
-        let limits = isoplane_local::catalog::archive::ArchiveLimits::of(&manifest);
         let maximum_package_bytes = 50 << 20;
         let identity = identity_json("1.0.0", MODULE);
         let assembly_bytes = maximum_package_bytes - identity.len() - 2;
         assert!(
             runtimes
-                .decode(&package(&identity, assembly_bytes), limits)
+                .read_fixture(&package(&identity, assembly_bytes), &manifest)
                 .is_ok(),
             "a 50 MiB package must be admitted within the configured limit"
         );
         assert!(
             matches!(
-                runtimes.decode(&package(&identity, assembly_bytes + 1), limits),
+                runtimes.read_fixture(&package(&identity, assembly_bytes + 1), &manifest),
                 Err(PackageError::Limit(
                     isoplane_local::catalog::archive::ArchiveError::TooLarge { .. }
                 ))

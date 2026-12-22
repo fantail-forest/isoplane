@@ -74,16 +74,16 @@ pub struct ApplicationArchive {
 #[derive(Clone, Copy, Debug)]
 pub struct ArchiveLimits {
     /// Uncompressed bytes of every file it holds.
-    pub bytes: u64,
+    bytes: u64,
     /// Files it holds.
-    pub files: u32,
+    files: u32,
     /// Bytes of its `application.json`.
-    pub manifest_bytes: u64,
+    manifest_bytes: u64,
 }
 
 impl ArchiveLimits {
     /// PAX headers, long names and padding have a separate bound.
-    pub fn encoded_bytes(self) -> u64 {
+    fn encoded_bytes(self) -> u64 {
         self.bytes
             .saturating_add(u64::from(self.files).saturating_mul(8192))
             .saturating_add(10240)
@@ -102,6 +102,12 @@ impl ArchiveLimits {
         decode(&archive, self)
     }
 
+    /// Check an admitted tree against the target application's own file budget.
+    #[cfg(unix)]
+    pub(crate) fn admits_tree(self, files: &GuestFiles) -> bool {
+        files.within_limits(self.files, self.bytes)
+    }
+
     /// The limits `manifest`'s application is held to.
     pub fn of(manifest: &isoplane_contracts::config::AppManifest) -> Self {
         Self {
@@ -114,7 +120,7 @@ impl ArchiveLimits {
 
 /// Admit records in archive order. Verify each header before allocating
 /// its body and build the immutable tree only after finding the manifest.
-pub fn decode(archive: &[u8], limits: ArchiveLimits) -> Result<ApplicationArchive, ArchiveError> {
+fn decode(archive: &[u8], limits: ArchiveLimits) -> Result<ApplicationArchive, ArchiveError> {
     if archive.len() as u64 > limits.encoded_bytes() {
         return Err(ArchiveError::Encoded {
             limit: limits.encoded_bytes(),
