@@ -52,6 +52,7 @@ tasks:
 
   executable-assemblies:
     internal: true
+    platforms: [linux, darwin]
     cmds:
       # Windows loads PE images with execute access, including over SMB.
       - 'find "{{.MANAGED}}" -type f -name "*.dll" ! -perm -a=x -exec chmod a+x {} +'

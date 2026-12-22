@@ -3,7 +3,7 @@ on:
   workflow_call:
     inputs:
       sdk:
-        description: Run the Linux SDK journeys alongside host and cross-platform runtime tests.
+        description: Run the installed SDK and editor journeys alongside host and runtime tests.
         default: true
         type: boolean
 permissions:
@@ -77,7 +77,7 @@ jobs:
       - name: Prepare source dependencies
         run: git submodule update --init --depth 1 tools/debugger-libs
       - run: task fixtures:shared
-      - run: tar -czf fixtures.tar.gz .build/clr-anycpu/probes .build/clr-anycpu/package-fixtures
+      - run: tar -czf fixtures.tar.gz .build/clr-anycpu/probes .build/clr-anycpu/package-fixtures .build/clr-anycpu/packages/*.nupkg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fixtures
@@ -144,3 +144,8 @@ jobs:
         with: {name: fixtures}
       - run: for archive in runtime.tar.gz fixtures.tar.gz; do tar -xzf "$archive" && rm "$archive"; done
       - run: task ci:integration:runtime
+      - name: Test the installed CLI, debugger and editor
+        if: inputs.sdk
+        run: |
+          git submodule update --init --depth 1 tools/debugger-libs
+          task ci:integration:desktop

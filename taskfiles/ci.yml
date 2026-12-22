@@ -54,6 +54,14 @@ tasks:
       - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-runtime-acceptance'
       - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-harness --test dotnet_preinit --test dotnet_trust_rotation'
 
+  integration:desktop:
+    desc: Exercise the installed SDK and editor against the portable packages from task fixtures:shared
+    platforms: [darwin, windows]
+    cmds:
+      - task: ':test:native'
+        vars: {CLI_ARGS: '--locked'}
+      - task: ':test:editor:prepared'
+
   integration:sdk:
     desc: Exercise managed, installed SDK, editor and PostgreSQL journeys on Linux
     cmds:

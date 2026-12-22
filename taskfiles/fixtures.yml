@@ -9,7 +9,7 @@ tasks:
 
   shared:
     run: once
-    desc: Build the application archives Rust tests load on Linux, which are the same on every platform
+    desc: Build the portable application archives and SDK packages used by all platforms
     platforms: [linux]
     cmds:
       - task: ':managed:guest-fixtures'
@@ -17,7 +17,7 @@ tasks:
 
   shared:prepared:
     internal: true
-    deps: [dotnet:prepared, acceptance:prepared, package:prepared]
+    deps: [dotnet:prepared, acceptance:prepared, package:prepared, ':managed:packages:prepared']
 
   rust:
     desc: Build portable Rust WASM fixtures
@@ -151,7 +151,10 @@ tasks:
     generates:
       - '{{.ROOT_DIR}}/.build/clr-anycpu/package-fixtures/{{.NAME}}.tar'
     cmds:
-      - 'bash guest-runtime/tests/packages/build.sh --compile --fixture {{.NAME}}'
+      - cmd: 'bash guest-runtime/tests/packages/build.sh --compile --fixture {{.NAME}}'
+        platforms: [linux]
+      - cmd: 'test -f "{{.ROOT_DIR}}/.build/clr-anycpu/package-fixtures/{{.NAME}}.tar" || { echo "Run task fixtures:shared on Linux first." >&2; exit 1; }'
+        platforms: [darwin, windows]
 
   package:alpha:
     cmds:
@@ -314,7 +317,19 @@ tasks:
   feed:prepared:
     internal: true
     run: once
-    deps: [':managed:packages:prepared', ':managed:native-packages:prepared']
+    deps:
+      - task: '{{if eq OS "linux"}}:managed:packages:prepared{{else}}sdk:available{{end}}'
+      - task: ':managed:native-packages:prepared'
+
+  sdk:available:
+    internal: true
+    vars:
+      VERSION:
+        sh: '"{{.DOTNET}}" msbuild Directory.Build.props -nologo -getProperty:Version'
+    preconditions:
+      - msg: Prepare the portable SDK with task fixtures:shared on Linux.
+        sh: 'test -f "{{.PACKAGES}}/Isoplane.Sdk.{{.VERSION}}.nupkg" && test -f "{{.PACKAGES}}/Isoplane.Templates.{{.VERSION}}.nupkg"'
+    cmds: []
 
   runtime:prepared:
     internal: true
