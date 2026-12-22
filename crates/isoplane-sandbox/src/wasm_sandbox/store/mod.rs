@@ -28,31 +28,13 @@ use super::{
 use isoplane_contracts::config::LifecycleTier;
 use isoplane_contracts::identity::InstanceId;
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 #[cfg(any(test, feature = "test-util"))]
 pub use private::PrivateStore;
 #[cfg(not(any(test, feature = "test-util")))]
 pub(in crate::wasm_sandbox) use private::PrivateStore;
-
-/// The byte encoding for `state_hint`; private so the order never becomes
-/// contract surface.
-fn tier_as_u8(t: LifecycleTier) -> u8 {
-    match t {
-        LifecycleTier::Hot => 0,
-        LifecycleTier::Parked => 1,
-        LifecycleTier::Discarded => 2,
-    }
-}
-
-fn tier_from_u8(v: u8) -> LifecycleTier {
-    match v {
-        0 => LifecycleTier::Hot,
-        1 => LifecycleTier::Parked,
-        _ => LifecycleTier::Discarded,
-    }
-}
 
 use activation::ResidentGuest;
 
@@ -74,15 +56,40 @@ struct Backend {
     _backing: Backing,
 }
 
-enum Residence {
+enum BackendState {
     Parked(Backend),
     Running,
     Discarded,
 }
 
-/// A published activation. Only the sandbox takes its backend out, for exactly
-/// one call. The atomic observations are hints for scheduling and diagnostics.
-/// Transitions and reservation decisions always use the locked state.
+/// The backend and its contribution to the host population change under one
+/// lock. A running guest owns the backend outright and holds no lock.
+struct Residence {
+    state: BackendState,
+    population: Option<Arc<StorePopulation>>,
+    parks: u64,
+}
+
+impl Residence {
+    fn tier(&self) -> LifecycleTier {
+        match self.state {
+            BackendState::Parked(_) => LifecycleTier::Parked,
+            BackendState::Running => LifecycleTier::Hot,
+            BackendState::Discarded => LifecycleTier::Discarded,
+        }
+    }
+
+    fn replace(&mut self, next: BackendState) -> BackendState {
+        let from = self.tier();
+        let previous = std::mem::replace(&mut self.state, next);
+        if let Some(population) = &self.population {
+            population.change(from, self.tier());
+        }
+        previous
+    }
+}
+
+/// A published activation lends its backend to one guest call at a time.
 pub struct InstanceStore<State = Serving> {
     content: State,
 }
@@ -93,22 +100,14 @@ pub struct Serving {
     residence: Mutex<Residence>,
     resources: Arc<InstancePlatform>,
     released: tokio::sync::Notify,
-    state_hint: AtomicU8,
-    population: std::sync::OnceLock<Arc<StorePopulation>>,
     bytes: AtomicU64,
-    parks: AtomicU64,
 }
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        if !matches!(self.residence.get_mut(), Residence::Discarded) {
+        let retired = self.residence.get_mut().replace(BackendState::Discarded);
+        if !matches!(retired, BackendState::Discarded) {
             self.resources.revoke();
-        }
-        if let Some(population) = self.population.get() {
-            population.change(
-                tier_from_u8(*self.state_hint.get_mut()),
-                LifecycleTier::Discarded,
-            )
         }
     }
 }
@@ -127,13 +126,14 @@ impl InstanceStore {
         };
         Self {
             content: Serving {
-                residence: Mutex::new(Residence::Parked(guest)),
+                residence: Mutex::new(Residence {
+                    state: BackendState::Parked(guest),
+                    population: None,
+                    parks: 0,
+                }),
                 resources,
                 released: tokio::sync::Notify::new(),
-                population: Default::default(),
-                state_hint: AtomicU8::new(tier_as_u8(LifecycleTier::Parked)),
                 bytes: AtomicU64::new(bytes),
-                parks: AtomicU64::new(0),
             },
         }
     }
@@ -141,26 +141,15 @@ impl InstanceStore {
     /// Begin counting once the activation is admitted to the resident
     /// population. Probes and private initialization do not count.
     pub fn observe_residence(&self, population: &Arc<StorePopulation>) {
-        let _exclusive = self.content.residence.lock();
-        self.content.population.get_or_init(|| {
-            population.change(LifecycleTier::Discarded, self.state());
-            population.clone()
-        });
-    }
-    // All transitions, including discard and a returned permit, are
-    // serialized under the residence lock.
-    fn publish(&self, tier: LifecycleTier) {
-        if let Some(population) = self.content.population.get() {
-            population.change(self.state(), tier);
+        let mut residence = self.content.residence.lock();
+        if residence.population.is_none() {
+            population.change(LifecycleTier::Discarded, residence.tier());
+            residence.population = Some(population.clone());
         }
-        self.content
-            .state_hint
-            .store(tier_as_u8(tier), Ordering::Release);
     }
 
-    /// Observe the last published transition without entering the store.
     pub fn state(&self) -> LifecycleTier {
-        tier_from_u8(self.content.state_hint.load(Ordering::Acquire))
+        self.content.residence.lock().tier()
     }
 
     /// Initial linear memory and the high water mark of completed slices.
@@ -168,35 +157,36 @@ impl InstanceStore {
         self.content.bytes.load(Ordering::Acquire)
     }
 
-    /// Number of recorded empty-stack boundaries. A reservation alone does not count.
+    /// Take a nonblocking observation for reclamation. A concurrent
+    /// transition or a borrowed backend makes the store ineligible.
+    pub fn park_boundary(&self) -> Option<u64> {
+        let residence = self.content.residence.try_lock()?;
+        matches!(residence.state, BackendState::Parked(_)).then_some(residence.parks)
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
     pub fn parks(&self) -> u64 {
-        self.content.parks.load(Ordering::Relaxed)
+        self.content.residence.lock().parks
     }
 
     /// Record a park only when all guest frames have returned.
     pub fn park(&self) -> Result<(), LifecycleTier> {
-        let locked = self.content.residence.lock();
-        match &*locked {
-            Residence::Parked(_) => {
-                self.content.parks.fetch_add(1, Ordering::Relaxed);
-                Ok(())
-            }
-            Residence::Running => Err(LifecycleTier::Hot),
-            Residence::Discarded => Err(LifecycleTier::Discarded),
+        let mut residence = self.content.residence.lock();
+        if !matches!(residence.state, BackendState::Parked(_)) {
+            return Err(residence.tier());
         }
+        residence.parks = residence.parks.wrapping_add(1);
+        Ok(())
     }
 
     /// Permanently revoke the store, including any backend currently on loan.
     pub fn discard(&self) {
-        let retired = {
-            let mut state = self.content.residence.lock();
-            let retired = std::mem::replace(&mut *state, Residence::Discarded);
-            if !matches!(retired, Residence::Discarded) {
-                self.publish(LifecycleTier::Discarded)
-            }
-            retired
-        };
-        if !matches!(retired, Residence::Discarded) {
+        let retired = self
+            .content
+            .residence
+            .lock()
+            .replace(BackendState::Discarded);
+        if !matches!(retired, BackendState::Discarded) {
             self.content.released.notify_waiters();
             drop(retired);
             self.content.resources.revoke();
@@ -217,8 +207,7 @@ impl StoreGuard<'_> {
         self.store.content.resources.instance() == id && !self.revoked()
     }
 
-    /// Only discard can change the published tier while we own the
-    /// running backend. The acquire load orders entry with that revocation.
+    /// Only discard can change the residence while the backend is on loan.
     fn revoked(&self) -> bool {
         self.store.state() == LifecycleTier::Discarded
     }
@@ -266,13 +255,15 @@ impl Drop for StoreGuard<'_> {
             self.store.discard();
             return;
         }
-        let mut state = self.store.content.residence.lock();
-        if matches!(*state, Residence::Running) {
-            if let Some(guest) = self.guest.take() {
-                *state = Residence::Parked(guest);
-                self.store.publish(LifecycleTier::Parked);
-                self.store.content.released.notify_waiters();
-            }
+        let mut residence = self.store.content.residence.lock();
+        if matches!(residence.state, BackendState::Running) {
+            let guest = self
+                .guest
+                .take()
+                .expect("only guard drop returns the backend");
+            residence.replace(BackendState::Parked(guest));
+            drop(residence);
+            self.store.content.released.notify_waiters();
         }
     }
 }
@@ -282,17 +273,16 @@ impl InstanceStore {
     /// park counter. The clock reading is part of the exclusive claim.
     pub(super) fn enter(&self) -> Result<StoreGuard<'_>, EntryError> {
         let mut locked = self.content.residence.lock();
-        match &*locked {
-            Residence::Discarded => return Err(EntryError::Discarded),
-            Residence::Running => return Err(EntryError::Busy),
-            Residence::Parked(_) => {}
+        match locked.state {
+            BackendState::Discarded => return Err(EntryError::Discarded),
+            BackendState::Running => return Err(EntryError::Busy),
+            BackendState::Parked(_) => {}
         }
         let started_ns =
             super::entry::occupancy_nanos().map_err(|_| EntryError::ClockUnavailable)?;
-        let Residence::Parked(guest) = std::mem::replace(&mut *locked, Residence::Running) else {
+        let BackendState::Parked(guest) = locked.replace(BackendState::Running) else {
             unreachable!("the parked state was checked while holding this lock")
         };
-        self.publish(LifecycleTier::Hot);
         Ok(StoreGuard {
             store: self,
             guest: Some(guest),

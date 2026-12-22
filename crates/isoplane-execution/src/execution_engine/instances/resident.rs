@@ -42,6 +42,13 @@ impl Execution {
 }
 
 impl InstanceLease<Exclusive<'_>> {
+    /// Recheck both empty-stack progress and request demand under the
+    /// placement reservation before detaching a reclamation candidate.
+    pub(super) fn still_parked(&self, parks: u64, last_used_ms: u64) -> bool {
+        self.0.slot.store.park_boundary() == Some(parks)
+            && self.0.slot.last_used_ms() == last_used_ms
+    }
+
     pub(super) fn resident(&self) -> &Arc<ResidentInstance> {
         self.0.slot
     }
@@ -341,14 +348,14 @@ impl ResidentInstance {
     /// still owned by a worker, or wait for it under the directory lock.
     pub(super) fn park_boundary(&self, generation: RegistrationId) -> Option<ParkBoundary> {
         let turn = self.execution.try_lock()?;
-        if turn.owned || self.state() != LifecycleTier::Parked {
+        if turn.owned {
             return None;
         }
         Some(ParkBoundary {
             instance: self.id(),
             generation,
             last_used_ms: self.last_used_ms(),
-            parks: self.parks(),
+            parks: self.store.park_boundary()?,
         })
     }
 
@@ -387,6 +394,7 @@ impl ResidentInstance {
     }
 
     /// Number of empty-stack boundaries; changes even without new request demand.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn parks(&self) -> u64 {
         self.store.parks()
     }

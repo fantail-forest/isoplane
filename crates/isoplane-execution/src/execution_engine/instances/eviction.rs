@@ -27,9 +27,7 @@ impl ReleaseResident for InstanceManager {
         let execution = slot.try_lock_execution()?;
         let placement = self.placement(&entry);
         if sample.generation != entry.id()
-            || sample.parks != slot.parks()
-            || slot.state() != LifecycleTier::Parked
-            || slot.last_used_ms() != sample.last_used_ms
+            || !execution.still_parked(sample.parks, sample.last_used_ms)
         {
             return None;
         }
