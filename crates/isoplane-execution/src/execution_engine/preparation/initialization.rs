@@ -125,9 +125,7 @@ impl TemplatePreparation {
             reactor_ns: 0,
             incomplete: false,
         };
-        let result = attempt
-            .drive(admitted.input, &mut waiter, admitted.storage)
-            .await;
+        let result = attempt.drive(admitted.input, &mut waiter).await;
         attempt.charge(waiter.close().await);
         tracing::debug!(
             event = "preparation_settled",
@@ -208,7 +206,6 @@ impl Attempt {
         &mut self,
         input: ApplicationInitialization,
         waiter: &mut PreparationWaiter,
-        storage: std::path::PathBuf,
     ) -> Result<VerifiedCapture, CaptureError> {
         let memory = self
             .grant(CapacityRequest::Memory {
@@ -289,7 +286,7 @@ impl Attempt {
             let Initializer { store, _memory } = current;
             check(&token)?;
             let interval = OccupancyInterval::start();
-            let capture = sandbox.capture(store, &storage)?;
+            let capture = sandbox.capture(store)?;
             Ok((capture, worker_ns(interval)?))
         })
         .await?;

@@ -6,7 +6,7 @@ use crate::wasm_sandbox::{
         AdmittedModule, CaptureError, InitializationBudget, InitializationStep, InitializationTurn,
         ModuleProfile, ModulePurpose,
     },
-    image::TemplateImage,
+    image::{CaptureTarget, TemplateImage},
     BaselineImage, BaselineRequest, ModuleHash, PreparedIdentity, RuntimeImage, WasmSandbox,
 };
 use isoplane_contracts::capacity::{InitializationLimits, InitializationReservation};
@@ -123,10 +123,14 @@ impl WasmSandbox {
         if cancel.is_cancelled() {
             return Err(CaptureError::Cancelled);
         }
-        let (store, spent_ns) =
-            self.initialize_baseline(input.code, input.identity, &input.limits, cancel)?;
+        let (store, spent_ns) = self.initialize_baseline(
+            input.code,
+            CaptureTarget::new(input.identity, input.directory),
+            &input.limits,
+            cancel,
+        )?;
         let result = self
-            .capture(store, &input.directory)
+            .capture(store)
             .and_then(|verified| {
                 let (product, template) =
                     verified.encode(input.started, spent_ns, input.compiled)?;
@@ -145,7 +149,7 @@ impl WasmSandbox {
     fn initialize_baseline(
         &self,
         code: RuntimeCode,
-        identity: PreparedIdentity,
+        target: CaptureTarget,
         limits: &InitializationLimits,
         cancel: &CancellationToken,
     ) -> Result<(InstanceStore<Initializing>, u64), CaptureError> {
@@ -153,7 +157,7 @@ impl WasmSandbox {
         let mut store = InstanceStore::begin_runtime(
             self.stores(),
             code.template,
-            identity,
+            target,
             code.profile.initialization_memory(),
             limits.log_bytes,
         )?;

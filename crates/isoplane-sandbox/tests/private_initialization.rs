@@ -9,7 +9,10 @@ use isoplane_sandbox::wasm_sandbox::{
     WasmSandbox,
 };
 
-fn initializer(engine: &WasmSandbox, body: &str) -> impl Fn() -> ApplicationInitialization {
+fn initializer(
+    engine: &WasmSandbox,
+    body: &str,
+) -> (tempfile::TempDir, impl Fn() -> ApplicationInitialization) {
     let wasm = guest(
         4,
         "",
@@ -23,14 +26,25 @@ fn initializer(engine: &WasmSandbox, body: &str) -> impl Fn() -> ApplicationInit
         runtime_profile: [0; 32],
         initialization_hash: [0; 32],
     };
-    move || ApplicationInitialization::fixture(code.clone(), identity, 4 * 65536)
+    let directory = tempfile::tempdir().unwrap();
+    let storage = directory.path().to_owned();
+    (directory, move || {
+        ApplicationInitialization::fixture(code.clone(), identity, 4 * 65536, storage.clone())
+    })
 }
 
-fn private(engine: &WasmSandbox, body: &str) -> (PreparationId, InstanceStore<Initializing>) {
-    let input = initializer(engine, body);
+fn private(
+    engine: &WasmSandbox,
+    body: &str,
+) -> (
+    PreparationId,
+    InstanceStore<Initializing>,
+    tempfile::TempDir,
+) {
+    let (directory, input) = initializer(engine, body);
     let owner = PreparationId::issue().unwrap();
     let store = engine.begin_initialization(input(), owner, None).unwrap();
-    (owner, store)
+    (owner, store, directory)
 }
 
 #[test]
@@ -40,7 +54,7 @@ fn a_full_store_pool_only_refuses_initialization_until_a_slot_is_released() {
         ..small_engine_config()
     })
     .unwrap();
-    let input = initializer(&engine, "i64.const 0");
+    let (_directory, input) = initializer(&engine, "i64.const 0");
     let start = || engine.begin_initialization(input(), PreparationId::issue().unwrap(), None);
     let occupied = start().unwrap();
     let refusal = start().err().expect("the only store is in use");
@@ -56,7 +70,7 @@ fn a_full_store_pool_only_refuses_initialization_until_a_slot_is_released() {
 fn a_late_initializer_wake_cannot_enter_the_next_attempt() {
     let engine = test_engine();
     let old = PreparationId::issue().unwrap();
-    let (current, mut store) = private(&engine, "i64.const 1");
+    let (current, mut store, _directory) = private(&engine, "i64.const 1");
     assert_ne!(old, current);
     let report = engine
         .initialize(
@@ -85,7 +99,7 @@ fn a_late_initializer_wake_cannot_enter_the_next_attempt() {
 #[test]
 fn a_completed_initializer_does_not_authorize_capture_before_collection() {
     let engine = test_engine();
-    let (_, mut store) = private(&engine, "i64.const 0");
+    let (_, mut store, _directory) = private(&engine, "i64.const 0");
     let report = engine
         .initialize(
             &mut store,
@@ -95,9 +109,8 @@ fn a_completed_initializer_does_not_authorize_capture_before_collection() {
         .unwrap();
     assert_eq!(report.completion, Completion::Done);
     assert_eq!(store.turn().unwrap(), InitializationTurn::Collect);
-    let dir = tempfile::tempdir().unwrap();
     assert!(matches!(
-        engine.capture(store, dir.path()),
+        engine.capture(store),
         Err(CaptureError::InvalidRequest(_))
     ));
 }
@@ -106,7 +119,7 @@ fn a_completed_initializer_does_not_authorize_capture_before_collection() {
 fn exhausted_budgets_are_checked_before_guest_entry_in_wall_then_occupancy_order() {
     let engine = test_engine();
     for wall in [0, 100] {
-        let (_, mut store) = private(&engine, "unreachable");
+        let (_, mut store, _directory) = private(&engine, "unreachable");
         let budget = RemainingBudget {
             occupancy_ms: 1,
             spent_ns: 1_000_000,
@@ -126,14 +139,14 @@ fn exhausted_budgets_are_checked_before_guest_entry_in_wall_then_occupancy_order
 fn an_initialized_state_can_be_restored_more_than_once_without_sharing_mutations() {
     use isoplane_sandbox::wasm_sandbox::testing::StoreBackend;
     let engine = test_engine();
-    let (_, mut store) = private(&engine, "i32.const 32 i32.const 7 i32.store8 i64.const 0");
+    let (_, mut store, _directory) =
+        private(&engine, "i32.const 32 i32.const 7 i32.store8 i64.const 0");
     for step in [InitializationStep::Application, InitializationStep::Collect] {
         engine
             .initialize(&mut store, step, RemainingBudget::default())
             .unwrap();
     }
-    let storage = tempfile::tempdir().unwrap();
-    let capture = engine.capture(store, storage.path()).unwrap();
+    let capture = engine.capture(store).unwrap();
     let mut first = common::activate(&engine, capture.restored());
     assert_eq!(first.memory()[32], 7);
     first.memory()[32] = 31;

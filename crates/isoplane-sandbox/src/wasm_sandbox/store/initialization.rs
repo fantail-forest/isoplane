@@ -6,10 +6,10 @@ use crate::wasm_sandbox::{
         ApplicationInitialization, CaptureError, InitializationStep, InitializationTurn,
         PreparationId,
     },
-    image::{CaptureBasis, CaptureState, TemplateImage},
+    image::{CaptureBasis, CaptureState, CaptureTarget, TemplateImage},
     platform::{InitializationPlatform, Services},
     runtime::StoreRuntime,
-    Completion, ExecutionLimit, GuestTrap, PreparedIdentity, SliceReport,
+    Completion, ExecutionLimit, GuestTrap, SliceReport,
 };
 use std::sync::Arc;
 
@@ -31,7 +31,7 @@ enum Boundary {
 /// Private state, inaccessible to serving entry and pool operations.
 pub struct Initializing {
     owner: PreparationId,
-    identity: PreparedIdentity,
+    target: CaptureTarget,
     source: CaptureBasis,
     guest: PrivateStore,
     boundary: Boundary,
@@ -59,23 +59,23 @@ impl InstanceStore<Initializing> {
         owner: PreparationId,
         io: Option<std::sync::Arc<crate::wasm_sandbox::PreparationOperations>>,
     ) -> Result<Self, CaptureError> {
-        let (source, identity, settings) = input.into_parts();
+        let (source, target, settings) = input.into_parts();
         let bindings = InitializationPlatform::application(owner, io, settings)?;
         let (template, basis) = source.mount()?;
-        Self::open(runtime, owner, identity, template, basis, bindings)
+        Self::open(runtime, owner, target, template, basis, bindings)
     }
 
     pub(in crate::wasm_sandbox) fn begin_runtime(
         runtime: &Arc<StoreRuntime>,
         template: TemplateImage,
-        identity: PreparedIdentity,
+        target: CaptureTarget,
         memory_limit: u64,
         log_bytes: usize,
     ) -> Result<Self, CaptureError> {
         Self::open(
             runtime,
             PreparationId::issue()?,
-            identity,
+            target,
             template,
             CaptureBasis::Runtime,
             InitializationPlatform::runtime(memory_limit, log_bytes),
@@ -85,7 +85,7 @@ impl InstanceStore<Initializing> {
     fn open(
         runtime: &Arc<StoreRuntime>,
         owner: PreparationId,
-        identity: PreparedIdentity,
+        target: CaptureTarget,
         template: TemplateImage,
         source: CaptureBasis,
         bindings: InitializationPlatform,
@@ -119,7 +119,7 @@ impl InstanceStore<Initializing> {
         Ok(InstanceStore {
             content: Initializing {
                 owner,
-                identity,
+                target,
                 source,
                 guest,
                 boundary,
@@ -190,7 +190,7 @@ impl InstanceStore<Initializing> {
         let (memory, record) = state.guest.into_capture()?;
         Ok(CaptureState::seal(
             state.source,
-            state.identity,
+            state.target,
             memory,
             record,
         ))

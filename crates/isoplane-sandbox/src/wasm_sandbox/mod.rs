@@ -212,10 +212,9 @@ impl WasmSandbox {
     pub fn capture(
         &self,
         store: InstanceStore<Initializing>,
-        storage: &std::path::Path,
     ) -> Result<VerifiedCapture, api::CaptureError> {
         let state = store.into_capture_state(self.stores())?;
-        image::TemplateImage::capture(state, self.image_reader(), storage, |image, limit| {
+        image::TemplateImage::capture(state, self.image_reader(), |image, limit| {
             let mapping = image.map(self.stores(), |runtime, _| Ok(runtime.verification(limit)))?;
             Ok(mapping.into_memory())
         })

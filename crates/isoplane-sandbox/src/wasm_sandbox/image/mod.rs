@@ -15,7 +15,7 @@ mod state;
 
 pub use application::ApplicationCapture;
 pub(super) use application::ApplicationSource;
-pub(super) use capture::{CaptureBasis, CaptureState};
+pub(super) use capture::{CaptureBasis, CaptureState, CaptureTarget};
 pub use capture::{CaptureOutput, PreparationStatistics, VerifiedCapture};
 #[cfg(target_os = "linux")]
 pub(super) use fault::install as install_fault_handler;

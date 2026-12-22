@@ -8,7 +8,7 @@ use crate::wasm_sandbox::{
     RestoredImage,
 };
 use isoplane_contracts::lifecycle::CapabilityCount;
-use std::path::Path;
+use std::path::PathBuf;
 
 pub(in crate::wasm_sandbox) enum CaptureBasis {
     Runtime,
@@ -17,11 +17,24 @@ pub(in crate::wasm_sandbox) enum CaptureBasis {
     Whole,
 }
 
+/// The provider selects the reconstruction directory with the admitted
+/// identity. Neither can be changed once the private store has opened.
+pub(in crate::wasm_sandbox) struct CaptureTarget {
+    identity: PreparedIdentity,
+    storage: PathBuf,
+}
+
+impl CaptureTarget {
+    pub(in crate::wasm_sandbox) fn new(identity: PreparedIdentity, storage: PathBuf) -> Self {
+        Self { identity, storage }
+    }
+}
+
 /// The capture owns the last live mapping and any base lease until
 /// reconstruction succeeds. It cannot start a new guest call.
 pub(in crate::wasm_sandbox) struct CaptureState {
     source: CaptureBasis,
-    identity: PreparedIdentity,
+    target: CaptureTarget,
     memory: MappedMemory,
     record: InitializationRecord,
 }
@@ -29,13 +42,13 @@ pub(in crate::wasm_sandbox) struct CaptureState {
 impl CaptureState {
     pub(in crate::wasm_sandbox) fn seal(
         source: CaptureBasis,
-        identity: PreparedIdentity,
+        target: CaptureTarget,
         memory: MappedMemory,
         record: InitializationRecord,
     ) -> Self {
         Self {
             source,
-            identity,
+            target,
             memory,
             record,
         }
@@ -64,20 +77,20 @@ impl TemplateImage {
     pub(in crate::wasm_sandbox) fn capture(
         mut state: CaptureState,
         reader: ImageReader<'_>,
-        storage: &Path,
         probe: impl FnOnce(&TemplateImage, u64) -> Result<MappedMemory, ActivationError>,
     ) -> Result<VerifiedCapture, CaptureError> {
+        let CaptureTarget { identity, storage } = state.target;
         let resources = state.record.resources;
         let guest = &mut state.memory;
         let target = reader.target();
         let template = guest.template().clone();
-        let layer = |kind| template.encode_layer(target, guest, state.identity, resources, kind);
+        let layer = |kind| template.encode_layer(target, guest, identity, resources, kind);
         let (prepared, captured) = match &state.source {
             CaptureBasis::Runtime => layer(LayerKind::RuntimeBaseline),
             CaptureBasis::Over(_) => layer(LayerKind::Over),
             #[cfg(feature = "rust-guests")]
             CaptureBasis::Whole if !template.has_initialize() => template
-                .encode_unchanged(target, state.identity)
+                .encode_unchanged(target, identity)
                 .and_then(|product| {
                     let captured = guest
                         .capture_mutable_state()
@@ -93,7 +106,7 @@ impl TemplateImage {
             _ => None,
         };
         let restored = reader
-            .product(&prepared, base, storage)
+            .product(&prepared, base, &storage)
             .map_err(|e| CaptureError::mapping(e.into()))?;
         let mut probe = probe(&restored.template, state.record.memory_limit_bytes)
             .map_err(CaptureError::activation)?;

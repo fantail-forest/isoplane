@@ -3,9 +3,10 @@
 //! or private content belongs in a runtime baseline or a compilation key.
 use super::{BaselineRequest, RuntimeImage, RuntimeSource, WasmSandbox};
 use crate::wasm_sandbox::{
-    api::InitializationSettings, image::ApplicationSource, CaptureError, GuestFiles, ModuleInput,
-    ModuleProfile, ModulePurpose, PreparationNetwork, PreparedIdentity, RestoredImage,
-    SandboxProfile,
+    api::InitializationSettings,
+    image::{ApplicationSource, CaptureTarget},
+    CaptureError, GuestFiles, ModuleInput, ModuleProfile, ModulePurpose, PreparationNetwork,
+    PreparedIdentity, RestoredImage, SandboxProfile,
 };
 use isoplane_contracts::{
     capacity::InitializationLimits, config::AppManifest, identity::RuntimeVersion,
@@ -141,7 +142,7 @@ impl WasmSandbox {
 /// reserves memory before passing this to the sandbox with its I/O scope.
 pub struct ApplicationInitialization {
     source: ApplicationSource,
-    identity: PreparedIdentity,
+    target: CaptureTarget,
     settings: InitializationSettings,
 }
 
@@ -152,8 +153,8 @@ impl ApplicationInitialization {
 
     pub(in crate::wasm_sandbox) fn into_parts(
         self,
-    ) -> (ApplicationSource, PreparedIdentity, InitializationSettings) {
-        (self.source, self.identity, self.settings)
+    ) -> (ApplicationSource, CaptureTarget, InitializationSettings) {
+        (self.source, self.target, self.settings)
     }
 
     #[cfg(all(feature = "rust-guests", any(test, feature = "test-util")))]
@@ -161,10 +162,11 @@ impl ApplicationInitialization {
         code: crate::wasm_sandbox::image::TemplateImage,
         identity: PreparedIdentity,
         memory_limit: u64,
+        storage: PathBuf,
     ) -> Self {
         Self {
             source: ApplicationSource::Whole(code, GuestFiles::default()),
-            identity,
+            target: CaptureTarget::new(identity, storage),
             settings: InitializationSettings {
                 values: GuestSettings::default(),
                 memory_limit,
@@ -190,7 +192,6 @@ pub struct AdmittedApplication {
     pub input: ApplicationInitialization,
     pub limits: InitializationLimits,
     pub network: Option<PreparationNetwork>,
-    pub storage: PathBuf,
     pub compiled: bool,
 }
 
@@ -289,7 +290,7 @@ impl ApplicationPlan {
         let limits = self.bundle.limits;
         let input = ApplicationInitialization {
             source: backing,
-            identity,
+            target: CaptureTarget::new(identity, self.storage),
             settings: InitializationSettings {
                 values: settings,
                 memory_limit: source.policy.initialization_memory(),
@@ -301,7 +302,6 @@ impl ApplicationPlan {
             input,
             limits,
             network: self.bundle.network,
-            storage: self.storage,
             compiled,
         })
     }
