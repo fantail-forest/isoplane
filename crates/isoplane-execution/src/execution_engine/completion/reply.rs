@@ -57,12 +57,11 @@ impl RequestCompletion {
         permit: WorkPermit,
         record: GuestDispatch,
         upload: Upload,
-        cancel: Cancellation,
     ) -> Result<(Box<UnstartedInvocation>, impl FnOnce() -> Accepted + 'a), CorrelationExhausted>
     {
         let id = placement.invocation();
         let dispatch = record.dispatch_id;
-        let (receipt, result) = Receipt::open(placement, permit);
+        let (receipt, result, cancel) = Receipt::open(placement, permit);
         let owner = self.owner(&record, receipt)?;
         let transport = ReplyStream::new(self.response_bytes);
         let (responder, answer) = Responder::channel();

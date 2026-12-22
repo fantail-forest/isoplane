@@ -132,10 +132,10 @@ impl InvocationAdmission {
         let record = self
             .http_with_limits(entry.dispatch_limits(), head.into())
             .ok_or(Refusal::Unavailable)?;
-        let placement = PlacementRequest::new(entry, target, work.id, deadline, cancel.clone());
+        let placement = PlacementRequest::new(entry, target, work.id, deadline, cancel);
         let (job, accept) = self
             .requests
-            .bind(deliver, placement, work.permit, record, upload, cancel)
+            .bind(deliver, placement, work.permit, record, upload)
             .map_err(|_| Refusal::Unavailable)?;
         self.enqueue(route, job)?;
         Ok(accept())

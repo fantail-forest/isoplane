@@ -12,7 +12,7 @@ pub(super) use reply::{RequestCompletion, Responder};
 use std::{sync::Arc, time::Duration};
 
 use isoplane_contracts::{
-    dispatch::{Refusal, WorkPermit},
+    dispatch::{Cancellation, Refusal, WorkPermit},
     guest::{invocation::GuestDispatch, status::TrapCode},
     identity::{DispatchId, DispatchToken, InstanceId},
     outcome::Outcome,
@@ -139,14 +139,15 @@ impl Receipt {
     fn open(
         placement: PlacementRequest,
         permit: WorkPermit,
-    ) -> (Self, tokio::sync::oneshot::Receiver<Outcome>) {
+    ) -> (Self, tokio::sync::oneshot::Receiver<Outcome>, Cancellation) {
+        let (placement, cancel) = placement.into_shared();
         let (terminal, result) = tokio::sync::oneshot::channel();
         let receipt = Self {
-            placement: Arc::new(placement),
+            placement,
             permit,
             terminal,
         };
-        (receipt, result)
+        (receipt, result, cancel)
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -154,10 +155,7 @@ impl Receipt {
         entry: Arc<Registration>,
         target: isoplane_contracts::identity::InvocationTarget,
     ) -> anyhow::Result<Self> {
-        use isoplane_contracts::{
-            dispatch::{Cancellation, MatchDeadline},
-            identity::InvocationId,
-        };
+        use isoplane_contracts::{dispatch::MatchDeadline, identity::InvocationId};
         let permit = WorkPermit::hold(&target, Box::new(()));
         let id = InvocationId::issue()
             .ok_or_else(|| anyhow::anyhow!("test invocation identifiers exhausted"))?;

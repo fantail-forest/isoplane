@@ -245,6 +245,13 @@ impl PlacementRequest {
         }
     }
 
+    /// Split off the delivery signal once, before the scheduler can
+    /// share this request. Placement can observe cancellation only.
+    pub(super) fn into_shared(self) -> (Arc<Self>, Cancellation) {
+        let cancel = self.cancel.clone();
+        (Arc::new(self), cancel)
+    }
+
     pub(super) fn check(&self) -> Result<(), InvalidStart> {
         if self.cancel.is_cancelled() {
             return Err(InvalidStart::Cancelled);
