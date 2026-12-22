@@ -15,6 +15,8 @@ use std::{
     time::SystemTime,
 };
 
+const LEASE: &str = ".lease";
+
 pub(super) fn local_entries(root: &Path) -> Arc<LocalEntries> {
     static ROOTS: OnceLock<Mutex<HashMap<PathBuf, Weak<LocalEntries>>>> = OnceLock::new();
     let mut roots = ROOTS.get_or_init(Mutex::default).lock();
@@ -41,9 +43,25 @@ pub(super) struct Candidate<'a> {
     entry: Entry,
 }
 
+pub(super) enum Access {
+    Existing,
+    Create,
+}
+
 pub(super) enum Removal {
     Prune,
     Clear,
+}
+
+/// Both inventory and removal require a directory and its own regular
+/// lease marker. A removal additionally matches the original file identity.
+fn owned_marker(directory: &Path) -> Option<(PathBuf, fs::Metadata)> {
+    if !fs::symlink_metadata(directory).ok()?.is_dir() {
+        return None;
+    }
+    let path = directory.join(LEASE);
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    metadata.is_file().then_some((path, metadata))
 }
 
 impl Candidate<'_> {
@@ -71,11 +89,9 @@ impl Candidate<'_> {
     }
 
     pub(super) fn remove(self, policy: Removal) -> Result<u64, RemovalFailure> {
-        let marker = self.path.join(".lease");
-        if self.path.is_symlink() || !self.path.is_dir() || marker.is_symlink() || !marker.is_file()
-        {
+        let Some((marker, _)) = owned_marker(&self.path) else {
             return Err(Error::Unowned(self.path).into());
-        }
+        };
         let observed = file_id::get_file_id(&marker).map_err(|error| io(&marker, error))?;
         if observed != self.identity {
             return Err(RemovalFailure::Replaced(self.path));
@@ -90,10 +106,10 @@ impl Candidate<'_> {
 }
 
 impl<'a> Catalog<'a> {
-    pub(super) fn open(cache: &'a Retention) -> Result<Self, Error> {
+    pub(super) fn open(cache: &'a Retention, access: Access) -> Result<Self, Error> {
         let mut entries = cache.entries.lock();
-        let path = cache.root.join(".storage.lock");
-        let file = open_lock(&path)?;
+        let path = cache.root.join(super::CATALOG);
+        let file = open_lock(&path, access)?;
         fs4::FileExt::lock(&file).map_err(|error| io(&path, error))?;
         entries.retain(|_, file| file.strong_count() != 0);
         Ok(Self {
@@ -110,7 +126,7 @@ impl<'a> Catalog<'a> {
     ) -> Result<StorageLease, Error> {
         let name: String = key.0.iter().map(|byte| format!("{byte:02x}")).collect();
         let path = self.cache.root.join(name);
-        let marker = path.join(".lease");
+        let marker = path.join(LEASE);
         if path.exists() && !marker.is_file() {
             return Err(Error::Unowned(path));
         }
@@ -132,7 +148,7 @@ impl<'a> Catalog<'a> {
         {
             Some(file) => file,
             None => {
-                let file = Arc::new(open_lock(&marker)?);
+                let file = Arc::new(open_lock(&marker, Access::Create)?);
                 fs4::FileExt::lock_shared(file.as_ref()).map_err(|error| io(&marker, error))?;
                 let identity = file_id::get_file_id(&marker).map_err(|error| io(&marker, error))?;
                 self.entries.insert(identity, Arc::downgrade(&file));
@@ -172,13 +188,10 @@ impl<'a> Catalog<'a> {
             {
                 continue;
             }
-            let marker = path.join(".lease");
-            if path.is_symlink() || !path.is_dir() || marker.is_symlink() || !marker.is_file() {
+            let Some((marker, metadata)) = owned_marker(&path) else {
                 continue;
-            }
-            let touched = fs::metadata(&marker)
-                .and_then(|metadata| metadata.modified())
-                .map_err(|error| io(&marker, error))?;
+            };
+            let touched = metadata.modified().map_err(|error| io(&marker, error))?;
             inventory.push(Candidate {
                 catalog: self,
                 identity: file_id::get_file_id(&marker).map_err(|error| io(&marker, error))?,
@@ -258,12 +271,12 @@ fn delete_evicted(path: &Path) {
     }
 }
 
-fn open_lock(path: &Path) -> Result<File, Error> {
+fn open_lock(path: &Path, access: Access) -> Result<File, Error> {
     if path.is_symlink() {
         return Err(Error::Unowned(path.into()));
     }
     OpenOptions::new()
-        .create(true)
+        .create(matches!(access, Access::Create))
         .truncate(false)
         .read(true)
         .write(true)

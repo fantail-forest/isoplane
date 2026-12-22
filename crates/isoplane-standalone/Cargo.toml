@@ -86,7 +86,7 @@ zeroize = { workspace = true, optional = true }
 isoplane-execution = { workspace = true, features = ["test-util"] }
 isoplane-fixtures.workspace = true
 isoplane-harness.workspace = true
-isoplane-runtime-build.workspace = true
+isoplane-runtime-build = { workspace = true, features = ["test-util"] }
 isoplane-sandbox = { workspace = true, features = ["test-util"] }
 isoplane-standalone = { path = ".", features = ["test-util", "rust-guests"] }
 isoplane-test-support.workspace = true

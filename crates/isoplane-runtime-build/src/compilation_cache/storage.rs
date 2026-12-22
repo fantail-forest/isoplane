@@ -1,6 +1,19 @@
 use super::CacheError;
 use anyhow::Context;
 
+/// New native artifacts and lease directories use the same private mode.
+/// Opening an existing directory still requires the caller's ownership check.
+pub(super) fn create_directory(path: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
 /// Where one template's two artifact files live.
 #[derive(Debug, Clone)]
 pub struct ArtifactPaths {

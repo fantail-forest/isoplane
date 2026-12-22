@@ -3,7 +3,7 @@
 use file_id::FileId;
 use parking_lot::Mutex;
 mod catalog;
-use catalog::{Catalog, Removal};
+use catalog::{Access, Catalog, Removal};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -82,6 +82,8 @@ pub struct Retention {
 
 type LocalEntries = Mutex<HashMap<FileId, Weak<File>>>;
 
+const CATALOG: &str = ".storage.lock";
+
 /// Where evicted entries wait until all their files can be deleted.
 const EVICTED: &str = ".evicted";
 
@@ -96,7 +98,31 @@ impl Retention {
     /// Open private storage. Only entries created by this cache are eligible for eviction.
     pub fn new(root: PathBuf, budget: CacheBytes) -> Result<Self, Error> {
         directory(&root)?;
-        let root = root.canonicalize().map_err(|error| io(&root, error))?;
+        Self::resolve(&root, budget)
+    }
+
+    /// Inspection may only reopen a catalog. Neither a missing root nor an
+    /// empty unmarked directory establishes a new storage domain.
+    pub(super) fn existing(root: &Path, budget: CacheBytes) -> Result<Option<Self>, Error> {
+        match fs::symlink_metadata(root.join(CATALOG)) {
+            Ok(metadata) if metadata.is_file() => Self::resolve(root, budget).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if fs::read_dir(root)
+                    .map_err(|error| io(root, error))?
+                    .next()
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+                Err(Error::Unowned(root.into()))
+            }
+            Ok(_) => Err(Error::Unowned(root.into())),
+            Err(error) => Err(io(root, error)),
+        }
+    }
+
+    fn resolve(root: &Path, budget: CacheBytes) -> Result<Self, Error> {
+        let root = root.canonicalize().map_err(|error| io(root, error))?;
         let entries = catalog::local_entries(&root);
         Ok(Self {
             root,
@@ -111,7 +137,7 @@ impl Retention {
     }
 
     fn lease_at(&self, key: StorageKey, now: SystemTime) -> Result<StorageLease, Error> {
-        let lease = Catalog::open(self)?.lease(key, now)?;
+        let lease = Catalog::open(self, Access::Create)?.lease(key, now)?;
         self.prune()?;
         Ok(lease)
     }
@@ -119,7 +145,7 @@ impl Retention {
     /// Prune skips active readers on every platform. Releasing the last
     /// lease retries the budget, so a busy entry need not stall its callers.
     pub fn prune(&self) -> Result<(), Error> {
-        let catalog = Catalog::open(self)?;
+        let catalog = Catalog::open(self, Access::Create)?;
         catalog.delete_evicted_entries()?;
         let inventory = catalog.candidates()?;
         let mut total: u128 = inventory.iter().map(|item| u128::from(item.bytes())).sum();
@@ -138,13 +164,13 @@ impl Retention {
 
     /// The entries this cache owns, least recently used first.
     pub(super) fn entries(&self) -> Result<Vec<Entry>, Error> {
-        Catalog::open(self)?.entries()
+        Catalog::open(self, Access::Existing)?.entries()
     }
 
     /// Keep the catalog through the final inventory. Existing Unix mappings
     /// survive a clear. Windows readers keep their key until their last drop.
     pub(super) fn clear(&self) -> Result<super::ClearReport, Error> {
-        let catalog = Catalog::open(self)?;
+        let catalog = Catalog::open(self, Access::Existing)?;
         let mut failures = Vec::new();
         let mut removed_bytes = 0_u64;
         for item in catalog.candidates()? {
@@ -209,14 +235,7 @@ fn directory(path: &Path) -> Result<(), Error> {
     if path.is_symlink() {
         return Err(Error::Unowned(path.into()));
     }
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path).map_err(|error| io(path, error))
+    super::storage::create_directory(path).map_err(|error| io(path, error))
 }
 
 #[cfg(test)]

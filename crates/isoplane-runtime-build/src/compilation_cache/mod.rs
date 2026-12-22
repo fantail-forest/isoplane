@@ -137,35 +137,15 @@ impl CompilationCache<std::path::PathBuf> {
     }
 
     fn open(&self) -> Result<Option<retention::Retention>, CacheError> {
-        let directory = &self.scope;
-        if !cache_path_exists(directory, true)? {
+        if !cache_path_exists(&self.scope, true)? {
             return Ok(None);
         }
-        let marker = directory.join(".storage.lock");
-        match std::fs::symlink_metadata(&marker) {
-            Ok(meta) if meta.is_file() => {}
-            Ok(_) => {
-                return Err(CacheError::Corrupt(
-                    retention::Error::Unowned(directory.clone()).into(),
-                ))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if std::fs::read_dir(directory)
-                    .map_err(|e| CacheError::Io(e.into()))?
-                    .next()
-                    .is_none()
-                {
-                    return Ok(None);
-                }
-                return Err(CacheError::Corrupt(
-                    retention::Error::Unowned(directory.clone()).into(),
-                ));
-            }
-            Err(error) => return Err(CacheError::Io(error.into())),
-        }
-        retention::Retention::new(directory.clone(), retention::RUNTIME_CACHE_BYTES)
-            .map(Some)
-            .map_err(|e| CacheError::Io(e.into()))
+        retention::Retention::existing(&self.scope, retention::RUNTIME_CACHE_BYTES).map_err(
+            |error| match error {
+                retention::Error::Unowned(_) => CacheError::Corrupt(error.into()),
+                retention::Error::Io { .. } => CacheError::Io(error.into()),
+            },
+        )
     }
 
     /// # Safety
@@ -276,20 +256,10 @@ impl NativeStorage {
         &self.directory
     }
 
-    /// Create missing cache directories with private permissions on Unix.
-    /// Existing directories are unchanged; this does not establish native-code provenance.
-    pub fn create_directory(directory: &std::path::Path) -> Result<()> {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(directory).with_context(|| {
-            format!("creating private compilation cache {}", directory.display())
-        })?;
-        Ok(())
+    #[cfg(any(test, feature = "test-util"))]
+    /// Create a private directory for fixture artifacts without opening a compiler.
+    pub fn create_directory(directory: &std::path::Path) -> std::io::Result<()> {
+        storage::create_directory(directory)
     }
 
     /// Opens `directory` as a compilation cache, creating it when absent.
@@ -305,7 +275,9 @@ impl NativeStorage {
     pub unsafe fn from_trusted_directory(
         directory: std::path::PathBuf,
     ) -> Result<Self, CacheError> {
-        Self::create_directory(&directory).map_err(CacheError::Io)?;
+        storage::create_directory(&directory)
+            .with_context(|| format!("creating private compilation cache {}", directory.display()))
+            .map_err(CacheError::Io)?;
         check_directory(&directory)?;
         Ok(Self {
             directory: directory
