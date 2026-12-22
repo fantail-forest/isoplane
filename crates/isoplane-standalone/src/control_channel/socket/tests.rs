@@ -1,9 +1,8 @@
 use super::*;
 use isoplane_local::catalog::testing::DeploymentRecords;
-use tokio::net::UnixListener;
 
 struct Endpoint {
-    listener: UnixListener,
+    listener: OperatorSocket,
     _binding: OperatorBinding,
     root: tempfile::TempDir,
 }
@@ -21,13 +20,13 @@ impl Endpoint {
             .unwrap();
         let (owner, socket) = OperatorBinding::bind(daemon).unwrap();
         Self {
-            listener: UnixListener::from_std(socket).unwrap(),
+            listener: socket.attach().unwrap(),
             _binding: owner,
             root,
         }
     }
     async fn command(&self) -> UnixStream {
-        let (mut stream, _) = self.listener.accept().await.unwrap();
+        let mut stream = self.listener.accept().await.unwrap();
         assert_eq!(receive::<String>(&mut stream).await.unwrap(), "version-1");
         stream
     }

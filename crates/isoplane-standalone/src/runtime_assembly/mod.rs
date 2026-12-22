@@ -14,7 +14,8 @@ use crate::{
         ApplicationPolicy, DiagnosticListener, ServerConfiguration, ValidatedConfiguration,
     },
     control_channel::{
-        ControlChannel, OperatorBinding, OperatorSocket, Restoring, Server, StartupReport,
+        BoundSocket, ControlChannel, OperatorBinding, OperatorSocket, Restoring, Server,
+        StartupReport,
     },
     ingress_capacity::{IngressCapacityPolicy, PublicCapacity},
     memory_pressure::MemoryPressureMonitor,
@@ -205,14 +206,9 @@ struct Bound {
 }
 
 struct Startup {
-    opening: Option<PendingControl>,
+    opening: Option<(BoundSocket, ControlChannel<Restoring>)>,
     _binding: OperatorBinding,
     exclusion: Option<StartupGuard>,
-}
-
-struct PendingControl {
-    socket: std::os::unix::net::UnixListener,
-    commands: ControlChannel<Restoring>,
 }
 
 /// This value is moved into the operator acceptor. Assembly keeps the
@@ -243,11 +239,11 @@ impl Startup {
     }
 
     fn attach(&mut self) -> anyhow::Result<(OperatorSocket, ControlChannel<Restoring>)> {
-        let opening = self
+        let (socket, commands) = self
             .opening
             .take()
             .context("operator listener already started")?;
-        Ok((OperatorSocket::attach(opening.socket)?, opening.commands))
+        Ok((socket.attach()?, commands))
     }
 }
 
@@ -433,10 +429,7 @@ impl RuntimeAssembly {
                 candidates,
             },
             startup: Startup {
-                opening: Some(PendingControl {
-                    socket: control,
-                    commands,
-                }),
+                opening: Some((control, commands)),
                 _binding: binding,
                 exclusion: Some(exclusion),
             },

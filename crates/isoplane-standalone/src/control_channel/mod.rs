@@ -19,8 +19,8 @@ use std::{io, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 mod socket;
-pub(crate) use socket::OperatorBinding;
 pub use socket::OperatorSocket;
+pub(crate) use socket::{BoundSocket, OperatorBinding};
 mod listener;
 use listener::CommandListener;
 mod startup;

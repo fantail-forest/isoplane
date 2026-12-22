@@ -20,13 +20,11 @@ pub(crate) struct OperatorBinding {
 }
 
 impl OperatorBinding {
-    pub(crate) fn bind(
-        daemon: DaemonLease,
-    ) -> Result<(Self, std::os::unix::net::UnixListener), ControlError> {
+    pub(crate) fn bind(daemon: DaemonLease) -> Result<(Self, BoundSocket), ControlError> {
         Self::open(daemon).map_err(ControlError::Bind)
     }
 
-    fn open(daemon: DaemonLease) -> io::Result<(Self, std::os::unix::net::UnixListener)> {
+    fn open(daemon: DaemonLease) -> io::Result<(Self, BoundSocket)> {
         let endpoint = daemon.operator();
         let path = endpoint.path()?;
         match fs::symlink_metadata(path) {
@@ -47,7 +45,7 @@ impl OperatorBinding {
             daemon,
         };
         listener.set_nonblocking(true)?;
-        Ok((owner, listener))
+        Ok((owner, BoundSocket(listener)))
     }
 }
 
@@ -188,16 +186,23 @@ async fn send(address: &Path, bytes: &[u8]) -> Result<UnixStream, ControlError> 
     Ok(stream)
 }
 
+/// Binding runs on a blocking worker. Attach this listener to the
+/// async runtime before restoring the installation or opening admission.
+pub(crate) struct BoundSocket(std::os::unix::net::UnixListener);
+
+impl BoundSocket {
+    pub(crate) fn attach(self) -> Result<OperatorSocket, ControlError> {
+        tokio::net::UnixListener::from_std(self.0)
+            .map(OperatorSocket)
+            .map_err(ControlError::Bind)
+    }
+}
+
 /// A ready, installation-owned acceptor. Path cleanup stays with
 /// OperatorBinding until the last worker has joined.
 pub struct OperatorSocket(tokio::net::UnixListener);
-impl OperatorSocket {
-    pub(crate) fn attach(listener: std::os::unix::net::UnixListener) -> Result<Self, ControlError> {
-        tokio::net::UnixListener::from_std(listener)
-            .map(Self)
-            .map_err(ControlError::Bind)
-    }
 
+impl OperatorSocket {
     pub(super) async fn accept(&self) -> io::Result<UnixStream> {
         self.0.accept().await.map(|(stream, _)| stream)
     }
