@@ -9,31 +9,13 @@ use crate::execution_engine::background::{BackgroundLifetime, BackgroundWork};
 use crate::execution_engine::operations::{ResidentOperations, ServingOperations};
 use crate::execution_engine::state::DispatchAddress;
 use isoplane_contracts::identity::{DispatchId, InstanceId, OperationId, Revision};
-use isoplane_sandbox::wasm_sandbox::DispatchScope;
+use isoplane_sandbox::wasm_sandbox::{DispatchScope, ParkedDispatch};
 
 #[cfg(feature = "test-util")]
 use isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy;
 #[cfg(test)]
 use isoplane_sandbox::wasm_sandbox::GuestResourceLimits;
 use isoplane_sandbox::wasm_sandbox::{IdleTimers, InstancePlatform, RequestStreams};
-
-/// A wake can select only a scope that was installed on first entry.
-/// Borrow the instance through the exclusive lease until the result has
-/// been taken. A stale ticket drops this value without switching scopes.
-#[must_use]
-pub(super) struct ParkedScope<'a> {
-    platform: &'a InstancePlatform,
-    state: Arc<DispatchScope>,
-}
-
-impl ParkedScope<'_> {
-    pub(super) fn enter(self) {
-        self.platform.resume(
-            crate::execution_engine::accounting::wall_millis(),
-            self.state,
-        );
-    }
-}
 
 /// The instance manager is the only producer of serving scopes.
 pub struct ResidentBindings {
@@ -212,20 +194,21 @@ impl ResidentBindings {
             instance: self.instance(),
             dispatch_id: DispatchId::from_number(dispatch),
         }) {
-            self.platform.resume(now_ms, scope.state);
+            scope.resume(now_ms);
         } else {
             self.start_dispatch(now_ms, dispatch);
         }
     }
 
-    pub(super) fn parked(&self, target: DispatchAddress) -> Option<ParkedScope<'_>> {
+    pub(super) fn parked(&self, target: DispatchAddress) -> Option<ParkedDispatch<'_>> {
         if self.instance() != target.instance {
             return None;
         }
-        Some(ParkedScope {
-            platform: &self.platform,
-            state: self.platform.dispatch(target.dispatch_id)?,
-        })
+        self.platform.parked(target.dispatch_id)
+    }
+
+    pub(super) fn accepts_wake(&self, dispatch: DispatchId) -> bool {
+        self.platform.can_wake(dispatch)
     }
 
     /// Enters a bodyless HTTP request in a harness that selects slices directly.

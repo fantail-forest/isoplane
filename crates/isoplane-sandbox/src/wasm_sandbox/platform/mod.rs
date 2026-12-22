@@ -303,7 +303,7 @@ mod entropy;
 mod state;
 #[cfg(any(test, feature = "test-util"))]
 pub use state::ApplicationPolicy;
-pub use state::{DispatchScope, InstancePlatform};
+pub use state::{DispatchScope, InstancePlatform, ParkedDispatch};
 #[cfg(feature = "rust-guests")]
 mod traces;
 

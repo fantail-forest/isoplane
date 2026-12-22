@@ -174,12 +174,36 @@ pub(super) struct Dispatches {
 }
 
 impl Dispatches {
+    // Notification and reservation share the same eligibility check.
+    // Settlement may still need a dispatch after admission has closed.
+    fn resumable(&self, id: DispatchId) -> Option<&Arc<DispatchScope>> {
+        if self.closed {
+            return None;
+        }
+        self.active.get(&id)
+    }
+
     pub(super) fn new(outside: Arc<DispatchScope>) -> Self {
         Self {
             active: HashMap::new(),
             current: outside,
             closed: false,
         }
+    }
+}
+
+/// A selected wake borrows its platform across the operation claim. Dropping
+/// the selection leaves the current dispatch and slice clock untouched.
+#[must_use]
+pub struct ParkedDispatch<'a> {
+    platform: &'a InstancePlatform,
+    scope: Arc<DispatchScope>,
+}
+
+impl ParkedDispatch<'_> {
+    /// Select only the original scope after a result is ready for delivery.
+    pub fn resume(self, now_ms: u64) {
+        self.platform.select(now_ms, self.scope);
     }
 }
 
@@ -263,8 +287,20 @@ impl InstancePlatform {
         scope
     }
 
-    /// Reselect a parked scope without letting a stale number select a successor.
-    pub fn resume(&self, now_ms: u64, scope: Arc<DispatchScope>) {
+    /// A readiness notification does not need a hold on the request.
+    pub fn can_wake(&self, dispatch: DispatchId) -> bool {
+        self.dispatches.lock().resumable(dispatch).is_some()
+    }
+
+    /// Reserve the identity before the worker consumes the operation result.
+    pub fn parked(&self, dispatch: DispatchId) -> Option<ParkedDispatch<'_>> {
+        Some(ParkedDispatch {
+            platform: self,
+            scope: self.dispatches.lock().resumable(dispatch)?.clone(),
+        })
+    }
+
+    fn select(&self, now_ms: u64, scope: Arc<DispatchScope>) {
         let mut dispatches = self.dispatches.lock();
         if dispatches.closed
             || !(Arc::ptr_eq(&scope, &self.outside)
@@ -381,6 +417,6 @@ impl InstancePlatform {
 
     #[cfg(feature = "test-util")]
     pub fn between_dispatches(&self, now_ms: u64) {
-        self.resume(now_ms, self.outside.clone());
+        self.select(now_ms, self.outside.clone());
     }
 }

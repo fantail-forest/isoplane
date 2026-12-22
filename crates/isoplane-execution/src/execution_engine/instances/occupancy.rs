@@ -1,6 +1,7 @@
 //! A place belongs to a reservation, a queued start or an entered owner.
 //! Transfer it under one lock. Guest entry and settlement never hold the lock.
 use isoplane_contracts::identity::DispatchId;
+use isoplane_sandbox::wasm_sandbox::ParkedDispatch;
 mod grace;
 mod waiting;
 pub(in crate::execution_engine) use grace::GraceTarget;
@@ -8,7 +9,7 @@ use std::{collections::VecDeque, num::NonZeroU16, sync::Arc};
 use waiting::WaitingStart;
 
 use super::{
-    bindings::{ParkedScope, SettlementScopes},
+    bindings::SettlementScopes,
     resident::{Exclusive, ResidentInstance},
     InstanceLease,
 };
@@ -61,7 +62,7 @@ impl InFlight {
 /// Both halves were matched under the same exclusive lease.
 pub(in crate::execution_engine) struct ParkedInvocation<'a> {
     owner: Arc<InvocationOwner>,
-    scope: ParkedScope<'a>,
+    scope: ParkedDispatch<'a>,
 }
 
 impl ParkedInvocation<'_> {
@@ -70,7 +71,8 @@ impl ParkedInvocation<'_> {
     }
 
     pub(in crate::execution_engine) fn enter(self) -> Arc<InvocationOwner> {
-        self.scope.enter();
+        self.scope
+            .resume(crate::execution_engine::accounting::wall_millis());
         self.owner
     }
 }

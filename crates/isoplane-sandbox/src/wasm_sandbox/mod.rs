@@ -71,7 +71,7 @@ pub use network::{
 pub use network::{ConnectionPermit, PinnedConnection};
 #[cfg(feature = "rust-guests")]
 pub use outbound_http::PlainHttp;
-pub use platform::{DispatchScope, InstancePlatform, GUEST_LOG_TARGET};
+pub use platform::{DispatchScope, InstancePlatform, ParkedDispatch, GUEST_LOG_TARGET};
 pub use resources::{reactor_now_on, GuestResourceLimits, IdleTimers};
 pub use streams::{
     ReplyDelivery, ReplyEnd, ReplyOutput, ReplySettlement, ReplyStream, RequestStreams,
