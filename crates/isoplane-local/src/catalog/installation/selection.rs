@@ -244,7 +244,7 @@ impl DeploymentInstallation {
         mut network: PreparationNetwork,
     ) -> Result<PreparationNetwork, InstallationError> {
         let grant = settings
-            .authorize(owner, settings.revision())
+            .preparation_grant(owner, settings.revision())
             .map_err(|_| InstallationError::Denied)?;
         if network.tenant != owner || network.allowlist != policy.bindings.fetch_allowlist {
             return Err(InstallationError::Denied);

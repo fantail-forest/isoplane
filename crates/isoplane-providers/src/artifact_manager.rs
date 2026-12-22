@@ -131,7 +131,7 @@ pub struct PreparationInputs<B> {
     pub owner: String,
     /// Manifest used for module admission and initialization limits.
     pub policy: AppManifest,
-    /// Private snapshot frozen for this attempt, including its host policy.
+    /// Frozen configuration and the host grant for this preparation attempt.
     pub settings: SettingsSnapshot,
     /// Version and input identities required when publishing the result.
     pub condition: PublicationCondition,

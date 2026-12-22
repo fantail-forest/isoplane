@@ -105,7 +105,7 @@ fn validate(
 ) -> Result<(), LifecycleError> {
     let grant = inputs
         .settings
-        .authorize(&inputs.owner, revision)
+        .preparation_grant(&inputs.owner, revision)
         .map_err(|_| LifecycleError::Denied)?;
     let plan = &inputs.bundle;
     let policy = &inputs.policy;
@@ -118,7 +118,11 @@ fn validate(
             || network.allowlist != policy.bindings.fetch_allowlist
             || network.open_connections > limits.instance_open_connections
             || network.pending_futures > limits.pending_futures_per_dispatch
-            || matches!(&network.destinations,NetworkAuthority::Public{exceptions,..} if exceptions.as_slice()!=grant.destinations().as_ref())
+            || matches!(
+                &network.destinations,
+                NetworkAuthority::Public { exceptions, .. }
+                    if exceptions.as_slice() != grant.destinations().as_ref()
+            )
         {
             return Err(LifecycleError::Denied);
         }

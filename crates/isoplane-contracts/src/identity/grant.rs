@@ -70,13 +70,7 @@ impl Default for GuestSettings {
 /// A complete immutable settings capture. No public fields can be mixed
 /// across revisions, and only the guest bytes can reach guest imports.
 #[derive(Clone)]
-pub struct SettingsSnapshot {
-    owner: Arc<str>,
-    revision: Revision,
-    configuration: GuestSettings,
-    endpoints: Arc<[SocketAddr]>,
-    epoch: SettingsEpoch,
-}
+pub struct SettingsSnapshot(HostGrant);
 
 /// Only exact individual destinations can supplement the default policy.
 pub fn valid_destination(address: &SocketAddr) -> bool {
@@ -117,40 +111,47 @@ impl SettingsSnapshot {
             hash.update(encoded.as_bytes());
         }
         let epoch = SettingsEpoch(*hash.finalize().as_bytes());
-        Ok(Self {
+        Ok(Self(HostGrant {
             owner: Arc::from(owner),
             revision,
             configuration,
             endpoints: endpoints.into(),
             epoch,
-        })
+            installed: None,
+        }))
     }
 
     /// Identity covering both guest and host policy.
     pub fn epoch(&self) -> SettingsEpoch {
-        self.epoch
+        self.0.epoch()
     }
     /// The sole deployment allowed to consume this snapshot.
     pub fn revision(&self) -> &Revision {
-        &self.revision
+        &self.0.revision
     }
     /// The validated input for this preparation attempt.
     pub fn configuration(&self) -> &GuestSettings {
-        &self.configuration
+        &self.0.configuration
     }
     /// The normalized host-only destination exceptions.
     pub fn destinations(&self) -> &[SocketAddr] {
-        &self.endpoints
+        &self.0.endpoints
     }
 
-    /// Verify the established owner before resolving a revision. A host
-    /// never applies a snapshot to a sibling or a subsequent deployment.
+    /// Borrow the frozen grant for one preparation attempt. Its guest
+    /// settings and host policy always belong to the same revision.
+    pub fn preparation_grant(
+        &self,
+        owner: &str,
+        revision: &Revision,
+    ) -> Result<&HostGrant, SettingsError> {
+        self.0.check(owner, revision)?;
+        Ok(&self.0)
+    }
+
+    /// Issue an owned grant for a session that outlives its preparation inputs.
     pub fn authorize(&self, owner: &str, revision: &Revision) -> Result<HostGrant, SettingsError> {
-        self.check(owner, revision)?;
-        Ok(HostGrant {
-            snapshot: self.clone(),
-            installed: None,
-        })
+        self.preparation_grant(owner, revision).cloned()
     }
 
     /// A provider may issue an installed grant only after reading and verifying
@@ -160,31 +161,25 @@ impl SettingsSnapshot {
         owner: &str,
         reference: &TemplateReference,
     ) -> Result<HostGrant, SettingsError> {
-        self.check(owner, &reference.revision)?;
+        self.0.check(owner, &reference.revision)?;
         if reference.scope != TemplateScope::Installation {
             return Err(SettingsError::Denied);
         }
         Ok(HostGrant {
-            snapshot: self.clone(),
             installed: Some(Arc::new(reference.clone())),
+            ..self.0.clone()
         })
-    }
-
-    fn check(&self, owner: &str, revision: &Revision) -> Result<(), SettingsError> {
-        if self.owner.as_ref() != owner || self.revision.app != revision.app {
-            return Err(SettingsError::Denied);
-        }
-        if &self.revision != revision {
-            return Err(SettingsError::WrongEpoch);
-        }
-        Ok(())
     }
 }
 
-/// The exact policy for activation. Retained through the last registration pin.
+/// The exact policy for preparation or activation. It exposes no settings snapshot.
 #[derive(Clone)]
 pub struct HostGrant {
-    snapshot: SettingsSnapshot,
+    owner: Arc<str>,
+    revision: Revision,
+    configuration: GuestSettings,
+    endpoints: Arc<[SocketAddr]>,
+    epoch: SettingsEpoch,
     installed: Option<Arc<TemplateReference>>,
 }
 
@@ -208,20 +203,26 @@ impl HostGrant {
 
     /// Reject use by another owner or revision.
     pub fn check(&self, owner: &str, revision: &Revision) -> Result<(), SettingsError> {
-        self.snapshot.check(owner, revision)
+        if self.owner.as_ref() != owner || self.revision.app != revision.app {
+            return Err(SettingsError::Denied);
+        }
+        if &self.revision != revision {
+            return Err(SettingsError::WrongEpoch);
+        }
+        Ok(())
     }
     /// Identity covering both guest and host policy.
     pub fn epoch(&self) -> SettingsEpoch {
-        self.snapshot.epoch
+        self.epoch
     }
     /// Copy only the original guest JSON for runtime_config_get. The
     /// endpoint list is host policy and never enters this buffer.
     pub fn runtime_config_get(&self, out: &mut [u8]) -> i64 {
-        self.snapshot.configuration.fill(out)
+        self.configuration.fill(out)
     }
     /// The normalized host-only destination exceptions.
     pub fn destinations(&self) -> Arc<[SocketAddr]> {
-        self.snapshot.endpoints.clone()
+        self.endpoints.clone()
     }
 }
 

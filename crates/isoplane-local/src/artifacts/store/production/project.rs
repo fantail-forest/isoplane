@@ -65,7 +65,7 @@ pub unsafe fn project(
     base: RuntimeImage,
     cache: &std::path::Path,
 ) -> Result<ProjectPreparation, ArtifactError> {
-    settings.authorize(&owner, settings.revision())?;
+    settings.preparation_grant(&owner, settings.revision())?;
     let storage = ProjectLayers::reserve(cache)?;
     let identity = bundle
         .identity(settings.configuration())

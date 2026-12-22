@@ -44,7 +44,7 @@ impl SettingsCapture {
         target: SealTarget<'_>,
     ) -> Result<SettingsDigest, SettingsError> {
         let (owner, revision) = target.identity();
-        settings.authorize(owner, &revision)?;
+        settings.preparation_grant(owner, &revision)?;
         target.write(|directory, binding| {
             if settings.epoch() != binding.epoch {
                 return Err(SettingsError::WrongEpoch);

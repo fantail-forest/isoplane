@@ -42,7 +42,8 @@ impl InstallationInput {
         if descriptor.condition.revision != *revision {
             return Err(ArtifactError::Denied);
         }
-        self.settings.authorize(&descriptor.owner, revision)?;
+        self.settings
+            .preparation_grant(&descriptor.owner, revision)?;
         if descriptor.condition.runtime != *runtime
             || self.bundle.runtime.policy.runtime != *runtime
         {

@@ -97,7 +97,7 @@ impl ExecutableLoader<ApplicationPlan> {
         let plan = &self.source;
         record
             .settings
-            .authorize(&descriptor.owner, &descriptor.condition.revision)?;
+            .preparation_grant(&descriptor.owner, &descriptor.condition.revision)?;
         if &record.descriptor != descriptor || descriptor.template.is_some() {
             return Err(ArtifactError::Conflict);
         }

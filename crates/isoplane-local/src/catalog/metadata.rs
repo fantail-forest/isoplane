@@ -30,7 +30,7 @@ fn frozen(
     settings: SettingsSnapshot,
     scope: TemplateScope,
 ) -> Result<Arc<dyn ApplicationSecretSource>, RecordError> {
-    settings.authorize(owner, &condition.revision)?;
+    settings.preparation_grant(owner, &condition.revision)?;
     if condition.settings != settings.epoch() {
         return Err(RecordError::Stale);
     }
@@ -128,7 +128,7 @@ impl ApplicationMetadataSource for LocalApplicationCatalog<RevisionMetadata> {
     async fn preparation(&self, revision: &Revision) -> Result<PreparationRecord, RecordError> {
         let descriptor = self.0.records.unpublished(revision)?;
         let settings = self.0.secrets.snapshot(revision).await?;
-        settings.authorize(&descriptor.owner, revision)?;
+        settings.preparation_grant(&descriptor.owner, revision)?;
         if settings.epoch() != descriptor.condition.settings {
             return Err(RecordError::Stale);
         }
