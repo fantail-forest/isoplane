@@ -288,30 +288,28 @@ async fn accept(
     debugging: impl Fn() -> bool,
 ) {
     let mut serving = JoinSet::new();
-    loop {
-        tokio::select! {
-            biased;
-            () = stop.cancelled() => break,
-            result = serving.join_next(), if !serving.is_empty() => {
-                if let Some(Err(error)) = result {
-                    tracing::warn!(%error, "local connection task failed")
+    connections
+        .listen(&stop, |connection| {
+            // Reap finished tasks without cancelling a pending socket permit
+            // or restarting accept backoff when a previous client disconnects.
+            while let Some(result) = serving.try_join_next() {
+                if let Err(error) = result {
+                    tracing::warn!(%error, "local connection task failed");
                 }
             }
-            connection = connections.accept() => {
-                let connection = if debugging() {
-                    connection.single_request(MatchDeadline::None)
-                } else {
-                    connection
-                };
-                let server = server.clone();
-                serving.spawn(async move {
-                    if let Err(error) = server.serve(connection).await {
-                        tracing::debug!(%error, "local connection closed")
-                    }
-                });
-            }
-        }
-    }
+            let connection = if debugging() {
+                connection.single_request(MatchDeadline::None)
+            } else {
+                connection
+            };
+            let server = server.clone();
+            serving.spawn(async move {
+                if let Err(error) = server.serve(connection).await {
+                    tracing::debug!(%error, "local connection closed");
+                }
+            });
+        })
+        .await;
     server.shutdown();
     while let Some(result) = serving.join_next().await {
         if let Err(error) = result {
