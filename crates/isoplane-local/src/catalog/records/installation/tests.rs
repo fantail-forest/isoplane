@@ -386,6 +386,48 @@ fn abandoned_preparation_cannot_replace_or_reclaim_another_apps_selection() {
 }
 
 #[test]
+fn a_selection_without_preparation_inputs_requires_redeployment_and_keeps_its_backing() {
+    let (_root, records) = store();
+    let (first, producer, old) = publication(&records, "one", "first");
+    records.select_receipt("owner", &first, &producer).unwrap();
+    drop(producer);
+
+    // An older selection has both digests but no preparation inputs.
+    let path = records.path("one");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let (next, producer, _) = publication(&records, "one", "second");
+    record["receipt"]["inputs"] = serde_json::Value::Null;
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    assert!(matches!(
+        records.select_receipt("owner", &next, &producer),
+        Err(RecordError::Record { .. })
+    ));
+
+    record["receipt"]
+        .as_object_mut()
+        .unwrap()
+        .remove("inputs")
+        .unwrap();
+    assert!(serde_json::from_value::<DeploymentReceipt>(record["receipt"].clone()).is_err());
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    assert!(matches!(
+        records.load("owner", &["one"]),
+        Err(RecordError::Redeploy(_))
+    ));
+    records.collect().unwrap();
+    assert!(old.is_dir());
+    assert!(matches!(
+        records.select_receipt("other", &next, &producer),
+        Err(RecordError::Identity(_))
+    ));
+    records.select_receipt("owner", &next, &producer).unwrap();
+    records.confirm_receipt("owner", &next).unwrap();
+    records.collect().unwrap();
+    assert!(!old.exists());
+}
+
+#[test]
 fn corrupt_selection_refuses_both_replacement_and_garbage_collection() {
     let (_root, store) = store();
     let (first, producer, first_path) = publication(&store, "one", "first");

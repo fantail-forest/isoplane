@@ -1,4 +1,5 @@
 use crate::catalog::{DeploymentRecords, PublicationIntent};
+use isoplane_contracts::identity::Revision;
 use isoplane_contracts::lifecycle::PublicationCondition;
 use isoplane_contracts::lifecycle::TemplateReference;
 use isoplane_contracts::lifecycle::{SelectionAuthority, SelectionProof, SelectionVerifier};
@@ -21,7 +22,7 @@ mod tests;
 use crate::protected;
 use serde::{Deserialize, Serialize};
 
-use crate::artifacts::DeploymentReceipt;
+use crate::artifacts::{DeploymentReceipt, RecordedReceipt};
 
 /// Encoded size limit applied both when recording a selection and when reopening it.
 pub const MAX_SELECTION_BYTES: usize = 1024 * 1024;
@@ -47,6 +48,9 @@ pub enum RecordError {
     /// The application has not been deployed on this host.
     #[error("application `{0}` is not installed; deploy its bundle before starting the daemon")]
     Missing(String),
+    /// A selection from before preparation inputs were recorded.
+    #[error("application `{0}` lacks preparation inputs. Please redeploy its bundle before starting the daemon")]
+    Redeploy(String),
     /// Existing selection is corrupt; it must not authorize garbage collection.
     #[error("invalid installed application record {}: {source}", path.display())]
     Record {
@@ -90,6 +94,7 @@ impl RecordError {
                 MetadataError::Denied
             }
             Self::Record { .. }
+            | Self::Redeploy(_)
             | Self::TooLarge(_)
             | Self::Protection(PrivateFileError::Changed(_)) => MetadataError::Corrupt,
             _ => MetadataError::Unavailable,
@@ -180,9 +185,9 @@ impl StagedRecord {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Selection {
+struct Selection<R> {
     owner: String,
-    receipt: DeploymentReceipt,
+    receipt: R,
 }
 
 /// The writer consumes these exact bytes once, after first activation.
@@ -265,12 +270,8 @@ impl DeploymentRecords {
         ))
     }
 
-    fn validate(&self, selection: &Selection, path: &Path) -> Result<(), RecordError> {
-        let revision = selection.receipt.revision();
-        if !revision.is_complete()
-            || selection.owner.trim().is_empty()
-            || self.path(&revision.app) != path
-        {
+    fn validate(&self, owner: &str, revision: Revision, path: &Path) -> Result<(), RecordError> {
+        if !revision.is_complete() || owner.trim().is_empty() || self.path(&revision.app) != path {
             return Err(RecordError::Identity(revision.app));
         }
         Ok(())
@@ -311,9 +312,9 @@ impl DeploymentRecords {
         let path = self.path(&receipt.policy().name);
         let selection = Selection {
             owner: owner.to_owned(),
-            receipt: receipt.clone(),
+            receipt,
         };
-        self.validate(&selection, &path)?;
+        self.validate(owner, receipt.revision(), &path)?;
         let bytes = serde_json::to_vec(&selection).map_err(|source| RecordError::Record {
             path: path.clone(),
             source,
@@ -424,7 +425,7 @@ impl DeploymentRecords {
         claim: PendingClaim,
     ) -> Result<(), RecordError> {
         let transaction = self.transaction()?;
-        match transaction.current(owner, app) {
+        match transaction.existing(owner, app) {
             Ok(_) | Err(RecordError::Missing(_)) => {}
             Err(error) => return Err(error),
         }
@@ -452,7 +453,7 @@ impl DeploymentRecords {
         let transaction = self.transaction()?;
         let mut obsolete = Vec::new();
         transaction.visit_selections(Some(owner), |path, receipt| {
-            if !restored.contains(&receipt.policy().name) {
+            if !restored.contains(&receipt.revision().app) {
                 obsolete.push(path);
             }
             Ok(())

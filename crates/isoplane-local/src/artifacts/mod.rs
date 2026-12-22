@@ -9,7 +9,7 @@ pub use writer::DeploymentReceipt;
 #[cfg(all(unix, test))]
 pub(crate) use writer::StagedReceipt;
 #[cfg(unix)]
-pub(crate) use writer::{ArtifactLocator, SealTarget};
+pub(crate) use writer::{ArtifactLocator, RecordedReceipt, SealTarget};
 
 #[cfg(unix)]
 mod lease;

@@ -55,8 +55,8 @@ impl From<ArtifactLocator> for String {
 pub type DeploymentReceipt = Receipt<[u8; 32]>;
 
 /// The writer binds the settings digest before releasing the publication.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Receipt<Seal> {
     pub(super) inputs: StoredInputs,
     /// Immutable deployment version.
@@ -67,18 +67,66 @@ pub struct Receipt<Seal> {
     #[serde(with = "hex::serde")]
     pub(super) manifest_sha256: [u8; 32],
     /// Content digest of the owner-bound private settings snapshot alongside the artifact.
-    #[serde(
-        with = "hex::serde",
-        bound(
-            serialize = "Seal: AsRef<[u8]>",
-            deserialize = "Seal: hex::FromHex<Error = hex::FromHexError>"
-        )
-    )]
+    #[serde(with = "hex::serde", bound(serialize = "Seal: AsRef<[u8]>"))]
     pub(super) settings_digest: Seal,
     /// Exact trusted producer provenance.
     pub(super) runtime_profile: isoplane_contracts::identity::RuntimeVersion,
     /// Runtime policy and application registration data.
     pub(super) manifest: AppManifest,
+}
+
+/// Both generations of selection identify the application and its backing.
+/// Only a receipt with the preparation inputs can authorize a restore.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RecordedReceipt {
+    #[serde(default, deserialize_with = "read_inputs")]
+    inputs: Option<StoredInputs>,
+    version: DeploymentId,
+    artifact_key: ArtifactLocator,
+    #[serde(with = "hex::serde")]
+    manifest_sha256: [u8; 32],
+    #[serde(with = "hex::serde")]
+    settings_digest: [u8; 32],
+    runtime_profile: isoplane_contracts::identity::RuntimeVersion,
+    manifest: AppManifest,
+}
+
+// The original format omits this field. A present value must be complete.
+fn read_inputs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<StoredInputs>, D::Error> {
+    serde::Deserialize::deserialize(d).map(Some)
+}
+
+impl RecordedReceipt {
+    #[cfg(unix)]
+    pub(crate) fn revision(&self) -> Revision {
+        Revision::new(&self.manifest.name, self.version.clone())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn locator(&self) -> &ArtifactLocator {
+        &self.artifact_key
+    }
+
+    pub(crate) fn complete(self) -> Option<DeploymentReceipt> {
+        Some(DeploymentReceipt {
+            inputs: self.inputs?,
+            version: self.version,
+            artifact_key: self.artifact_key,
+            manifest_sha256: self.manifest_sha256,
+            settings_digest: self.settings_digest,
+            runtime_profile: self.runtime_profile,
+            manifest: self.manifest,
+        })
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DeploymentReceipt {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        RecordedReceipt::deserialize(d)?
+            .complete()
+            .ok_or_else(|| serde::de::Error::missing_field("inputs"))
+    }
 }
 
 /// The protected envelope authenticates these hashes and their exact

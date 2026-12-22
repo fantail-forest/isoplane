@@ -15,13 +15,13 @@ pub(super) struct ArtifactWriter<A = installation::Producer> {
 pub(crate) use installation::SealTarget;
 
 mod receipt;
-#[cfg(unix)]
-pub(crate) use receipt::ArtifactLocator;
 pub use receipt::DeploymentReceipt;
 #[cfg(all(unix, test))]
 pub(crate) use receipt::StagedReceipt;
 #[cfg(unix)]
 pub(super) use receipt::StoredBase;
+#[cfg(unix)]
+pub(crate) use receipt::{ArtifactLocator, RecordedReceipt};
 
 #[cfg(any(unix, feature = "development"))]
 mod image;

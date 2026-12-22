@@ -77,6 +77,14 @@ pub(crate) struct Transaction<'a> {
 impl Transaction<'_> {
     /// Return only a receipt belonging to this application and owner.
     pub(super) fn current(&self, owner: &str, app: &str) -> Result<DeploymentReceipt, RecordError> {
+        self.existing(owner, app)?
+            .complete()
+            .ok_or_else(|| RecordError::Redeploy(app.to_owned()))
+    }
+
+    /// A matching, well-formed selection can be replaced even when the
+    /// installed code predates the binding required for activation.
+    pub(super) fn existing(&self, owner: &str, app: &str) -> Result<RecordedReceipt, RecordError> {
         let path = self.records.path(app);
         let selection = match self.read(&path, Some(owner)) {
             Err(RecordError::Protection(protected::PrivateFileError::Missing(file)))
@@ -86,7 +94,7 @@ impl Transaction<'_> {
             }
             result => result?,
         };
-        if selection.receipt.policy().name != app {
+        if selection.receipt.revision().app != app {
             return Err(RecordError::Identity(app.to_owned()));
         }
         Ok(selection.receipt)
@@ -97,7 +105,7 @@ impl Transaction<'_> {
     pub(super) fn visit_selections(
         &self,
         owner: Option<&str>,
-        mut visit: impl FnMut(PathBuf, DeploymentReceipt) -> Result<(), RecordError>,
+        mut visit: impl FnMut(PathBuf, RecordedReceipt) -> Result<(), RecordError>,
     ) -> Result<(), RecordError> {
         let mut observed = None;
         for path in self.records.0.selected.entries()? {
@@ -113,7 +121,11 @@ impl Transaction<'_> {
         Ok(())
     }
 
-    fn read(&self, path: &Path, owner: Option<&str>) -> Result<Selection, RecordError> {
+    fn read(
+        &self,
+        path: &Path,
+        owner: Option<&str>,
+    ) -> Result<Selection<RecordedReceipt>, RecordError> {
         let bytes = self
             .records
             .0
@@ -122,17 +134,16 @@ impl Transaction<'_> {
         if bytes.len() > MAX_SELECTION_BYTES {
             return Err(RecordError::TooLarge(path.to_owned()));
         }
-        let selection: Selection =
+        let selection: Selection<RecordedReceipt> =
             serde_json::from_slice(&bytes).map_err(|source| RecordError::Record {
                 path: path.to_owned(),
                 source,
             })?;
-        self.records.validate(&selection, path)?;
+        let revision = selection.receipt.revision();
         if owner.is_some_and(|expected| selection.owner != expected) {
-            return Err(RecordError::Identity(
-                selection.receipt.policy().name.clone(),
-            ));
+            return Err(RecordError::Identity(revision.app));
         }
+        self.records.validate(&selection.owner, revision, path)?;
         Ok(selection)
     }
 

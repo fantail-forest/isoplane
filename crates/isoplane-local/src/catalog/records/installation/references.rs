@@ -49,7 +49,7 @@ impl Transaction<'_> {
         let mut keys = HashSet::new();
         self.visit_selections(None, |_, receipt| {
             if !keys.insert(receipt.locator().clone()) {
-                return Err(RecordError::Identity(receipt.policy().name.clone()));
+                return Err(RecordError::Identity(receipt.revision().app));
             }
             Ok(())
         })?;
