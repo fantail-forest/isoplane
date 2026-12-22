@@ -68,7 +68,7 @@ impl Site {
         unsafe { self.install.begin(&self.root()).await }
     }
     fn serving(&self) -> ServingCatalog {
-        catalog::serving(&self.root(), "owner", 1, &["example"]).unwrap()
+        catalog::serving(&self.root(), "owner", 1, &["example"], |_| {}).unwrap()
     }
     async fn stage(&self, lease: &InstallationLease) -> StagedRevision {
         let mut policy: AppManifest = serde_json::from_str(r#"{"name":"example"}"#).unwrap();

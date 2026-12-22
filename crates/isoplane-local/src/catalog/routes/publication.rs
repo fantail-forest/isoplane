@@ -2,7 +2,7 @@
 //! checks the owner, ordered host names and registration before a route change.
 use super::{RouteError, RoutePublication, RouteTable, StartupGuard};
 use crate::artifacts::{DeploymentReceipt, RegistrationPin};
-use crate::catalog::{DeploymentRecords, RecordError};
+use crate::catalog::RecordError;
 use isoplane_contracts::identity::DeploymentId;
 use isoplane_contracts::lifecycle::RevisionRegistration;
 use isoplane_providers::application_metadata_source::ConfiguredHosts;
@@ -122,15 +122,17 @@ impl PublicationIntent {
 }
 
 impl RoutePublication {
-    /// Bind a server's writer to the installation which issued startup proofs.
+    pub(in crate::catalog) fn bind(routes: Arc<RouteTable>) -> Self {
+        Self { routes }
+    }
+
+    #[cfg(test)]
     pub(in crate::catalog) fn installed(
-        records: DeploymentRecords,
+        records: crate::catalog::DeploymentRecords,
         owner: &str,
         limit: usize,
     ) -> Self {
-        Self {
-            routes: RouteTable::installed(records, owner, limit),
-        }
+        Self::bind(RouteTable::installed(records, owner, limit))
     }
 
     /// Check for an exact repeat before registering a candidate. A new route has no

@@ -2,6 +2,7 @@
 //! can mutate a selection or issue a lookup pin.
 #[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::identity::RegistrationTarget;
+#[cfg(any(test, feature = "test-util"))]
 use isoplane_providers::application_metadata_source::RouteLookup;
 use std::sync::Arc;
 
@@ -61,8 +62,8 @@ pub struct RoutePublication {
     routes: Arc<RouteTable>,
 }
 
+#[cfg(any(test, feature = "test-util"))]
 impl RoutePublication {
-    #[cfg(any(test, feature = "test-util"))]
     pub fn new() -> Self {
         Self::default()
     }
@@ -76,7 +77,6 @@ impl RoutePublication {
     }
 
     /// Bind an already available target in a test listener.
-    #[cfg(any(test, feature = "test-util"))]
     pub fn insert(&self, target: RegistrationTarget, hosts: &[String]) -> Result<(), RouteError> {
         self.routes.insert(target, normalized(hosts)?)
     }

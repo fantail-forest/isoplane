@@ -45,7 +45,7 @@ impl PublishedRoute {
 }
 
 impl RouteTable {
-    pub(in crate::catalog::routes) fn installed(
+    pub(in crate::catalog) fn installed(
         records: DeploymentRecords,
         owner: &str,
         limit: usize,

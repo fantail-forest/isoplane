@@ -323,11 +323,13 @@ impl RuntimeAssembly {
             .iter()
             .map(|app| app.manifest.name.as_str())
             .collect();
+        let ingress = Arc::new(IngressMetrics::new());
         let providers = catalog::serving(
             &settings.data_dir,
             &settings.owner,
             settings.max_applications,
             &names,
+            ingress.route_observer(),
         )?;
         let routes = Arc::new(providers.routes);
         let exclusion = routes.begin_startup()?;
@@ -391,7 +393,6 @@ impl RuntimeAssembly {
         };
         let commands = ControlChannel::server(inputs, lifecycle, routes.clone());
         let dispatch: Arc<dyn InvocationDispatcher> = engine.clone();
-        let ingress = Arc::new(IngressMetrics::new());
         let observed = ingress.clone();
         observer.attach(
             engine.counters(),
@@ -399,7 +400,7 @@ impl RuntimeAssembly {
             capacity.start_gauge(),
         )?;
         let http = HTTPServer::new(
-            routes.catalog(ingress.route_observer()),
+            providers.lookup,
             dispatch,
             ingress,
             limits.requests,

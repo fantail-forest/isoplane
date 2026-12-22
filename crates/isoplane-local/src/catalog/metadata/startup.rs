@@ -3,12 +3,18 @@ use super::*;
 use crate::artifacts::DeploymentPin;
 use crate::artifacts::{InstalledArtifacts, RegistrationPin, RegistrationPins};
 use crate::catalog::inventory::{SelectionError, SelectionInventory};
-use crate::catalog::{DeploymentRecords, RecordError as StorageError, RoutePublication};
-use isoplane_providers::application_metadata_source::{SelectedRevision, SelectionLookup};
+use crate::catalog::{
+    DeploymentRecords, RecordError as StorageError, RoutePublication, RouteTable,
+};
+use isoplane_providers::application_metadata_source::{
+    RouteLookup, SelectedRevision, SelectionLookup,
+};
 
 /// Independent capabilities for a single host. The assembly distributes
 /// them before accepting traffic. A lookup never receives the writer.
 pub struct ServingCatalog {
+    /// Ingress can pin live targets without acquiring publication authority.
+    pub lookup: RouteLookup,
     /// Writer for startup and live route changes.
     pub routes: RoutePublication,
     /// One inventory of the configured applications in startup order.
@@ -26,11 +32,14 @@ pub fn serving(
     owner: &str,
     limit: usize,
     configured: &[&str],
+    observe: impl Fn(u64) + Send + Sync + 'static,
 ) -> Result<ServingCatalog, StorageError> {
     let records = DeploymentRecords::open(root)?;
     let (artifacts, registrations) = InstalledArtifacts::bound(records.clone(), owner);
+    let table = RouteTable::installed(records.clone(), owner, limit);
     Ok(ServingCatalog {
-        routes: RoutePublication::installed(records.clone(), owner, limit),
+        lookup: RouteLookup::bind(LocalApplicationCatalog::installed(table.clone(), observe)),
+        routes: RoutePublication::bind(table),
         startup: LocalApplicationCatalog::startup(
             &records,
             owner,
