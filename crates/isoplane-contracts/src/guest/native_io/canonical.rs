@@ -1047,38 +1047,6 @@ pub fn native_wrappers() -> String {
     output.push_str(&format!("#define ISOPLANE_SEND_IS_FAILURE(result) ((uint64_t)(result) <= ISOPLANE_SEND_FAILED && (uint64_t)(result) > ISOPLANE_SEND_FAILED - UINT64_C({SEND_FAILURE_CODES}))\n"));
     output.push_str("#define ISOPLANE_SEND_FAILURE_CODE(result) ((uint8_t)(ISOPLANE_SEND_FAILED - (uint64_t)(result)))\n");
     for definition in DEFINITIONS {
-        let signature = definition.sig;
-        let parameters: Vec<_> = signature
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, ty)| format!("{} a{index}", c_type(*ty)))
-            .collect();
-        let arguments: Vec<_> = signature
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, ty)| {
-                format!(
-                    "({})a{index}",
-                    match ty {
-                        Ty::I32 => "uint32_t",
-                        Ty::I64 => "uint64_t",
-                    }
-                )
-            })
-            .collect();
-        let result = signature
-            .results
-            .first()
-            .copied()
-            .map(c_type)
-            .unwrap_or("void");
-        let returned = if signature.results.is_empty() {
-            "".to_string()
-        } else {
-            format!("return ({result})")
-        };
         let capture = if matches!(definition.action, Action::Poll) {
             "isoplane_capture_pollables((const uint32_t *)(uintptr_t)a0, (uint32_t)a1); "
         } else if matches!(definition.action, Action::Drop(ResourceKind::Pollable)) {
@@ -1091,16 +1059,15 @@ pub fn native_wrappers() -> String {
         } else {
             ""
         };
-        output.push_str(&format!("{result} __wasm_import_{}({}) {{ const uint64_t args[] = {{ {} }}; {capture}{returned}isoplane_{}({}, (int32_t)(uintptr_t)args, {});{completed} }}\n",
-            definition.symbol, if parameters.is_empty() { "void".to_string() } else { parameters.join(", ") },
-            if arguments.is_empty() { "0".to_string() } else { arguments.join(", ") }, definition.capability, definition.id.0, parameters.len()));
+        crate::guest::headers::packet(
+            &mut output,
+            definition.symbol,
+            definition.sig,
+            definition.capability,
+            definition.id.0,
+            capture,
+            completed,
+        );
     }
     output
-}
-
-fn c_type(ty: Ty) -> &'static str {
-    match ty {
-        Ty::I32 => "int32_t",
-        Ty::I64 => "int64_t",
-    }
 }

@@ -1,4 +1,4 @@
-use crate::guest::imports::{Sig, Ty};
+use crate::guest::imports::{HostImport, Sig, Ty};
 
 /// The directory the host reserves for files it serves on an application's
 /// behalf. None of the application's own content is served beneath it.
@@ -15,7 +15,7 @@ pub const APPLICATION_PACKAGE_ROOT: &str = "/.isoplane/package";
 pub const DEBUG_AGENT_PATH: &str = "/.isoplane/debug-agent";
 
 /// The only Isoplane entry used by the native filesystem PAL wrappers.
-pub const IMPORT: &str = "filesystem_call";
+pub const IMPORT: &str = HostImport::FilesystemCall.name();
 
 /// An operation with its native symbol and canonical signature.
 pub struct Definition {
@@ -96,7 +96,6 @@ pub const MAX_ARGUMENTS: usize = {
 /// adapter, and the guest allocator's filesystem record exports. They expect the
 /// declarations of `isoplane_imports.h` and `isoplane_exports.h` before them.
 pub fn native_wrappers() -> String {
-    use std::fmt::Write;
     let mut output =
         String::from("/* Generated from isoplane_contracts::guest::filesystem::IMPORTS. */\n");
     output.push_str(&format!(
@@ -108,36 +107,15 @@ pub fn native_wrappers() -> String {
         crate::guest::exports::FS_FREE
     ));
     for definition in IMPORTS {
-        let signature = definition.sig;
-        let parameters: Vec<String> = signature
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, ty)| {
-                format!(
-                    "{} a{index}",
-                    match ty {
-                        Ty::I32 => "int32_t",
-                        Ty::I64 => "int64_t",
-                    }
-                )
-            })
-            .collect();
-        let arguments: Vec<String> = signature
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, ty)| {
-                format!(
-                    "({})a{index}",
-                    match ty {
-                        Ty::I32 => "uint32_t",
-                        Ty::I64 => "uint64_t",
-                    }
-                )
-            })
-            .collect();
-        writeln!(output, "void __wasm_import_{}({}) {{ const uint64_t args[] = {{ {} }}; isoplane_filesystem_call({}, (int32_t)(uintptr_t)args, {}); }}", definition.symbol, parameters.join(", "), arguments.join(", "), definition.operation as u32, parameters.len()).expect("writing a String cannot fail");
+        super::headers::packet(
+            &mut output,
+            definition.symbol,
+            definition.sig,
+            IMPORT,
+            definition.operation as u32,
+            "",
+            "",
+        );
     }
     output
 }

@@ -2,6 +2,7 @@
 pub mod calls;
 pub mod exports;
 pub mod filesystem;
+pub mod headers;
 pub mod imports;
 pub mod invocation;
 pub mod native_io;
