@@ -6,7 +6,11 @@ mod installation;
 #[cfg(all(unix, test))]
 pub(crate) use installation::new_publication;
 #[cfg(unix)]
-pub(super) use installation::ArtifactWriter;
+pub(super) struct ArtifactWriter<A = installation::Producer> {
+    registry: crate::protected::Directory,
+    authority: A,
+}
+
 #[cfg(unix)]
 pub(crate) use installation::SealTarget;
 
@@ -29,16 +33,7 @@ pub(super) fn write_image(
     if directory.exists() {
         return Err(ArtifactError::Corrupt);
     }
-    #[cfg(unix)]
-    let staging = {
-        use std::os::unix::fs::PermissionsExt;
-        tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(parent)
-    };
-    #[cfg(not(unix))]
-    let staging = tempfile::tempdir_in(parent);
-    let staging = staging.map_err(storage)?;
+    let staging = super::directory::temporary(Some(parent), ".tmp").map_err(storage)?;
     for part in product.files().map_err(read_error)? {
         let mut file =
             fs::File::create_new(staging.path().join(part.file_name())).map_err(storage)?;

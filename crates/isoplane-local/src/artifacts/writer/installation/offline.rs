@@ -73,12 +73,9 @@ impl ArtifactWriter<ReleaseAuthority> {
         if self.existing(&release, engine, Some(manifest))?.is_some() {
             return Ok(());
         }
-        use std::os::unix::fs::PermissionsExt;
-        let pending = tempfile::Builder::new()
-            .prefix(".release-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in(self.registry.path())
-            .map_err(storage)?;
+        let pending =
+            crate::artifacts::directory::temporary(Some(self.registry.path()), ".release-")
+                .map_err(storage)?;
         super::write_image(&product, &pending.path().join("prepared"))?;
         protected::write_new(&pending.path().join(SIGNED_BINDING), &manifest.encode()?)
             .map_err(|_| ArtifactError::Storage)?;

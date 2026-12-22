@@ -62,7 +62,7 @@ fn simultaneous_misses_build_once_and_never_run_the_application() {
     let previous = entry.open().unwrap();
     fs4::FileExt::try_lock(&previous).unwrap();
     let reconcile = async move {
-        let visible = tokio::task::spawn_blocking(move || entry.present())
+        let visible = tokio::task::spawn_blocking(move || directory::present(&entry.directory))
             .await
             .unwrap()
             .unwrap();

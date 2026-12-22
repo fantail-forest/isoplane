@@ -1,13 +1,12 @@
 //! A writer owns private staging only. Selection is impossible until the
 //! provider reopens the frozen settings and the persisted application.
-use super::write_image;
+use super::{write_image, ArtifactWriter};
 use crate::artifacts::{
     failure::{read_error, storage},
     loader::VerifiedOutput,
     receipt::{StoredBase, StoredInputs},
     ArtifactLease, StagedReceipt,
 };
-use crate::protected::Directory;
 use crate::{
     artifacts::DeploymentPin,
     catalog::{record_io, DeploymentLock, RecordError},
@@ -15,15 +14,9 @@ use crate::{
     settings::SettingsDigest,
 };
 use isoplane_providers::artifact_manager::ArtifactError;
-use std::os::unix::fs::PermissionsExt;
 
 #[cfg(feature = "offline-publication")]
 mod offline;
-
-pub(in crate::artifacts) struct ArtifactWriter<A = Producer> {
-    registry: Directory,
-    authority: A,
-}
 
 pub(in crate::artifacts) struct Producer {
     baseline: Option<StoredBase>,
@@ -95,10 +88,7 @@ pub(crate) fn new_publication(
     let records = producer.verify()?;
     let transaction = records.transaction()?;
     let registry = records.artifacts();
-    let directory = tempfile::Builder::new()
-        .prefix("artifact-")
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in(registry.path())
+    let directory = crate::artifacts::directory::temporary(Some(registry.path()), "artifact-")
         .map_err(|error| record_io("allocating publication", registry.path(), error))?;
     let name = directory
         .path()

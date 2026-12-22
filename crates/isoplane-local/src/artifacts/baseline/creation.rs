@@ -2,6 +2,7 @@
 //! winner. The exclusive creator rechecks both the receipt and backing.
 use super::{BaselineLease, LocalBaselineCache, Location};
 use crate::artifacts::{
+    directory,
     failure::{read_error, storage},
     writer::write_image,
 };
@@ -75,14 +76,7 @@ struct Entry {
 
 impl Entry {
     fn open(&self) -> Result<File, ArtifactError> {
-        let mut options = File::options();
-        options.create(true).truncate(false).read(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
-        let lock = options.open(&self.lock).map_err(storage)?;
+        let lock = directory::open_lock(&self.lock).map_err(storage)?;
         if !lock.metadata().map_err(storage)?.is_file() {
             return Err(ArtifactError::Corrupt);
         }
@@ -161,15 +155,6 @@ impl Entry {
         }
         Ok(false)
     }
-
-    fn present(&self) -> Result<bool, ArtifactError> {
-        match std::fs::symlink_metadata(&self.directory) {
-            Ok(meta) if meta.is_dir() => Ok(true),
-            Ok(_) => Err(ArtifactError::Corrupt),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(storage(error)),
-        }
-    }
 }
 
 impl LocalBaselineCache {
@@ -235,7 +220,7 @@ impl LocalBaselineCache {
     ) -> Result<Option<RestoredImage>, ArtifactError> {
         let receipt = entry.receipt()?;
         if receipt.is_some() {
-            if !entry.present()? {
+            if !directory::present(&entry.directory)? {
                 return Err(ArtifactError::Missing);
             }
             return self.read(entry, identity, receipt).map(Some);
@@ -244,7 +229,7 @@ impl LocalBaselineCache {
         if entry.referenced()? {
             return Err(ArtifactError::Missing);
         }
-        if !entry.present()? || entry.receipt.is_some() {
+        if !directory::present(&entry.directory)? || entry.receipt.is_some() {
             return Ok(None);
         }
         match self.read(entry, identity, None) {
@@ -276,7 +261,7 @@ impl LocalBaselineCache {
             }
             return Ok(Access::Ready(template));
         }
-        let damaged = entry.receipt.is_none() && entry.present()?;
+        let damaged = entry.receipt.is_none() && directory::present(&entry.directory)?;
         drop(shared);
 
         let exclusive = entry.open()?;
@@ -292,7 +277,7 @@ impl LocalBaselineCache {
         if self.existing(&entry, identity)?.is_some() {
             return Ok(Access::Retry);
         }
-        if entry.receipt.is_some() && entry.present()? {
+        if entry.receipt.is_some() && directory::present(&entry.directory)? {
             // A rename may have succeeded before the receipt was flushed.
             // Recover that exact verified image without replaying startup.
             let digest = self.read(&entry, identity, None)?.manifest_sha256()?;
@@ -361,18 +346,12 @@ impl Creation {
             },
             #[cfg(feature = "development")]
             Location::Project(lease) => {
-                if entry.present()? {
+                if directory::present(&entry.directory)? {
                     tracing::warn!(path=%entry.directory.display(),"retiring an invalid disposable runtime baseline");
                     std::fs::remove_dir_all(&entry.directory).map_err(storage)?;
                 }
-                let mut builder = tempfile::Builder::new();
-                builder.prefix("compiler-");
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    builder.permissions(std::fs::Permissions::from_mode(0o700));
-                }
-                let directory = builder.tempdir_in(lease.directory()).map_err(storage)?;
+                let directory =
+                    directory::temporary(Some(lease.directory()), "compiler-").map_err(storage)?;
                 // SAFETY: the new temporary directory is private and empty.
                 // Only BaselinePreparation's compiler can write native code.
                 let cache =

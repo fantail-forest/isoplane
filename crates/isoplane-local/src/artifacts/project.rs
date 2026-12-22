@@ -1,6 +1,6 @@
 //! Optional development reuse. A disposable layer can be repaired only
 //! under exclusive ownership and never supplies an installation receipt.
-use super::{failure::storage, writer::write_image};
+use super::{directory, failure::storage, writer::write_image};
 use isoplane_providers::artifact_manager::ArtifactError;
 use isoplane_runtime_build::administration::{StorageError, StorageLease};
 use isoplane_sandbox::wasm_sandbox::{
@@ -47,16 +47,8 @@ impl ProjectLayers {
             Err(StorageError::Unowned(_)) => Err(ArtifactError::Denied),
             Err(StorageError::Io { source, .. }) => {
                 tracing::warn!(%source,"development layer will not be reused");
-                let mut builder = tempfile::Builder::new();
-                builder.prefix("isoplane-project-");
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    builder.permissions(std::fs::Permissions::from_mode(0o700));
-                }
-                Ok(Arc::new(ProjectStorage::Temporary(
-                    builder.tempdir().map_err(storage)?,
-                )))
+                let scratch = directory::temporary(None, "isoplane-project-").map_err(storage)?;
+                Ok(Arc::new(ProjectStorage::Temporary(scratch)))
             }
         }
     }
@@ -75,31 +67,15 @@ impl ProjectLayers {
 
     fn lock(&self, name: &str) -> Result<File, ArtifactError> {
         let path = self.lease.directory().join(format!(".{name}.lock"));
-        let mut options = File::options();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
-        options.open(path).map_err(storage)
+        directory::open_lock(&path).map_err(storage)
     }
 
     fn current(&self) -> Result<File, ArtifactError> {
         self.lock(&hex::encode(self.identity.digest()))
     }
 
-    fn available(&self) -> Result<bool, ArtifactError> {
-        match std::fs::symlink_metadata(&self.directory) {
-            Ok(meta) if meta.is_dir() => Ok(true),
-            Ok(_) => Err(ArtifactError::Corrupt),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(storage(error)),
-        }
-    }
-
     fn decode(&self, plan: &ApplicationPlan) -> Result<Option<RestoredImage>, ArtifactError> {
-        if !self.available()? {
+        if !directory::present(&self.directory)? {
             return Ok(None);
         }
         let base = plan.baseline().ok_or(ArtifactError::Incompatible)?;
@@ -161,14 +137,14 @@ impl ProjectLayers {
             tracing::info!(path=%self.directory.display(), "reusing the prepared application");
             return Ok(Some((template, digest)));
         }
-        if !self.available()? {
+        if !directory::present(&self.directory)? {
             return Ok(None);
         }
         drop(lock);
         let lock = self.current()?;
         match fs4::FileExt::try_lock(&lock) {
             Ok(()) => {
-                if self.decode(plan)?.is_none() && self.available()? {
+                if self.decode(plan)?.is_none() && directory::present(&self.directory)? {
                     std::fs::remove_dir_all(&self.directory).map_err(storage)?;
                 }
             }
@@ -191,7 +167,9 @@ impl ProjectLayers {
         let save = || -> Result<(), ArtifactError> {
             let lock = self.current()?;
             match fs4::FileExt::try_lock(&lock) {
-                Ok(()) if !self.available()? => write_image(&product, &self.directory),
+                Ok(()) if !directory::present(&self.directory)? => {
+                    write_image(&product, &self.directory)
+                }
                 Ok(()) | Err(fs4::TryLockError::WouldBlock) => Ok(()),
                 Err(fs4::TryLockError::Error(error)) => Err(storage(error)),
             }
