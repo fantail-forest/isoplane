@@ -1,7 +1,7 @@
 //! A single debugger dispatch may span initializer wakes and handler wakes.
 //! Each guest call is metered, even when both execute on the same loan.
 use super::{
-    Completion, Entry, GuestTrap, Metering, PrivateStore, RemainingBudget, SliceEntry,
+    Completion, GuestCall, GuestTrap, Metering, PrivateStore, RemainingBudget, SliceEntry,
     SliceExecutor, SliceReport,
 };
 #[cfg(any(test, feature = "test-util"))]
@@ -41,7 +41,7 @@ impl DebugDispatch {
         // initializer finishes synchronously. Carry its measured spend.
         let mut result = SliceExecutor::private(
             &mut self.instance,
-            Entry::Handle(record),
+            GuestCall::Handle(record),
             budget.after(budget.spent_ns.saturating_add(initialize.occupancy_ns)),
         );
         result.memory_high_water_bytes = result
@@ -74,7 +74,12 @@ impl DebugDispatch {
         }
         self.dispatch = Phase::Finished;
         let initialize = tracing::info_span!("initialize").in_scope(|| {
-            SliceExecutor::execute(&mut self.instance, Entry::Initialize, budget, started_ns)
+            SliceExecutor::execute(
+                &mut self.instance,
+                GuestCall::Initialize,
+                budget,
+                started_ns,
+            )
         });
         match initialize.completion {
             Completion::Done => self.dispatch_initialized(record, budget, initialize),
@@ -102,7 +107,7 @@ impl DebugDispatch {
         }
         let report = SliceExecutor::execute(
             &mut self.instance,
-            Entry::Wake(dispatch, operation, result),
+            GuestCall::Wake(dispatch, operation, result),
             budget,
             started_ns,
         );

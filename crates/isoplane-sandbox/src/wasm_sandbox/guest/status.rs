@@ -10,8 +10,12 @@ use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 pub(in crate::wasm_sandbox) struct GuestStatus(wasmtime::Result<PollStatus>);
 
 impl GuestStatus {
-    pub(super) fn decode(value: wasmtime::Result<u64>) -> Self {
-        Self(value.map(PollStatus::decode))
+    /// Collection and absent optional initializers have no status word.
+    pub(super) fn decode(value: wasmtime::Result<Option<i64>>) -> Self {
+        Self(value.map(|word| match word {
+            Some(word) => PollStatus::decode(word as u64),
+            None => PollStatus::Done { response: 0 },
+        }))
     }
 
     /// Preserve the ABI's unknown-tag rule, including its trap payload.

@@ -4,14 +4,72 @@ mod status;
 use crate::wasm_sandbox::abi::{AbiFault, MemoryExports};
 pub(super) use status::GuestStatus;
 
-use crate::wasm_sandbox::entry::Entry;
+use crate::wasm_sandbox::api::{InitializationStep, SliceEntry};
 use crate::wasm_sandbox::store::{context::StoreState, CallGuard};
 use anyhow::Result;
 
 use isoplane_contracts::guest::exports as guest_exports;
-use isoplane_contracts::guest::status::PollStatus;
+use isoplane_contracts::guest::{
+    invocation::GuestDispatch,
+    result::{ResultRecord, WakeRecord},
+};
+use isoplane_contracts::identity::DispatchId;
 
 use wasmtime::{Memory, Store, TypedFunc, WasmParams, WasmResults};
+
+pub(super) enum GuestCall<'a> {
+    Handle(&'a GuestDispatch),
+    /// The dispatch the slice runs, the completed future and its result.
+    Wake(
+        DispatchId,
+        crate::wasm_sandbox::OperationId,
+        &'a ResultRecord,
+    ),
+    GcHint(u8),
+    Initialize,
+    InitializeRuntime,
+}
+
+impl GuestCall<'_> {
+    pub(super) fn export_name(&self) -> &'static str {
+        match self {
+            GuestCall::Handle(_) => guest_exports::HANDLE,
+            GuestCall::Wake(..) => guest_exports::WAKE,
+            GuestCall::GcHint(_) => guest_exports::GC_HINT,
+            GuestCall::Initialize => guest_exports::INITIALIZE,
+            GuestCall::InitializeRuntime => guest_exports::INITIALIZE_RUNTIME,
+        }
+    }
+}
+
+impl<'a> From<SliceEntry<'a>> for GuestCall<'a> {
+    fn from(call: SliceEntry<'a>) -> Self {
+        match call {
+            SliceEntry::Start(record) => Self::Handle(record),
+            SliceEntry::Resume {
+                dispatch,
+                operation,
+                result,
+            } => Self::Wake(dispatch, operation, result),
+            SliceEntry::Background { operation, result } => {
+                Self::Wake(DispatchId::BACKGROUND, operation, result)
+            }
+        }
+    }
+}
+
+impl<'a> From<InitializationStep<'a>> for GuestCall<'a> {
+    fn from(step: InitializationStep<'a>) -> Self {
+        match step {
+            InitializationStep::Runtime => Self::InitializeRuntime,
+            InitializationStep::Application => Self::Initialize,
+            InitializationStep::Resume {
+                operation, result, ..
+            } => Self::Wake(DispatchId::NONE, operation, result),
+            InitializationStep::Collect => Self::GcHint(guest_exports::GC_HINT_SNAPSHOT),
+        }
+    }
+}
 
 pub(super) struct GuestInterface {
     f_alloc: TypedFunc<(i32, i32), i32>,
@@ -70,57 +128,67 @@ impl GuestInterface {
 
     /// Decode the packed word in the same adapter that owns the exports.
     /// The caller can stop the meter before asking for a trap diagnostic.
-    pub(super) fn enter(&self, guard: CallGuard<'_>, entry: Entry<'_>) -> GuestStatus {
+    pub(super) fn enter(&self, guard: CallGuard<'_>, entry: GuestCall<'_>) -> GuestStatus {
         GuestStatus::decode(self.call(guard, entry))
     }
 
-    fn call(&self, mut guard: CallGuard<'_>, entry: Entry<'_>) -> wasmtime::Result<u64> {
+    fn call(
+        &self,
+        mut guard: CallGuard<'_>,
+        entry: GuestCall<'_>,
+    ) -> wasmtime::Result<Option<i64>> {
         match entry {
-            Entry::Handle(rec) => {
-                use wasmtime::error::Context;
-                let bytes = postcard::to_allocvec(rec)
-                    .map_err(wasmtime::Error::new)
-                    .context("encoding dispatch record")?;
-                let (ptr, len) = self.handoff(&mut guard, &bytes)?;
-                Ok(guard.invoke(&self.f_handle, (ptr, len))? as u64)
+            GuestCall::Handle(record) => {
+                let range = self.handoff(&mut guard, record, "encoding dispatch record")?;
+                guard.invoke(&self.f_handle, range).map(Some)
             }
-            Entry::Wake(dispatch, operation, res) => {
-                let record = isoplane_contracts::guest::result::WakeRecord {
+            GuestCall::Wake(dispatch, operation, result) => {
+                let record = WakeRecord {
                     dispatch: dispatch.number(),
-                    result: res,
+                    result,
                 };
-                use wasmtime::error::Context;
-                let bytes = postcard::to_allocvec(&record)
-                    .map_err(wasmtime::Error::new)
-                    .context("encoding wake record")?;
-                let (ptr, len) = self.handoff(&mut guard, &bytes)?;
-                Ok(guard.invoke(&self.f_wake, (operation.number() as i64, ptr, len))? as u64)
+                let (ptr, len) = self.handoff(&mut guard, &record, "encoding wake record")?;
+                guard
+                    .invoke(&self.f_wake, (operation.number() as i64, ptr, len))
+                    .map(Some)
             }
-            Entry::GcHint(pressure) => {
+            GuestCall::GcHint(pressure) => {
                 if let Some(f) = &self.f_gc_hint {
-                    guard.invoke(f, pressure as i32)?;
+                    guard.invoke(f, i32::from(pressure))?;
                 }
-                Ok(PollStatus::Done { response: 0 }.encode())
+                Ok(None)
             }
-            Entry::Initialize => match &self.f_initialize {
-                Some(f) => Ok(guard.invoke(f, ())? as u64),
-                None => Ok(PollStatus::Done { response: 0 }.encode()),
-            },
-            Entry::InitializeRuntime => match &self.f_initialize_runtime {
-                Some(f) => Ok(guard.invoke(f, ())? as u64),
-                None => Ok(PollStatus::Done { response: 0 }.encode()),
-            },
+            GuestCall::Initialize => self
+                .f_initialize
+                .as_ref()
+                .map(|f| guard.invoke(f, ()))
+                .transpose(),
+            GuestCall::InitializeRuntime => self
+                .f_initialize_runtime
+                .as_ref()
+                .map(|f| guard.invoke(f, ()))
+                .transpose(),
         }
     }
+
     /// The guest owns the allocation after the checked copy.
-    fn handoff(&self, guard: &mut CallGuard<'_>, bytes: &[u8]) -> wasmtime::Result<(i32, i32)> {
+    fn handoff(
+        &self,
+        guard: &mut CallGuard<'_>,
+        record: &impl serde::Serialize,
+        diagnostic: &'static str,
+    ) -> wasmtime::Result<(i32, i32)> {
+        use wasmtime::error::Context;
+        let bytes = postcard::to_allocvec(record)
+            .map_err(wasmtime::Error::new)
+            .context(diagnostic)?;
         let len = i32::try_from(bytes.len())
             .map_err(|_| AbiFault::InvalidMemory("record too large for the guest ABI"))?;
         let ptr = guard.invoke(&self.f_alloc, (len, 8))?;
         if ptr == 0 {
             return Err(AbiFault::Allocation(bytes.len()).into());
         }
-        guard.copy_record(ptr as u32, bytes)?;
+        guard.copy_record(ptr as u32, &bytes)?;
         Ok((ptr, len))
     }
 }

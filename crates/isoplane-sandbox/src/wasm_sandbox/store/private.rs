@@ -9,9 +9,7 @@ use crate::wasm_sandbox::{
 };
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{
-    entry::{Entry, SliceExecutor},
-    image::CapturedState,
-    RemainingBudget, SliceReport,
+    entry::SliceExecutor, guest::GuestCall, image::CapturedState, RemainingBudget, SliceReport,
 };
 #[cfg(any(test, feature = "test-util"))]
 use anyhow::Result;
@@ -142,7 +140,7 @@ impl PrivateStore {
     /// never calls this; the template already ran it.
     #[cfg(any(test, feature = "test-util"))]
     pub fn run_initialize(&mut self, budget: RemainingBudget) -> SliceReport {
-        SliceExecutor::private(self, Entry::Initialize, budget)
+        SliceExecutor::private(self, GuestCall::Initialize, budget)
     }
 
     /// Run `isoplane_initialize_runtime`, which starts only the guest's runtime,
@@ -150,7 +148,7 @@ impl PrivateStore {
     /// has no separate runtime stage and completes at once.
     #[cfg(any(test, feature = "test-util"))]
     pub fn run_initialize_runtime(&mut self, budget: RemainingBudget) -> SliceReport {
-        SliceExecutor::private(self, Entry::InitializeRuntime, budget)
+        SliceExecutor::private(self, GuestCall::InitializeRuntime, budget)
     }
 
     /// Whether the guest supplies a separate runtime stage.
@@ -162,7 +160,7 @@ impl PrivateStore {
     /// initialization. A guest without the export completes at once.
     #[cfg(any(test, feature = "test-util"))]
     pub fn run_gc_hint(&mut self, pressure: u8, budget: RemainingBudget) -> SliceReport {
-        SliceExecutor::private(self, Entry::GcHint(pressure), budget)
+        SliceExecutor::private(self, GuestCall::GcHint(pressure), budget)
     }
 }
 

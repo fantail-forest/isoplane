@@ -1,5 +1,4 @@
 //! One call with a frozen clock and the budget supplied by the scheduler.
-use isoplane_contracts::identity::DispatchId;
 pub(crate) mod clock;
 mod meter;
 pub(super) use meter::{SliceMeter, SliceTiming};
@@ -14,53 +13,10 @@ use crate::wasm_sandbox::api::{
     InitializationStep, Metering, RemainingBudget, SliceEntry, SliceReport,
 };
 use crate::wasm_sandbox::{
-    guest::GuestStatus,
+    guest::{GuestCall, GuestStatus},
     store::{CallEvidence, InstanceStore, PrivateStore, StoreGuard},
 };
-use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::guest::status::PollStatus;
-use isoplane_contracts::guest::{exports, invocation::GuestDispatch};
-
-pub(crate) enum Entry<'a> {
-    Handle(&'a GuestDispatch),
-    /// The dispatch the slice runs, the completed future and its result.
-    Wake(
-        DispatchId,
-        crate::wasm_sandbox::OperationId,
-        &'a ResultRecord,
-    ),
-    GcHint(u8),
-    Initialize,
-    InitializeRuntime,
-}
-
-impl Entry<'_> {
-    fn export_name(&self) -> &'static str {
-        match self {
-            Entry::Handle(_) => exports::HANDLE,
-            Entry::Wake(..) => exports::WAKE,
-            Entry::GcHint(_) => exports::GC_HINT,
-            Entry::Initialize => exports::INITIALIZE,
-            Entry::InitializeRuntime => exports::INITIALIZE_RUNTIME,
-        }
-    }
-}
-
-impl<'a> From<SliceEntry<'a>> for Entry<'a> {
-    fn from(call: SliceEntry<'a>) -> Self {
-        match call {
-            SliceEntry::Start(record) => Self::Handle(record),
-            SliceEntry::Resume {
-                dispatch,
-                operation,
-                result,
-            } => Self::Wake(dispatch, operation, result),
-            SliceEntry::Background { operation, result } => {
-                Self::Wake(DispatchId::BACKGROUND, operation, result)
-            }
-        }
-    }
-}
 
 /// A successful claim holds the backend and the clock reading together.
 /// Abandoning it before entry simply returns the loan. This right cannot
@@ -143,15 +99,7 @@ impl SliceExecutor {
             if budget.spent_ns >= budget.budget_ns() {
                 return Err(CaptureError::Budget { completion: None });
             }
-            let entry = match step {
-                InitializationStep::Runtime => Entry::InitializeRuntime,
-                InitializationStep::Application => Entry::Initialize,
-                InitializationStep::Resume {
-                    operation, result, ..
-                } => Entry::Wake(DispatchId::NONE, operation, result),
-                InitializationStep::Collect => Entry::GcHint(exports::GC_HINT_SNAPSHOT),
-            };
-            Ok(Self::private(guest, entry, budget))
+            Ok(Self::private(guest, step.into(), budget))
         })
     }
 
@@ -159,7 +107,7 @@ impl SliceExecutor {
     /// handler following initialization) needs its own clock reading.
     pub(super) fn private(
         store: &mut PrivateStore,
-        entry: Entry<'_>,
+        entry: GuestCall<'_>,
         budget: RemainingBudget,
     ) -> SliceReport {
         match clock::occupancy_nanos() {
@@ -170,11 +118,11 @@ impl SliceExecutor {
 
     pub(super) fn execute(
         store: &mut PrivateStore,
-        entry: Entry<'_>,
+        entry: GuestCall<'_>,
         budget: RemainingBudget,
         occupancy_start_ns: u64,
     ) -> SliceReport {
-        let collecting = matches!(entry, Entry::GcHint(_));
+        let collecting = matches!(entry, GuestCall::GcHint(_));
         store
             .with_call(
                 entry.export_name(),
