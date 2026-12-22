@@ -1,6 +1,6 @@
 //! Bind a published image to the store runtime that will map it. The
 //! store owns prefetch and chooses the entry path for this lease.
-use super::{reservation::ReservedMapping, PrivateStore, ResidentGuest};
+use super::{private::reservation::ReservedMapping, PrivateStore, ResidentGuest};
 use crate::wasm_sandbox::{
     api::{ActivationError, ExecutableLease},
     image::{ImageSource, PublishedImage, RestoredImage},

@@ -78,7 +78,7 @@ fn classify(evidence: &CallEvidence, err: &wasmtime::Error) -> GuestFailure {
     }
 
     if err
-        .downcast_ref::<crate::wasm_sandbox::entry::clock::OccupancyClockUnavailable>()
+        .downcast_ref::<crate::wasm_sandbox::entry::OccupancyClockUnavailable>()
         .is_some()
     {
         return GuestFailure {

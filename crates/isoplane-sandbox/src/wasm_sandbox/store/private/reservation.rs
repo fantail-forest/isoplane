@@ -40,7 +40,7 @@ impl ReservedMapping {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-pub(crate) fn evict(instance: PrivateStore) -> Option<Box<ReservedMapping>> {
+pub(super) fn evict(instance: PrivateStore) -> Option<Box<ReservedMapping>> {
     #[cfg(target_os = "linux")]
     let mut instance = instance;
     #[cfg(target_os = "linux")]

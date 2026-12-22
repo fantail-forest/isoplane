@@ -5,7 +5,7 @@ use crate::wasm_sandbox::{
     api::ActivationError,
     filesystem::GuestFileSystem,
     runtime::StoreRuntime,
-    store::{context::StoreState, LiveMapping},
+    store::{LiveMapping, StoreState},
 };
 use anyhow::{Context, Result};
 use isoplane_contracts::guest::native_io::PreparedResources;

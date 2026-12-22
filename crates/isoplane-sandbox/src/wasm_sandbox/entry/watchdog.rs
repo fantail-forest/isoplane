@@ -5,7 +5,7 @@ use std::time::Duration;
 use parking_lot::{Condvar, Mutex};
 
 /// Period of the epoch tick while a dispatch is hot.
-pub(crate) const EPOCH_TICK_US: u64 = 200;
+pub(in crate::wasm_sandbox) const EPOCH_TICK_US: u64 = 200;
 
 /// Increments the engine's epoch while a dispatch is hot. Each tick requests
 /// the store's budget and deadline checks, which enter grace and continue the
@@ -26,7 +26,7 @@ pub(in crate::wasm_sandbox) struct Shared {
 
 impl Shared {
     #[cfg(test)]
-    pub(crate) fn hot_count(&self) -> u64 {
+    pub(super) fn hot_count(&self) -> u64 {
         *self.hot.lock()
     }
 

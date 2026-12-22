@@ -4,7 +4,7 @@ use super::GuestInterface;
 use crate::wasm_sandbox::{
     abi::{DeclaredImport, ImportContext},
     platform::{HostCall, HostResult, PlatformAbstractionLayer},
-    store::context::StoreState,
+    store::StoreState,
 };
 use isoplane_contracts::guest::{
     imports::Ty, invocation::INVALID_FUTURE, native_io::canonical::MAX_ARGUMENTS,

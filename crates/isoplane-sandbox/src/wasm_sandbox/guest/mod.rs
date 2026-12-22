@@ -5,7 +5,7 @@ use crate::wasm_sandbox::abi::{AbiFault, MemoryExports};
 pub(super) use status::GuestStatus;
 
 use crate::wasm_sandbox::api::{InitializationStep, SliceEntry};
-use crate::wasm_sandbox::store::{context::StoreState, CallGuard};
+use crate::wasm_sandbox::store::{CallGuard, StoreState};
 use anyhow::Result;
 
 use isoplane_contracts::guest::exports as guest_exports;

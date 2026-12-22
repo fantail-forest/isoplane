@@ -374,7 +374,7 @@ fn a_quarantined_mapping_cannot_be_rebound_or_replaced_by_identical_bytes_from_a
 
 #[test]
 fn a_slice_claim_checks_discard_and_exclusivity_before_reading_its_clock() {
-    use crate::wasm_sandbox::{entry::clock::with_clock_failure, EntryError};
+    use crate::wasm_sandbox::{entry::with_clock_failure, EntryError};
     use isoplane_contracts::config::LifecycleTier;
 
     let engine = engine();
@@ -403,7 +403,7 @@ fn a_slice_claim_checks_discard_and_exclusivity_before_reading_its_clock() {
 
 #[test]
 fn a_slice_permit_already_holds_its_start_reading() {
-    use crate::wasm_sandbox::{entry::clock::at, Metering, SliceEntry};
+    use crate::wasm_sandbox::{entry::at, Metering, SliceEntry};
     use isoplane_contracts::guest::result::ResultRecord;
 
     let engine = engine();

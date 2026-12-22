@@ -113,7 +113,7 @@ impl PrivateStore {
     #[cfg(test)]
     pub(in crate::wasm_sandbox) fn watchdog(
         &self,
-    ) -> std::sync::Arc<crate::wasm_sandbox::entry::watchdog::Shared> {
+    ) -> std::sync::Arc<crate::wasm_sandbox::entry::WatchdogState> {
         self.runtime.watchdog().shared().clone()
     }
 

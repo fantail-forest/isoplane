@@ -5,7 +5,7 @@ use crate::wasm_sandbox::{
     guest::GuestInterface,
     image::{MappedState, TemplateImage},
     runtime::StoreRuntime,
-    store::context::StoreState,
+    store::StoreState,
 };
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{
@@ -21,7 +21,7 @@ mod mapping;
 pub(in crate::wasm_sandbox) use call::{CallEvidence, CallGuard};
 #[cfg(any(test, feature = "test-util"))]
 pub(in crate::wasm_sandbox::store) mod inspection;
-pub(crate) mod reservation;
+pub(super) mod reservation;
 
 pub(in crate::wasm_sandbox) struct LiveMapping {
     exports: GuestInterface,

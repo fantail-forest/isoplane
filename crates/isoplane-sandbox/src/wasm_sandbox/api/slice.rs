@@ -132,8 +132,7 @@ const MIN_GRACE_TICKS: u64 = 4;
 // Grace is delivered by epoch ticks, so the watchdog's tick has to fit the
 // minimum number of them inside the smallest grace window.
 const _: () = assert!(
-    GRACE_FLOOR_NS / (crate::wasm_sandbox::entry::watchdog::EPOCH_TICK_US * 1_000)
-        >= MIN_GRACE_TICKS
+    GRACE_FLOOR_NS / (crate::wasm_sandbox::entry::EPOCH_TICK_US * 1_000) >= MIN_GRACE_TICKS
 );
 
 pub use isoplane_contracts::outcome::BudgetEnd;
@@ -254,7 +253,7 @@ mod tests {
 
     #[test]
     fn configured_occupancy_budgets_get_a_deliverable_grace_window() {
-        let tick_ns = crate::wasm_sandbox::entry::watchdog::EPOCH_TICK_US * 1_000;
+        let tick_ns = crate::wasm_sandbox::entry::EPOCH_TICK_US * 1_000;
         for occupancy_ms in [1, 100, 30_000, 300_000] {
             let b = RemainingBudget {
                 occupancy_ms,

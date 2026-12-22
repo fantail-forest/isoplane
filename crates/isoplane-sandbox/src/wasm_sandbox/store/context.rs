@@ -446,7 +446,7 @@ impl StoreState {
         // Epochs request a best-effort check; the monotonic meter determines usage.
         store.epoch_deadline_callback(|mut ctx| {
             ctx.data_mut()
-                .check_deadline(crate::wasm_sandbox::entry::clock::occupancy_nanos()?)?;
+                .check_deadline(crate::wasm_sandbox::entry::occupancy_nanos()?)?;
             Ok(UpdateDeadline::Continue(1))
         });
 

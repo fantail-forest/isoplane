@@ -4,7 +4,7 @@ use crate::wasm_sandbox::{
     api::ActivationError,
     image::TemplateImage,
     platform::PlatformServices,
-    store::{reservation::ReservedMapping, StoreBackend},
+    store::{ReservedMapping, StoreBackend},
     WasmSandbox,
 };
 use isoplane_contracts::identity::Revision;

@@ -1,12 +1,21 @@
 //! One call with a frozen clock and the budget supplied by the scheduler.
-pub(crate) mod clock;
+mod clock;
+#[cfg(test)]
+pub(super) use clock::at;
+pub use clock::try_occupancy_nanos;
+#[cfg(any(test, feature = "test-util"))]
+pub use clock::with_clock_failure;
+pub(super) use clock::{occupancy_nanos, OccupancyClockUnavailable};
 mod meter;
 pub(super) use meter::{SliceMeter, SliceTiming};
 #[cfg(feature = "local-debug")]
 mod debug;
-pub(crate) mod watchdog;
+mod watchdog;
 #[cfg(feature = "local-debug")]
 pub(super) use debug::DebugDispatch;
+#[cfg(test)]
+pub(super) use watchdog::Shared as WatchdogState;
+pub(super) use watchdog::{Watchdog, EPOCH_TICK_US};
 
 use crate::wasm_sandbox::api::{
     BudgetEnd, CaptureError, Completion, EntryError, ExecutionLimit, GuestFailure, GuestTrap,

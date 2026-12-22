@@ -3,7 +3,7 @@ use std::io::Write;
 use std::sync::{Arc, Weak};
 
 use super::{Manifest, NativeLoad, PreparedError, Result};
-use crate::wasm_sandbox::{image::TemplateImage, store::context::StoreState};
+use crate::wasm_sandbox::{image::TemplateImage, store::StoreState};
 
 /// Imports are functions defined for every store. Link once per verified
 /// module. Every activation supplies fresh store data and guest memory.

@@ -40,7 +40,7 @@ pub use api::{
 };
 #[cfg(feature = "local-debug")]
 pub use api::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};
-pub use entry::clock::try_occupancy_nanos;
+pub use entry::try_occupancy_nanos;
 pub use filesystem::{FileSystemError, GuestFile, GuestFiles};
 pub use store::{
     Initializing, InstanceStore, PopulationSnapshot, Prefetched, ServingTemplate, StorePopulation,

@@ -6,7 +6,8 @@ pub use activation::StoreRequest;
 #[cfg(any(test, feature = "test-util"))]
 pub use lease::{ActivationImage, InstanceSource};
 pub use lease::{Prefetched, ServingTemplate};
-pub(crate) mod context;
+mod context;
+pub(super) use context::StoreState;
 mod initialization;
 pub use initialization::Initializing;
 mod population;
@@ -16,7 +17,8 @@ pub use inspection::StoreBackend;
 pub use population::{PopulationSnapshot, StorePopulation};
 #[cfg(any(test, feature = "test-util"))]
 use private::inspection;
-pub(crate) use private::reservation;
+#[cfg(any(test, feature = "test-util"))]
+pub use private::reservation::ReservedMapping;
 pub(super) use private::{CallEvidence, CallGuard, LiveMapping, MappedMemory};
 
 use super::{
@@ -286,7 +288,7 @@ impl InstanceStore {
             Residence::Parked(_) => {}
         }
         let started_ns =
-            super::entry::clock::occupancy_nanos().map_err(|_| EntryError::ClockUnavailable)?;
+            super::entry::occupancy_nanos().map_err(|_| EntryError::ClockUnavailable)?;
         let Residence::Parked(guest) = std::mem::replace(&mut *locked, Residence::Running) else {
             unreachable!("the parked state was checked while holding this lock")
         };
@@ -312,6 +314,8 @@ impl InstanceStore {
 }
 
 #[cfg(feature = "local-debug")]
-pub(crate) mod debug;
+mod debug;
+#[cfg(feature = "local-debug")]
+pub(super) use debug::DebugImage;
 #[cfg(all(feature = "local-debug", feature = "test-util"))]
 pub use debug::DebugProgram;

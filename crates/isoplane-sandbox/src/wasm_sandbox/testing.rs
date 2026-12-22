@@ -8,7 +8,7 @@ pub use super::runtime::PublishedBaseline;
 pub use super::store::DebugProgram;
 pub use super::{
     admission::{ModuleAdmission, ENGINE_FEATURES},
-    entry::clock::with_clock_failure,
+    entry::with_clock_failure,
     image::{
         checkpoint, BackingFault, CapturedState, GlobalValue, MemoryLayer, ReloadedTemplateDiffers,
         SnapshotError, TemplateImage, IMAGE_PAGE_BYTES,
@@ -19,8 +19,6 @@ pub use super::{
         PlatformServices, ServingPlatform,
     },
     resources::{GuestResourceTable, HandleRequest, ResourceCount, ResourceLimits},
-    store::{
-        reservation::ReservedMapping, ActivationImage, InstanceSource, PrivateStore, StoreBackend,
-    },
+    store::{ActivationImage, InstanceSource, PrivateStore, ReservedMapping, StoreBackend},
     streams::{Response, ResponseError, UploadReader},
 };

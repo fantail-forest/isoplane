@@ -38,7 +38,7 @@ pub fn with_clock_failure<T>(after: usize, exercise: impl FnOnce() -> T) -> T {
 }
 
 #[cfg(test)]
-pub(crate) fn at<T>(now: u64, run: impl FnOnce() -> T) -> T {
+pub(in crate::wasm_sandbox) fn at<T>(now: u64, run: impl FnOnce() -> T) -> T {
     struct Restore(Option<u64>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -67,7 +67,7 @@ pub fn try_occupancy_nanos() -> Option<u64> {
 
 /// End-point reading for a returned slice; an unavailable or regressing clock is incomplete.
 #[inline]
-pub(crate) fn interval_occupancy_ns(start: u64) -> Option<u64> {
+pub(super) fn interval_occupancy_ns(start: u64) -> Option<u64> {
     #[cfg(test)]
     if FAIL_INTERVAL_END.get() {
         return None;
@@ -77,11 +77,11 @@ pub(crate) fn interval_occupancy_ns(start: u64) -> Option<u64> {
 
 #[derive(Debug, thiserror::Error)]
 #[error("worker occupancy clock unavailable; guest execution cannot enforce its occupancy budget")]
-pub(crate) struct OccupancyClockUnavailable;
+pub(in crate::wasm_sandbox) struct OccupancyClockUnavailable;
 
 /// Refuse execution when a budget check has no trustworthy clock reading.
 #[inline]
-pub(crate) fn occupancy_nanos() -> Result<u64, OccupancyClockUnavailable> {
+pub(in crate::wasm_sandbox) fn occupancy_nanos() -> Result<u64, OccupancyClockUnavailable> {
     try_occupancy_nanos().ok_or(OccupancyClockUnavailable)
 }
 

@@ -1,7 +1,7 @@
 //! A context exists only for the duration of one synchronous import.
 //! A nested allocation can grow memory, so obtain a fresh view for every copy.
 use super::{region, AbiFault};
-use crate::wasm_sandbox::{platform::ImportScope, store::context::StoreState};
+use crate::wasm_sandbox::{platform::ImportScope, store::StoreState};
 use anyhow::Result;
 use wasmtime::TypedFunc;
 

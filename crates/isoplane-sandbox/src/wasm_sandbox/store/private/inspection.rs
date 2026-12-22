@@ -45,7 +45,7 @@ pub trait StoreBackend {
     }
 
     fn exercise(&mut self, entry: SliceEntry<'_>, budget: RemainingBudget) -> SliceReport {
-        match crate::wasm_sandbox::entry::clock::occupancy_nanos() {
+        match crate::wasm_sandbox::entry::occupancy_nanos() {
             Ok(started_ns) => self.enter(entry, budget, started_ns),
             Err(error) => SliceExecutor::refuse(
                 crate::wasm_sandbox::GuestTrap::ClockFailure,

@@ -2,11 +2,11 @@
 //! store policy must follow a live store after its last factory is dropped.
 use super::{
     admission,
-    entry::watchdog::Watchdog,
+    entry::Watchdog,
     guest,
     image::{LinkedModule, NativeIndex},
     platform::PlatformAbstractionLayer,
-    store::context::StoreState,
+    store::StoreState,
     GuestFiles, SandboxProfile,
 };
 use anyhow::Context;
