@@ -140,12 +140,8 @@ pub struct InvocationReply {
 
 impl InvocationReply {
     fn into_delivery(mut self) -> ReplyDelivery {
-        // A completed guest may return any HTTP status. Only host-classified
-        // failures discard the payload and all but the retry instruction.
         if self.completion != Completion::Done {
             self.body = bytes::Bytes::new();
-            self.headers
-                .retain(|(name, _)| name.eq_ignore_ascii_case("retry-after"));
         }
         ReplyDelivery {
             head: ReplyHead {
@@ -254,7 +250,7 @@ impl Responder {
         let reply = match reason {
             super::Refusal::BreakerOpen | super::Refusal::BreakerCapacity => {
                 let code = crate::execution_engine::accounting::refusal_label(reason);
-                owner.failure_result(503, code)
+                owner.failure_result(503, Completion::Trapped, code)
             }
             super::Refusal::Cancelled
             | super::Refusal::Expired
@@ -262,7 +258,9 @@ impl Responder {
             | super::Refusal::Forbidden
             | super::Refusal::Overloaded
             | super::Refusal::Capacity
-            | super::Refusal::Unavailable => owner.failure_result(503, "shed").with_retry_after(),
+            | super::Refusal::Unavailable => owner
+                .failure_result(503, Completion::Trapped, "shed")
+                .with_retry_after(),
         };
         self.send(reply);
     }

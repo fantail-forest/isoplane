@@ -345,21 +345,14 @@ impl InvocationOwner {
         }
     }
 
-    fn result(
-        &self,
-        status: u16,
-        headers: Vec<(String, String)>,
-        body: impl Into<bytes::Bytes>,
-        completion: Completion,
-        trap: Option<String>,
-    ) -> InvocationReply {
+    fn result(&self, status: u16, completion: Completion, trap: Option<String>) -> InvocationReply {
         #[cfg(any(test, feature = "test-util"))]
         let state = self.state.lock();
         InvocationReply {
             dispatch_id: self.dispatch_id(),
             status,
-            headers,
-            body: body.into(),
+            headers: Vec::new(),
+            body: bytes::Bytes::new(),
             completion,
             #[cfg(any(test, feature = "test-util"))]
             occupancy_ns: state.record.usage().occupancy_ns,
@@ -407,14 +400,22 @@ impl InvocationOwner {
         self.state.lock().record.activation_error(error);
     }
 
-    fn failure_result(&self, status: u16, code: &'static str) -> InvocationReply {
-        self.result(
-            status,
-            vec![],
-            bytes::Bytes::from_static(code.as_bytes()),
-            Completion::Trapped,
-            Some(code.into()),
-        )
+    fn failure_result(
+        &self,
+        status: u16,
+        completion: Completion,
+        message: impl Into<String>,
+    ) -> InvocationReply {
+        let message = message.into();
+        let mut reply = self.result(status, completion, None);
+        // Scripted dispatch tests inspect the diagnostic as bytes. It never
+        // belongs in the body presented to a real requester.
+        #[cfg(any(test, feature = "test-util"))]
+        {
+            reply.body = bytes::Bytes::copy_from_slice(message.as_bytes());
+        }
+        reply.trap = Some(message);
+        reply
     }
 
     fn select_result(&self, result: &InvocationReply) {

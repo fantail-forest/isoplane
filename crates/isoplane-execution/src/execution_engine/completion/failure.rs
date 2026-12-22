@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::{DispatchExit, EntryError};
+use isoplane_sandbox::wasm_sandbox::{Completion, DispatchExit, EntryError};
 
 use super::{
     BoundaryAction, InvocationCompletion, InvocationOwner, InvocationReply, Responder,
@@ -96,7 +96,7 @@ impl HostFailure {
     }
 
     pub(super) fn reply(self, owner: &InvocationOwner) -> InvocationReply {
-        let reply = owner.failure_result(self.status, self.code());
+        let reply = owner.failure_result(self.status, Completion::Trapped, self.code());
         if self.retry_after {
             reply.with_retry_after()
         } else {

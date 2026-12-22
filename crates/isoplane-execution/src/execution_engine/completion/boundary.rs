@@ -131,7 +131,7 @@ impl InvocationCompletion {
                 } else {
                     (500, "request_failed")
                 };
-                let result = owner.result(status, vec![], vec![], completion, Some(reason.into()));
+                let result = owner.result(status, completion, Some(reason.into()));
                 owner.respond(slot, result);
                 false
             }
@@ -158,8 +158,7 @@ impl InvocationCompletion {
                      grace window and used {:.3} ms of overage",
                     overage as f64 / 1e6
                 );
-                let result =
-                    owner.result(503, vec![], msg.clone().into_bytes(), completion, Some(msg));
+                let result = owner.failure_result(503, completion, msg);
                 owner.respond(slot, result);
                 false
             }
@@ -185,13 +184,7 @@ impl InvocationCompletion {
                     .or_else(|| import_fault.map(|code| format!("capability_violation: {code:?}")))
                     .unwrap_or_else(|| "trap".into());
                 let status = if killed { 503 } else { 500 };
-                let result = owner.result(
-                    status,
-                    vec![],
-                    msg.clone().into_bytes(),
-                    completion,
-                    Some(msg),
-                );
+                let result = owner.failure_result(status, completion, msg);
                 owner.respond(slot, result);
                 false
             }

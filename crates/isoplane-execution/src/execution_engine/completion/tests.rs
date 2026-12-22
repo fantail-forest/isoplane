@@ -1294,7 +1294,7 @@ fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     owner.answer(
         &tx.into(),
-        owner.failure_result(503, "cancellation_grace_expired"),
+        owner.failure_result(503, Completion::Trapped, "cancellation_grace_expired"),
     );
     owner.finish();
     assert!(
@@ -1335,8 +1335,8 @@ fn a_provisional_bodyless_reply_cannot_hide_a_later_guest_failure() {
     let engine = executor(crate::fakes::execution_config("early-head"));
     let module = app(&engine, "early-head", FakeBehaviour::done());
     let owner = engine.completion_owner(&module, &http(1)).unwrap();
-    owner.select_result(&owner.result(204, vec![], vec![], Completion::Done, None));
-    owner.select_result(&owner.failure_result(500, "guest_trap"));
+    owner.select_result(&owner.result(204, Completion::Done, None));
+    owner.select_result(&owner.failure_result(500, Completion::Trapped, "guest_trap"));
     owner.finish();
     assert_eq!(owner.outcome(), Some(("guest_trap", 500)));
     engine.shutdown_blocking();

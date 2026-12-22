@@ -105,22 +105,14 @@ impl InvocationCompletion {
         }
         if slot.has_responder(did) {
             let result = match end {
-                ReplyEnd::Suppressed(head) => {
-                    owner.result(head.status, head.headers, vec![], Completion::Done, None)
-                }
+                ReplyEnd::Suppressed(head) => owner.guest_reply(head, bytes::Bytes::new()),
                 ReplyEnd::Disconnected => {
                     owner.select(TerminalReason::RequestCancelled, 499);
-                    owner.result(
-                        499,
-                        vec![],
-                        vec![],
-                        Completion::Trapped,
-                        Some("request_cancelled".into()),
-                    )
+                    owner.result(499, Completion::Trapped, Some("request_cancelled".into()))
                 }
                 ReplyEnd::Failed(error) => {
                     owner.select(TerminalReason::TransportFailure, 502);
-                    owner.result(502, vec![], vec![], Completion::Trapped, Some(error))
+                    owner.result(502, Completion::Trapped, Some(error))
                 }
             };
             owner.respond(slot, result);
@@ -150,6 +142,19 @@ impl InvocationCompletion {
 }
 
 impl InvocationOwner {
+    /// Only a completed guest supplies its own fields, including on a guest 5xx.
+    fn guest_reply(
+        &self,
+        head: isoplane_contracts::streams::ReplyHead,
+        body: bytes::Bytes,
+    ) -> InvocationReply {
+        InvocationReply {
+            headers: head.headers,
+            body,
+            ..self.result(head.status, Completion::Done, None)
+        }
+    }
+
     /// Buffered calls take the available bytes. With a live transport an
     /// open stream owns its own handoff and keeps the dispatch parked.
     pub(super) fn deliver_output(
@@ -170,10 +175,7 @@ impl InvocationOwner {
             ReplyOutput::Streaming(None) => return true,
             ReplyOutput::Streaming(Some((head, body))) => (true, head, body),
         };
-        self.respond(
-            slot,
-            self.result(head.status, head.headers, body, Completion::Done, None),
-        );
+        self.respond(slot, self.guest_reply(head, body));
         streaming
     }
 
