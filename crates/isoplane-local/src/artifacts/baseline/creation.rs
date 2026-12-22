@@ -196,7 +196,7 @@ impl LocalBaselineCache {
         match &self.location {
             #[cfg(unix)]
             Location::Installation { registry, .. } => {
-                let name = crate::artifacts::receipt::StoredBase::local_name(&_identity.digest());
+                let name = crate::artifacts::writer::StoredBase::local_name(&_identity.digest());
                 Entry {
                     directory: registry.join(&name),
                     lock: registry.join(format!(".{name}.lock")),

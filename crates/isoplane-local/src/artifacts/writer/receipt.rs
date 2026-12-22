@@ -36,10 +36,13 @@ impl From<ArtifactLocator> for String {
     }
 }
 
-/// Immutable local preparation output selected for an application.
+/// A complete publication. Only this form can be sent through the control channel.
+pub type DeploymentReceipt = Receipt<[u8; 32]>;
+
+/// The writer binds the settings digest before releasing the publication.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeploymentReceipt<Seal = [u8; 32]> {
+pub struct Receipt<Seal> {
     pub(super) inputs: StoredInputs,
     /// Immutable deployment version.
     pub(super) version: DeploymentId,
@@ -85,24 +88,24 @@ pub(super) struct StoredInputs {
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Hash)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct StoredBase {
-    pub(super) key: [u8; 32],
-    pub(super) release: Option<isoplane_contracts::identity::BaselineId>,
-    pub(super) digest: [u8; 32],
-    pub(super) image: [u8; 32],
+pub(in crate::artifacts) struct StoredBase {
+    pub(in crate::artifacts) key: [u8; 32],
+    pub(in crate::artifacts) release: Option<isoplane_contracts::identity::BaselineId>,
+    pub(in crate::artifacts) digest: [u8; 32],
+    pub(in crate::artifacts) image: [u8; 32],
 }
 
 #[cfg(unix)]
 impl StoredBase {
-    pub(super) fn local_name(key: &[u8; 32]) -> String {
+    pub(in crate::artifacts) fn local_name(key: &[u8; 32]) -> String {
         format!("baseline-{}", hex::encode(key))
     }
 
-    pub(super) fn release_name(key: &[u8; 32]) -> String {
+    pub(in crate::artifacts) fn release_name(key: &[u8; 32]) -> String {
         format!("release-{}", hex::encode(key))
     }
 
-    pub(super) fn name(&self) -> String {
+    pub(in crate::artifacts) fn name(&self) -> String {
         match self.release {
             Some(_) => Self::release_name(&self.key),
             None => Self::local_name(&self.key),
@@ -121,11 +124,11 @@ impl StoredInputs {
     pub(super) fn bind(
         expected: &PublicationCondition,
         baseline: Option<StoredBase>,
-    ) -> Result<Self, super::ArtifactError> {
+    ) -> Result<Self, crate::artifacts::ArtifactError> {
         if expected.baseline != baseline.as_ref().map(|base| base.image)
             || expected.runtime.shared_runtime_sdk_version().is_some() != baseline.is_some()
         {
-            return Err(super::ArtifactError::Corrupt);
+            return Err(crate::artifacts::ArtifactError::Corrupt);
         }
         Ok(Self {
             bundle: expected.bundle,
@@ -161,7 +164,7 @@ pub(crate) struct SettingsBinding {
     pub(crate) policy: [u8; 32],
 }
 
-impl<Seal> DeploymentReceipt<Seal> {
+impl<Seal> Receipt<Seal> {
     /// Preserve the stored policy digest across staging and readback.
     #[cfg(unix)]
     pub(crate) fn settings_binding(&self) -> Result<SettingsBinding, SettingsError> {
@@ -206,16 +209,16 @@ impl<Seal> DeploymentReceipt<Seal> {
 // The staging writer cannot serialize, select, or load this receipt. Only the
 // settings writer fills in the digest, under the matching publication lease.
 #[cfg(unix)]
-pub(crate) type StagedReceipt = DeploymentReceipt<Option<SettingsDigest>>;
+pub(crate) type StagedReceipt = Receipt<Option<SettingsDigest>>;
 
 #[cfg(unix)]
 impl StagedReceipt {
     pub(crate) fn finish(
         self,
         digest: SettingsDigest,
-    ) -> Result<DeploymentReceipt, super::ArtifactError> {
+    ) -> Result<DeploymentReceipt, crate::artifacts::ArtifactError> {
         if self.settings_digest != Some(digest) {
-            return Err(super::ArtifactError::Conflict);
+            return Err(crate::artifacts::ArtifactError::Conflict);
         }
         Ok(DeploymentReceipt {
             inputs: self.inputs,
@@ -230,6 +233,16 @@ impl StagedReceipt {
 }
 
 impl DeploymentReceipt {
+    #[cfg(unix)]
+    pub(in crate::artifacts) fn runtime(&self) -> &isoplane_contracts::identity::RuntimeVersion {
+        &self.runtime_profile
+    }
+
+    #[cfg(unix)]
+    pub(in crate::artifacts) fn baseline(&self) -> Option<&StoredBase> {
+        self.inputs.baseline.as_ref()
+    }
+
     #[cfg(unix)]
     pub(crate) fn has_identity(&self) -> bool {
         !self.manifest.name.trim().is_empty() && !self.version.as_str().trim().is_empty()

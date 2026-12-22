@@ -51,7 +51,7 @@ impl DeploymentPin {
     fn verify(&self, registry: &Directory) -> Result<(), PrivateFileError> {
         self.lease.verify()?;
         registry.verify()?;
-        if self.lease.directory() != registry.path().join(self.receipt.artifact_key.as_str()) {
+        if self.lease.directory() != registry.path().join(self.receipt.locator().as_str()) {
             return Err(PrivateFileError::Protection(registry.path().into()));
         }
         Ok(())
@@ -137,7 +137,7 @@ impl RegistrationPin {
             || !matches!(self.pin.source, RegistrationSource::Candidate)
             || !matches!(&self.pin.authority, PinAuthority::Reader(issuer) if issuer.same_installation(records))
         {
-            return Err(RecordError::Identity(receipt.manifest.name.clone()));
+            return Err(RecordError::Identity(receipt.policy().name.clone()));
         }
         self.verify(records.artifacts())?;
         Ok(self.pin.pending())
@@ -164,7 +164,7 @@ impl RegistrationPin {
                 LastReader::new(
                     tasks,
                     store.clone(),
-                    self.receipt().artifact_key.clone(),
+                    self.receipt().locator().clone(),
                     self.pin.lease.id(),
                 )
             });
@@ -183,7 +183,7 @@ impl RegistrationPin {
             return Ok(lease);
         }
         let lease = Arc::new(read.await?);
-        lease.verify(&self.receipt().revision(), &self.receipt().runtime_profile)?;
+        lease.verify(&self.receipt().revision(), self.receipt().runtime())?;
         self.retain_for_execution(tasks);
         *loaded = Arc::downgrade(&lease);
         Ok(lease)
@@ -249,9 +249,9 @@ impl RegistrationPins {
         let records = &self.records;
         let directory = records
             .artifacts()
-            .child(receipt.artifact_key.as_str(), false)?;
+            .child(receipt.locator().as_str(), false)?;
         let lease = ArtifactLease::existing(directory)?
-            .ok_or_else(|| RecordError::Busy(receipt.manifest.name.clone()))?;
+            .ok_or_else(|| RecordError::Busy(receipt.policy().name.clone()))?;
         Ok(DeploymentPin {
             source,
             receipt,

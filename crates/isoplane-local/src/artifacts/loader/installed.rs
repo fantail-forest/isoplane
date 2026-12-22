@@ -3,8 +3,8 @@
 use super::ExecutableLoader;
 use crate::artifacts::{
     failure::{private, read_error},
-    receipt::StoredBase,
     store::ImageLease,
+    writer::StoredBase,
     DeploymentReceipt, RegistrationPin, ReleaseApprovals,
 };
 use crate::protected;
@@ -130,7 +130,7 @@ impl ExecutableLoader<Pinned> {
         let reference = descriptor.template.ok_or(ArtifactError::Missing)?;
         if descriptor.owner != loader.source.owner
             || descriptor.condition != pin.receipt().condition()
-            || descriptor.policy != pin.receipt().manifest
+            || &descriptor.policy != pin.receipt().policy()
             || reference != pin.receipt().template()
         {
             return Err(ArtifactError::Corrupt);
@@ -170,7 +170,7 @@ impl Installation {
     fn restore(&self, receipt: &DeploymentReceipt) -> Result<RestoredImage, ArtifactError> {
         let reference = receipt.template();
         self.registry.verify().map_err(private)?;
-        let artifact = self.registry.path().join(receipt.artifact_key.as_str());
+        let artifact = self.registry.path().join(receipt.locator().as_str());
         let directory = artifact.join("prepared");
         let runtime = reference
             .runtime
@@ -178,9 +178,7 @@ impl Installation {
             .map_err(|_| ArtifactError::Incompatible)?;
         let release = self.releases.select(self.registry.path(), receipt)?;
         let base = receipt
-            .inputs
-            .baseline
-            .as_ref()
+            .baseline()
             .map(|source| self.baseline(&artifact, source, runtime, release.as_ref()))
             .transpose()?;
         let selection = ImageSelection::Installed {

@@ -1,11 +1,11 @@
 //! A writer owns private staging only. Selection is impossible until the
 //! provider reopens the frozen settings and the persisted application.
+use super::receipt::{SettingsBinding, StagedReceipt, StoredBase, StoredInputs};
 use super::{write_image, ArtifactWriter};
 use crate::artifacts::{
     failure::{read_error, storage},
     loader::VerifiedOutput,
-    receipt::{SettingsBinding, StoredBase, StoredInputs},
-    ArtifactLease, StagedReceipt,
+    ArtifactLease,
 };
 use crate::{
     artifacts::DeploymentPin,

@@ -3,7 +3,7 @@
 use super::{
     baseline::BaselineLease,
     failure::{private, read_error},
-    receipt::StoredBase,
+    writer::StoredBase,
 };
 use crate::protected;
 use isoplane_contracts::{config::AppManifest, identity::BaselineId};
@@ -42,14 +42,11 @@ impl ReleaseApprovals {
         if authority.is_none() {
             return Err(ArtifactError::Denied);
         }
-        let layered = receipt
-            .runtime_profile
-            .shared_runtime_sdk_version()
-            .is_some();
+        let layered = receipt.runtime().shared_runtime_sdk_version().is_some();
         if authority.is_some() && !layered {
             return Err(ArtifactError::Denied);
         }
-        if layered != receipt.inputs.baseline.is_some() {
+        if layered != receipt.baseline().is_some() {
             return Err(ArtifactError::Corrupt);
         }
         Ok(authority.map(|policy| InstalledRelease::at(registry, policy.clone())))

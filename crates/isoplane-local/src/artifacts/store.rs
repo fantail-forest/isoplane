@@ -195,7 +195,7 @@ impl ArtifactManager<Image> for LocalArtifactStore {
         let Some(pin) = self.access.registrations.find(revision) else {
             return Ok(Executable::Unprepared);
         };
-        if pin.receipt().runtime_profile != *runtime {
+        if pin.receipt().runtime() != runtime {
             return Err(ArtifactError::Incompatible);
         }
         let lease = pin

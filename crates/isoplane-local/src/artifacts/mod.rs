@@ -2,18 +2,14 @@
 /// The provider outcome of preparing or handing off a local publication.
 pub use isoplane_providers::artifact_manager::ArtifactError;
 
-mod receipt;
-#[cfg(unix)]
-pub(crate) use receipt::ArtifactLocator;
-pub use receipt::DeploymentReceipt;
-#[cfg(unix)]
-pub(crate) use receipt::StagedReceipt;
-#[cfg(any(unix, feature = "development"))]
 mod writer;
 #[cfg(all(unix, feature = "offline-publication"))]
 pub use store::offline::{offline, OfflineRelease};
+pub use writer::DeploymentReceipt;
+#[cfg(all(unix, test))]
+pub(crate) use writer::StagedReceipt;
 #[cfg(unix)]
-pub(crate) use writer::SealTarget;
+pub(crate) use writer::{ArtifactLocator, SealTarget};
 
 #[cfg(unix)]
 mod lease;

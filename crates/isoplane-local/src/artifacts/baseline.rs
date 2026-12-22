@@ -1,7 +1,7 @@
 //! Choose a single baseline source at the preparation boundary. A signed
 //! release never has a path to the local compiler, including on a miss.
 #[cfg(unix)]
-use super::receipt::StoredBase;
+use super::writer::StoredBase;
 #[cfg(unix)]
 use isoplane_providers::artifact_manager::ArtifactError;
 #[cfg(feature = "development")]

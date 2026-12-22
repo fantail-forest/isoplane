@@ -1,8 +1,8 @@
-use super::{DeploymentReceipt, Revision, SettingsEpoch, StoredInputs};
+use super::{DeploymentReceipt, Receipt, Revision, SettingsEpoch, StoredInputs};
 use isoplane_contracts::identity::RuntimeVersion;
 use std::path::Path;
 
-impl<Seal> DeploymentReceipt<Seal> {
+impl<Seal> Receipt<Seal> {
     pub(crate) fn fixture(
         revision: Revision,
         directory: &Path,
