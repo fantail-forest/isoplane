@@ -34,9 +34,9 @@ pub(crate) enum RuntimeRead {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, ConfigurationError> {
-    std::fs::read(path).map_err(|source| ConfigurationError::Read {
+    std::fs::read(path).map_err(|error| ConfigurationError::Read {
         path: path.to_owned(),
-        source,
+        error,
     })
 }
 
@@ -144,9 +144,9 @@ impl InstalledRuntime {
 
     fn read(&self) -> Result<Vec<u8>, ConfigurationError> {
         self.verified_bytes().map_err(|reason| match reason {
-            RuntimeRead::Read(source) => ConfigurationError::Read {
+            RuntimeRead::Read(error) => ConfigurationError::Read {
                 path: self.path.clone(),
-                source,
+                error,
             },
             RuntimeRead::Changed => ConfigurationError::InvalidInventory(format!(
                 "runtime for SDK {} differs from its identity",

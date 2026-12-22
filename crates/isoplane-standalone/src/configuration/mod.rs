@@ -32,11 +32,10 @@ use std::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigurationError {
-    #[error("reading configuration {}: {source}", path.display())]
+    #[error("reading configuration {}: {error}", path.display())]
     Read {
         path: PathBuf,
-        #[source]
-        source: std::io::Error,
+        error: std::io::Error,
     },
     #[error("invalid configuration near line {line}")]
     Parse { line: usize },
@@ -153,14 +152,14 @@ impl ServerConfiguration {
     pub(crate) fn load(path: &Path) -> Result<CommandInputs, ConfigurationError> {
         let path = path
             .canonicalize()
-            .map_err(|source| ConfigurationError::Read {
+            .map_err(|error| ConfigurationError::Read {
                 path: path.to_owned(),
-                source,
+                error,
             })?;
         let parent = path.parent().ok_or(ConfigurationError::Parse { line: 1 })?;
-        let text = std::fs::read_to_string(&path).map_err(|source| ConfigurationError::Read {
+        let text = std::fs::read_to_string(&path).map_err(|error| ConfigurationError::Read {
             path: path.clone(),
-            source,
+            error,
         })?;
         let mut config = CommandInputs::from_toml(&text)?;
         let resolve = |value: &mut PathBuf| {
