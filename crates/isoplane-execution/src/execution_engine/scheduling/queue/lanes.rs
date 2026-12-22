@@ -74,11 +74,30 @@ struct Turn {
     started_ns: u64,
 }
 
+/// A lane gets one new ticket when it first has work or its number of
+/// workers changes. More arrivals at the same load keep its position.
+#[derive(Default)]
+struct ReadyOrder {
+    by_load: BTreeMap<(usize, u64), Arc<str>>,
+    next_ticket: u64,
+}
+
+impl ReadyOrder {
+    fn list(&mut self, name: Arc<str>, lane: &mut Application) {
+        lane.ticket = self.next_ticket;
+        self.next_ticket += 1;
+        self.by_load.insert((lane.running, lane.ticket), name);
+    }
+
+    fn remove(&mut self, lane: &Application) {
+        self.by_load.remove(&(lane.running, lane.ticket));
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ApplicationTurns {
     apps: HashMap<Arc<str>, Application>,
-    ready: BTreeMap<(usize, u64), Arc<str>>,
-    next_ticket: u64,
+    ready: ReadyOrder,
     occupied: usize,
     turns: Vec<Option<Turn>>,
 }
@@ -99,9 +118,7 @@ impl ApplicationTurns {
             .unwrap_or_else(|| Arc::from(app));
         let queue = self.apps.entry(name.clone()).or_default();
         if !queue.runnable() {
-            queue.ticket = self.next_ticket;
-            self.next_ticket += 1;
-            self.ready.insert((queue.running, queue.ticket), name);
+            self.ready.list(name, queue);
         }
         queue
     }
@@ -136,6 +153,7 @@ impl ApplicationTurns {
             .map_or((0, 0), |lane| (lane.dispatches.len(), lane.running));
         let name = self
             .ready
+            .by_load
             .values()
             .filter(|name| name.as_ref() != newcomer)
             .max_by_key(|name| {
@@ -150,7 +168,7 @@ impl ApplicationTurns {
         }
         let displaced = donor.dispatches.pop_back()?;
         if !donor.runnable() {
-            self.ready.remove(&(donor.running, donor.ticket));
+            self.ready.remove(donor);
             if donor.running == 0 {
                 self.apps.remove(&name);
             }
@@ -194,15 +212,12 @@ impl ApplicationTurns {
     }
 
     pub(super) fn select(&mut self, worker: usize) -> Option<Selection> {
-        let (_, app) = self.ready.pop_first()?;
+        let (_, app) = self.ready.by_load.pop_first()?;
         let queue = self.apps.get_mut(&app)?;
         let selected = queue.take()?;
         queue.running += 1;
         if queue.runnable() {
-            queue.ticket = self.next_ticket;
-            self.next_ticket += 1;
-            self.ready
-                .insert((queue.running, queue.ticket), app.clone());
+            self.ready.list(app.clone(), queue);
         }
         self.occupied += 1;
         self.turns[worker] = Some(Turn {
@@ -211,24 +226,21 @@ impl ApplicationTurns {
         });
         Some(selected)
     }
-}
 
-impl ApplicationTurns {
     pub(super) fn finish(&mut self, worker: usize) {
         let Some(turn) = self.turns[worker].take() else {
             return;
         };
         self.occupied -= 1;
         if let Some(queue) = self.apps.get_mut(&turn.app) {
-            if queue.runnable() {
-                self.ready.remove(&(queue.running, queue.ticket));
-                queue.ticket = self.next_ticket;
-                self.next_ticket += 1;
-                self.ready
-                    .insert((queue.running - 1, queue.ticket), turn.app.clone());
+            let waiting = queue.runnable();
+            if waiting {
+                self.ready.remove(queue);
             }
             queue.running -= 1;
-            if !queue.runnable() && queue.running == 0 {
+            if waiting {
+                self.ready.list(turn.app, queue);
+            } else if queue.running == 0 {
                 self.apps.remove(&turn.app);
             }
         }
@@ -240,8 +252,7 @@ impl ApplicationTurns {
         if self.apps.len() < 2 || self.occupied < self.turns.len() {
             return None;
         }
-        let (_, waiting) = self.ready.first_key_value()?;
-        let running = self.apps[waiting].running;
+        let (&(running, _), _) = self.ready.by_load.first_key_value()?;
         self.turns
             .iter()
             .enumerate()
@@ -254,7 +265,7 @@ impl ApplicationTurns {
     }
 
     pub(super) fn drain(&mut self) -> impl Iterator<Item = UnstartedInvocation> + use<> {
-        self.ready.clear();
+        self.ready.by_load.clear();
         std::mem::take(&mut self.apps)
             .into_values()
             .flat_map(|lane| {
