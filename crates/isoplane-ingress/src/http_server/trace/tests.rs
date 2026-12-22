@@ -98,7 +98,7 @@ async fn observe_body(end: End) -> Fields {
                             .expect("receiver lock")
                             .take()
                             .expect("one request");
-                        let trace = reports.begin(request.method(), InvocationId::issue());
+                        let trace = reports.begin(ResponseFraming::for_method(request.method()), InvocationId::issue());
                         let body = StreamBody::new(futures::stream::unfold(
                             receiver,
                             |mut receiver| async move {

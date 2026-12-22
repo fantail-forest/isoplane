@@ -1,7 +1,7 @@
 use super::headers::strip_connection_headers;
 use super::transport::IncomingRequest;
 use super::{
-    delivery::{ClientReply, ResponseDelivery},
+    delivery::{ClientReply, ResponseDelivery, ResponseFraming},
     trace::RequestReports,
     Exchange, HttpError,
 };
@@ -53,7 +53,8 @@ impl RequestListener {
             deadline,
         } = incoming;
         let id = InvocationId::issue();
-        let trace = self.reports.begin(req.method(), id);
+        let framing = ResponseFraming::for_method(req.method());
+        let trace = self.reports.begin(framing, id);
         let Some(id) = id else {
             return Ok(ClientReply::attempts_exhausted(trace));
         };
@@ -99,7 +100,7 @@ impl RequestListener {
             head,
             upload,
             selector,
-            method: parts.method,
+            framing,
             flush,
             cancel: cancel.clone(),
             deadline,

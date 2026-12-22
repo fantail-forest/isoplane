@@ -16,9 +16,9 @@ use std::sync::Arc;
 use crate::metrics::IngressMetrics;
 use admission::RequestAdmission;
 use bytes::Bytes;
-use delivery::{ClientReply, ResponseDelivery};
+use delivery::{ClientReply, ResponseDelivery, ResponseFraming};
 use http_body_util::combinators::UnsyncBoxBody;
-use hyper::{Method, Response};
+use hyper::Response;
 use isoplane_contracts::dispatch::{Cancellation, InvocationDispatcher, MatchDeadline};
 use isoplane_contracts::identity::InvocationId;
 use isoplane_contracts::observation::ExecutionObserver;
@@ -33,12 +33,12 @@ use transport::{IncomingRequest, PendingFlush};
 
 type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
 
-/// One owned exchange per validated head. The original method and selector
+/// One owned exchange per validated head. The framing rule and selector
 /// stay at ingress when the head and upload move to the dispatcher.
 struct Exchange {
     trace: RequestTrace,
     selector: RouteKey,
-    method: Method,
+    framing: ResponseFraming,
     id: InvocationId,
     head: HttpHead,
     upload: Upload,

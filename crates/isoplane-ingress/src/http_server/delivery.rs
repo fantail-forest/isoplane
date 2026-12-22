@@ -10,12 +10,41 @@ use crate::application_router::RouteError;
 use crate::metrics::IngressMetrics;
 use http_body_util::BodyExt;
 use hyper::header::{HeaderValue, RETRY_AFTER};
-use hyper::{Response, StatusCode};
+use hyper::{Method, Response, StatusCode};
 use isoplane_contracts::dispatch::{Invocation, Refusal};
 use isoplane_contracts::identity::DeliveryLease;
 use isoplane_providers::application_metadata_source::LookupError;
 use reply::{guest_stream_response, host_response, ReplyBody};
 use std::sync::Arc;
+
+/// The method sets one framing rule for guest settlement and completion
+/// reporting. An arbitrary extension method need not outlive the request head.
+#[derive(Clone, Copy)]
+pub(super) enum ResponseFraming {
+    Head,
+    Connect,
+    Ordinary,
+}
+
+impl ResponseFraming {
+    pub(super) fn for_method(method: &Method) -> Self {
+        match *method {
+            Method::HEAD => Self::Head,
+            Method::CONNECT => Self::Connect,
+            _ => Self::Ordinary,
+        }
+    }
+
+    pub(super) fn permits_body(self, status: StatusCode) -> bool {
+        !matches!(self, Self::Head)
+            && !(matches!(self, Self::Connect) && status.is_success())
+            && !status.is_informational()
+            && !matches!(
+                status,
+                StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT | StatusCode::NOT_MODIFIED
+            )
+    }
+}
 
 /// The work permit has left ingress. The remaining hold covers only
 /// delivery. Dropping it queues the transport permit for the final flush.
@@ -41,7 +70,7 @@ pub(super) struct ClientReply {
 impl ClientReply {
     pub(super) fn attempts_exhausted(trace: RequestTrace) -> Self {
         trace.attempts_exhausted();
-        Self::local(trace, host_response(StatusCode::SERVICE_UNAVAILABLE, &[]))
+        Self::local(trace, host_response(StatusCode::SERVICE_UNAVAILABLE))
     }
 
     fn local(trace: RequestTrace, response: Response<ReplyBody>) -> Self {
@@ -81,7 +110,7 @@ impl ResponseDelivery {
     pub(super) async fn open(&self, exchange: Exchange) -> Result<ClientReply, HttpError> {
         let Exchange {
             selector,
-            method,
+            framing,
             id,
             head,
             upload,
@@ -116,9 +145,7 @@ impl ResponseDelivery {
                 let response = match error {
                     HttpAdmissionError::Shutdown => return Err(HttpError::Shutdown),
                     HttpAdmissionError::Cancelled => return Err(HttpError::Disconnected),
-                    HttpAdmissionError::Expired => {
-                        host_response(StatusCode::SERVICE_UNAVAILABLE, &[])
-                    }
+                    HttpAdmissionError::Expired => host_response(StatusCode::SERVICE_UNAVAILABLE),
                     HttpAdmissionError::Overloaded => overloaded(),
                 };
                 return Ok(ClientReply::local(trace, response));
@@ -136,10 +163,10 @@ impl ResponseDelivery {
             Ok(mut accepted) => {
                 self.metrics.accepted();
                 match accepted.reply().await {
-                    Ok(Some(reply)) => guest_stream_response(&method, reply).await,
+                    Ok(Some(reply)) => guest_stream_response(framing, reply).await,
                     Ok(None) | Err(_) => {
                         self.metrics.failed();
-                        host_response(StatusCode::BAD_GATEWAY, &[])
+                        host_response(StatusCode::BAD_GATEWAY)
                     }
                 }
             }
@@ -160,34 +187,32 @@ impl ResponseDelivery {
         match error {
             Lookup(LookupError::Unknown | LookupError::Denied) | Refused(Refusal::Forbidden) => {
                 self.metrics.unrouted();
-                host_response(StatusCode::NOT_FOUND, &[])
+                host_response(StatusCode::NOT_FOUND)
             }
             Lookup(LookupError::Unavailable) => {
                 self.metrics.failed();
-                host_response(StatusCode::SERVICE_UNAVAILABLE, &[])
+                host_response(StatusCode::SERVICE_UNAVAILABLE)
             }
             Refused(Refusal::Overloaded | Refusal::Capacity) => overloaded(),
-            Refused(Refusal::Cancelled) => host_response(
-                StatusCode::from_u16(499).expect("499 is a valid status"),
-                &[],
-            ),
+            Refused(Refusal::Cancelled) => {
+                host_response(StatusCode::from_u16(499).expect("499 is a valid status"))
+            }
             Refused(
                 Refusal::BreakerOpen
                 | Refusal::BreakerCapacity
                 | Refusal::Expired
                 | Refusal::StaleTarget
                 | Refusal::Unavailable,
-            ) => host_response(StatusCode::SERVICE_UNAVAILABLE, &[]),
+            ) => host_response(StatusCode::SERVICE_UNAVAILABLE),
         }
     }
 }
 
 fn overloaded() -> Response<ReplyBody> {
-    host_response(
-        StatusCode::SERVICE_UNAVAILABLE,
-        &[(
-            RETRY_AFTER,
-            HeaderValue::from_static(isoplane_contracts::dispatch::OVERLOAD_RETRY_SECONDS),
-        )],
-    )
+    let mut response = host_response(StatusCode::SERVICE_UNAVAILABLE);
+    response.headers_mut().insert(
+        RETRY_AFTER,
+        HeaderValue::from_static(isoplane_contracts::dispatch::OVERLOAD_RETRY_SECONDS),
+    );
+    response
 }

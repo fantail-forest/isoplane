@@ -4,23 +4,17 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Body as HttpBodyTrait, Frame, SizeHint};
-use hyper::header::{HeaderName, HeaderValue, CONTENT_LENGTH};
-use hyper::{Method, Response, StatusCode};
+use hyper::header::CONTENT_LENGTH;
+use hyper::{Response, StatusCode};
 use isoplane_contracts::streams::{Disposition, Reply, StreamError};
 
 use super::super::headers::strip_connection_headers;
-use super::Body;
+use super::{Body, ResponseFraming};
 
-pub(super) fn host_response(
-    status: StatusCode,
-    headers: &[(HeaderName, HeaderValue)],
-) -> Response<ReplyBody> {
-    let mut resp = Response::new(full(Vec::new()));
-    *resp.status_mut() = status;
-    for (k, v) in headers {
-        resp.headers_mut().insert(k.clone(), v.clone());
-    }
-    resp
+pub(super) fn host_response(status: StatusCode) -> Response<ReplyBody> {
+    let mut response = Response::new(full(Vec::new()));
+    *response.status_mut() = status;
+    response
 }
 
 fn full<G>(body: Vec<u8>) -> GuardedBody<G> {
@@ -108,30 +102,24 @@ impl<G: Unpin> HttpBodyTrait for GuardedBody<G> {
     }
 }
 
-pub(super) async fn guest_stream_response(method: &Method, reply: Reply) -> Response<ReplyBody> {
+pub(super) async fn guest_stream_response(
+    framing: ResponseFraming,
+    reply: Reply,
+) -> Response<ReplyBody> {
     let response = match guest_head(reply.head().status, &reply.head().headers) {
         Ok(response) => response,
-        Err(_) => return host_response(StatusCode::BAD_GATEWAY, &[]),
+        Err(_) => return host_response(StatusCode::BAD_GATEWAY),
     };
-    if permits_body(method, response.status()) {
+    if framing.permits_body(response.status()) {
         return response.map(|()| streaming(reply));
     }
     match reply.finish(Disposition::NoBody).await {
         Ok(()) => response.map(|()| full(vec![])),
         Err(error) => {
             tracing::warn!(%error, "bodyless guest response did not complete successfully");
-            host_response(StatusCode::BAD_GATEWAY, &[])
+            host_response(StatusCode::BAD_GATEWAY)
         }
     }
-}
-
-fn permits_body(method: &Method, status: StatusCode) -> bool {
-    method != Method::HEAD
-        && !(method == Method::CONNECT && status.is_success())
-        && !matches!(
-            status,
-            StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT | StatusCode::NOT_MODIFIED
-        )
 }
 
 fn guest_head(
@@ -183,6 +171,7 @@ fn guest_head(
 
 #[cfg(test)]
 mod tests {
+    use hyper::Method;
     use isoplane_contracts::streams::ReplyReader;
     async fn guest_response(
         method: &Method,
@@ -191,7 +180,7 @@ mod tests {
         body: Vec<u8>,
     ) -> Response<ReplyBody> {
         guest_stream_response(
-            method,
+            ResponseFraming::for_method(method),
             Reply::new(
                 isoplane_contracts::streams::ReplyHead {
                     status,
@@ -270,7 +259,10 @@ mod tests {
                 acknowledged,
             },
         );
-        let mut response = Box::pin(guest_stream_response(&Method::CONNECT, reply));
+        let mut response = Box::pin(guest_stream_response(
+            ResponseFraming::for_method(&Method::CONNECT),
+            reply,
+        ));
         assert!(
             futures::poll!(&mut response).is_pending(),
             "the proxy cannot finish CONNECT before the host acknowledges terminal cleanup"

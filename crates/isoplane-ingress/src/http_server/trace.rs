@@ -1,8 +1,9 @@
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use super::delivery::ResponseFraming;
 use hyper::body::{Body, Frame, SizeHint};
-use hyper::{Method, Response, StatusCode};
+use hyper::Response;
 use isoplane_contracts::identity::{InvocationId, RequestId, TargetIdentity};
 use isoplane_contracts::observation::{
     DeliveryOutcome, ExecutionEvent, ExecutionObserver, HttpEvent, HttpPhase,
@@ -27,7 +28,7 @@ pub(super) struct RequestTrace {
     invocation: Option<InvocationId>,
     committed: Option<u16>,
     finished: bool,
-    head_request: bool,
+    framing: ResponseFraming,
 }
 
 impl RequestReports {
@@ -40,7 +41,7 @@ impl RequestReports {
 
     pub(super) fn begin(
         self: &Arc<Self>,
-        method: &Method,
+        framing: ResponseFraming,
         invocation: Option<InvocationId>,
     ) -> RequestTrace {
         self.metrics.received();
@@ -56,7 +57,7 @@ impl RequestReports {
                 app = tracing::field::Empty, version = tracing::field::Empty, tier = tracing::field::Empty,
                 refusal = tracing::field::Empty, status = tracing::field::Empty, outcome = tracing::field::Empty),
             finished: false,
-            head_request: method == Method::HEAD,
+            framing,
         };
         if let Some(id) = invocation {
             trace.span.record("invocation", tracing::field::display(id));
@@ -132,12 +133,7 @@ impl RequestTrace {
         self.reports.metrics.committed(response.status());
         self.committed = Some(response.status().as_u16());
         self.span.record("status", response.status().as_u16());
-        let bodyless = self.head_request
-            || response.status().is_informational()
-            || matches!(
-                response.status(),
-                StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
-            );
+        let bodyless = !self.framing.permits_body(response.status());
         response.map(|inner| TracedBody {
             bodyless,
             inner,
