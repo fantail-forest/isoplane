@@ -152,11 +152,11 @@ impl TaskScope {
             )
             .abort_handle()
     }
-    pub(in crate::execution_engine) fn blocking(&self, task: impl FnOnce() + Send + 'static) {
-        let token = self.cleanup.token();
-        self.reactor.spawn_blocking(move || {
-            let _cleanup = token;
-            task();
-        });
+
+    pub(in crate::execution_engine) fn blocking<T: Send + 'static>(
+        &self,
+        task: impl FnOnce() -> T + Send + 'static,
+    ) -> tokio::task::JoinHandle<T> {
+        self.cleanup.spawn_blocking_on(task, &self.reactor)
     }
 }

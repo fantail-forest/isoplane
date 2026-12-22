@@ -722,6 +722,39 @@ mod activation {
     }
 
     #[tokio::test]
+    async fn a_cancelled_readiness_check_keeps_its_restore_in_the_drain() {
+        let (entered, restoring) = oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let (engine, registration) = candidate_with(1, move || {
+            entered.send(()).unwrap();
+            resume.recv_timeout(LIMIT)?;
+            Ok(())
+        });
+        let id = registration.id();
+        tokio::select! {
+            biased;
+            result = engine.check_ready(&id, Instant::now() + LIMIT) => {
+                panic!("readiness returned while restore was held: {result:?}");
+            }
+            started = timeout(LIMIT, restoring) => started.unwrap().unwrap(),
+        }
+        let Err(Error::TimedOut(report)) = engine.drain(&id, Instant::now()).await else {
+            panic!("drain lost the running restore");
+        };
+        assert_eq!(report.work, 1);
+        assert!(!report.decision_pending);
+        drop(registration);
+        release.send(()).unwrap();
+        assert!(engine
+            .drain(&id, Instant::now() + LIMIT)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(engine.resident_ids().is_empty());
+        assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
+    }
+
+    #[tokio::test]
     async fn a_new_request_cannot_displace_the_first_restore_waiting_for_selection() {
         let (entered, restoring) = oneshot::channel();
         let (release, resume) = std::sync::mpsc::channel();

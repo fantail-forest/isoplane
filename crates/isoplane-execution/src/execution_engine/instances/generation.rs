@@ -259,28 +259,33 @@ impl InstanceManager {
         Release::Discarded
     }
 
+    fn validate_probe(
+        &self,
+        entry: &Registration,
+        deadline: Instant,
+    ) -> Result<(), LifecycleError> {
+        if self.tasks.stopped() {
+            return Err(LifecycleError::Stopped);
+        }
+        if entry.is_closed() {
+            return Err(LifecycleError::Stale);
+        }
+        if Instant::now() >= deadline {
+            return Err(LifecycleError::Unavailable);
+        }
+        Ok(())
+    }
+
     /// Check one private restore. The result is never used for a request or
     /// for selecting a deployment. A failed probe cannot poison first use.
-    pub(in crate::execution_engine) fn check_ready(
-        &self,
+    pub(in crate::execution_engine) async fn check_ready(
+        self: &Arc<Self>,
         entry: &Arc<Registration>,
         deadline: Instant,
     ) -> Result<(), LifecycleError> {
-        let validate = || {
-            if self.tasks.stopped() {
-                return Err(LifecycleError::Stopped);
-            }
-            if entry.is_closed() {
-                return Err(LifecycleError::Stale);
-            }
-            if Instant::now() >= deadline {
-                return Err(LifecycleError::Unavailable);
-            }
-            Ok(())
-        };
-        validate()?;
+        self.validate_probe(entry, deadline)?;
         let pin = WorkLease::new(entry.clone());
-        validate()?;
+        self.validate_probe(entry, deadline)?;
         let expires = Some(deadline.into());
         let request = CapacityRequest::WorkerTurn {
             revision: entry.revision().clone(),
@@ -292,12 +297,33 @@ impl InstanceManager {
             _ => LifecycleError::Unavailable,
         };
         let worker = self.reserve_now(request, expires).map_err(failure)?;
-        validate()?;
-        let result = self.restore_private(entry, expires).map(drop);
-        drop(worker);
-        drop(pin);
-        validate()?;
-        result.map_err(failure)
+
+        // A dropped wait cancels a queued probe. Once mapping starts the
+        // worker must retain both leases until the private store is gone.
+        let manager = self.clone();
+        let generation = entry.clone();
+        let probe = self.tasks.blocking(move || {
+            let _pin = pin;
+            let _worker = worker;
+            manager.validate_probe(&generation, deadline)?;
+            manager
+                .restore_private(&generation, expires)
+                .map(drop)
+                .map_err(failure)
+        });
+        let wait = {
+            let _reactor = self.tasks.enter();
+            tokio::time::timeout_at(
+                deadline.into(),
+                tokio_util::task::AbortOnDropHandle::new(probe),
+            )
+        };
+        let result = wait.await;
+        self.validate_probe(entry, deadline)?;
+        match result {
+            Ok(Ok(status)) => status,
+            Ok(Err(_)) | Err(_) => Err(LifecycleError::Unavailable),
+        }
     }
 }
 
