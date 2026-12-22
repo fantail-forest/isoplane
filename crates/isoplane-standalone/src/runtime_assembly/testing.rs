@@ -2,7 +2,7 @@
 use super::*;
 use crate::configuration::CommandInputs;
 use isoplane_contracts::identity::Revision;
-use isoplane_contracts::lifecycle::RevisionRegistration;
+use isoplane_contracts::lifecycle::{RegistrationSource, RevisionRegistration};
 use isoplane_local::catalog::testing::DeploymentPin;
 
 #[cfg(test)]
@@ -166,12 +166,15 @@ impl StandaloneFixture {
     }
 
     async fn install(&self, installed: DeploymentPin) -> anyhow::Result<RevisionRegistration> {
-        let source = installed.source();
         let offered = self.runtime.candidates.published(installed)?;
         let reference = offered.receipt().template();
         let registration = self
             .engine()
-            .register(&reference.revision, reference.clone(), source)
+            .register(
+                &reference.revision,
+                reference.clone(),
+                RegistrationSource::Candidate,
+            )
             .await?;
         drop(offered);
         tracing::info!(revision=%reference.revision,"prepared deployment registered");

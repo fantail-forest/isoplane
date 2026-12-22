@@ -1,7 +1,5 @@
 use crate::catalog::{DeploymentRecords, PublicationIntent};
 use isoplane_contracts::lifecycle::PublicationCondition;
-#[cfg(test)]
-use isoplane_contracts::lifecycle::RegistrationSource;
 use isoplane_contracts::lifecycle::TemplateReference;
 use isoplane_contracts::lifecycle::{SelectionAuthority, SelectionProof, SelectionVerifier};
 use isoplane_providers::application_metadata_source::{Descriptor, RecordError as MetadataError};

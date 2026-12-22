@@ -509,9 +509,13 @@ fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
     let candidate = RegistrationPins::new(&records)
         .candidate(receipt.clone())
         .unwrap();
-    assert!(matches!(candidate.source(), RegistrationSource::Candidate));
+    assert!(candidate.selection(&records, &receipt).unwrap().verify());
     drop(candidate);
     let selected = records.load("owner", &["app"]).unwrap();
+    assert!(matches!(
+        selected[0].backing.selection(&records, &receipt),
+        Err(RecordError::Identity(_))
+    ));
     let proof = selected[0].proof.clone();
     let image = receipt.template();
     let verifier = records.verifier();

@@ -6,17 +6,13 @@ use crate::{
     catalog::{DeploymentLock, DeploymentRecords, RecordError, SelectionRead},
     protected::{Directory, PrivateFileError},
 };
-use isoplane_contracts::{
-    identity::Revision,
-    lifecycle::{RegistrationSource, SelectionProof},
-};
+use isoplane_contracts::identity::Revision;
 use isoplane_providers::application_metadata_source::RecordError as MetadataError;
 use isoplane_providers::artifact_manager::ArtifactError;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 /// The selected artifact and the lease keeping its recovery pathname available.
 pub struct DeploymentPin {
-    source: RegistrationSource,
     /// Preparation reference selected for the application.
     receipt: DeploymentReceipt,
     lease: Arc<ArtifactLease>,
@@ -29,7 +25,8 @@ enum PinAuthority {
         producer: Weak<DeploymentLock>,
     },
     Readback,
-    Reader(DeploymentRecords),
+    Candidate(DeploymentRecords),
+    Selected(DeploymentRecords),
 }
 
 impl DeploymentPin {
@@ -61,12 +58,6 @@ impl DeploymentPin {
         self.lease.pending()
     }
 
-    /// Whether registration needs a first-use decision or already has a durable selection.
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn source(&self) -> RegistrationSource {
-        self.source.clone()
-    }
-
     /// Pin the artifact produced under an exclusive staging lease.
     pub(crate) fn from_publication(
         owner: &str,
@@ -75,7 +66,6 @@ impl DeploymentPin {
         lease: ArtifactLease,
     ) -> Self {
         Self {
-            source: RegistrationSource::Candidate,
             receipt,
             lease: lease.into(),
             authority: PinAuthority::Publisher {
@@ -94,7 +84,6 @@ impl DeploymentPin {
     /// readback pin cannot trigger retirement while it verifies staging.
     pub(crate) fn readback(&self) -> Self {
         Self {
-            source: RegistrationSource::Candidate,
             receipt: self.receipt.clone(),
             lease: self.lease.clone(),
             authority: PinAuthority::Readback,
@@ -121,11 +110,6 @@ pub struct RegistrationPin {
 }
 
 impl RegistrationPin {
-    #[cfg(test)]
-    pub(crate) fn source(&self) -> RegistrationSource {
-        self.pin.source()
-    }
-
     /// Transfer only the right to verify the live claim. Reopening the
     /// artifact later cannot authorize a decision for this registration.
     pub(crate) fn selection(
@@ -134,8 +118,7 @@ impl RegistrationPin {
         receipt: &DeploymentReceipt,
     ) -> Result<PendingClaim, RecordError> {
         if self.receipt() != receipt
-            || !matches!(self.pin.source, RegistrationSource::Candidate)
-            || !matches!(&self.pin.authority, PinAuthority::Reader(issuer) if issuer.same_installation(records))
+            || !matches!(&self.pin.authority, PinAuthority::Candidate(issuer) if issuer.same_installation(records))
         {
             return Err(RecordError::Identity(receipt.policy().name.clone()));
         }
@@ -159,7 +142,8 @@ impl RegistrationPin {
     }
 
     pub(crate) fn retain_for_execution(&self, tasks: &ArtifactRetirements) {
-        if let PinAuthority::Reader(store) = &self.pin.authority {
+        if let PinAuthority::Candidate(store) | PinAuthority::Selected(store) = &self.pin.authority
+        {
             self.retired.get_or_init(|| {
                 LastReader::new(
                     tasks,
@@ -210,10 +194,9 @@ impl RegistrationPins {
         &self,
         read: &SelectionRead<'_>,
         receipt: DeploymentReceipt,
-        proof: SelectionProof,
     ) -> Result<Arc<RegistrationPin>, RecordError> {
         read.verify(&self.records)?;
-        let pin = self.open(receipt, RegistrationSource::Selected(proof))?;
+        let pin = self.open(receipt, PinAuthority::Selected(self.records.clone()))?;
         self.offer(pin)
     }
 
@@ -227,7 +210,7 @@ impl RegistrationPins {
                 .records
                 .transaction()
                 .map_err(|error| error.read_failure())?;
-            self.open(receipt, RegistrationSource::Candidate)
+            self.open(receipt, PinAuthority::Candidate(self.records.clone()))
                 .map_err(|error| error.read_failure())?
         };
         self.offer(pin).map_err(|_| MetadataError::Stale)
@@ -244,7 +227,7 @@ impl RegistrationPins {
     fn open(
         &self,
         receipt: DeploymentReceipt,
-        source: RegistrationSource,
+        authority: PinAuthority,
     ) -> Result<DeploymentPin, RecordError> {
         let records = &self.records;
         let directory = records
@@ -253,10 +236,9 @@ impl RegistrationPins {
         let lease = ArtifactLease::existing(directory)?
             .ok_or_else(|| RecordError::Busy(receipt.policy().name.clone()))?;
         Ok(DeploymentPin {
-            source,
             receipt,
             lease: Arc::new(lease),
-            authority: PinAuthority::Reader(records.clone()),
+            authority,
         })
     }
 
