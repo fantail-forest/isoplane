@@ -224,6 +224,14 @@ impl WasmSandbox {
     }
 }
 
+enum ImageOrigin {
+    #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
+    Unchanged,
+    Initialized {
+        base: Option<[u8; 32]>,
+    },
+}
+
 impl TemplateImage {
     /// Capture an admitted whole module without an initializer using its
     /// verified native mapping. No second compilation is needed.
@@ -233,31 +241,69 @@ impl TemplateImage {
         target: ImageTarget<'_>,
         identity: PreparedIdentity,
     ) -> Result<PreparedTemplate> {
-        let native = self
-            .inner
-            .module()
-            .serialize()
-            .map_err(|e| PreparedError::Engine(e.into()))?;
-        let state = state::State::capture(self);
-        let payloads = [
-            native,
+        self.encode_image(
+            target,
+            identity,
             self.inner.image.encoded().to_vec(),
-            postcard::to_allocvec(&state)?,
-        ];
+            &state::State::capture(self),
+            ImageOrigin::Unchanged,
+        )
+    }
+
+    /// Record each payload once. The initialized module identity covers
+    /// the same ordered digests that a reader checks against the files.
+    fn encode_image(
+        &self,
+        target: ImageTarget<'_>,
+        identity: PreparedIdentity,
+        memory: Vec<u8>,
+        state: &state::State,
+        origin: ImageOrigin,
+    ) -> Result<PreparedTemplate> {
+        let base = match origin {
+            #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
+            ImageOrigin::Unchanged => None,
+            ImageOrigin::Initialized { base } => base,
+        };
+        let native = match base {
+            Some(_) => Vec::new(),
+            None => self
+                .inner
+                .module()
+                .serialize()
+                .map_err(|error| PreparedError::Engine(error.into()))?,
+        };
+        let payloads = [native, memory, postcard::to_allocvec(state)?];
+        let files = payloads
+            .each_ref()
+            .map(|bytes| files::FileRecord::new(bytes));
+        let module_hash = match origin {
+            #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
+            ImageOrigin::Unchanged => self.hash.0,
+            ImageOrigin::Initialized { .. } => {
+                let mut hash = blake3::Hasher::new();
+                hash.update(b"isoplane.initialization-layer.v1\0");
+                hash.update(&self.hash.0);
+                hash.update(&postcard::to_allocvec(&identity)?);
+                hash.update(&postcard::to_allocvec(&base)?);
+                for record in &files {
+                    hash.update(&record.hash);
+                }
+                *hash.finalize().as_bytes()
+            }
+        };
+        let manifest = Manifest {
+            magic: MAGIC,
+            format: FORMAT,
+            abi_rev: self.abi_rev,
+            engine: target.compiler.to_owned(),
+            identity,
+            module_hash,
+            files,
+            base,
+        };
         Ok(PreparedTemplate {
-            data: PreparedTemplateData {
-                manifest: Manifest {
-                    magic: MAGIC,
-                    format: FORMAT,
-                    abi_rev: isoplane_contracts::guest::ABI_REV,
-                    engine: target.compiler.to_owned(),
-                    identity,
-                    module_hash: self.hash.0,
-                    files: std::array::from_fn(|index| files::FileRecord::new(&payloads[index])),
-                    base: None,
-                },
-                payloads,
-            },
+            data: PreparedTemplateData { manifest, payloads },
         })
     }
 }

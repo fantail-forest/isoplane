@@ -264,7 +264,7 @@ pub(super) fn open_verified(
         let sources = ReadAheadSources::new(&baseline.source, &encoded.source, manifest);
         sources.advise(prefetch)?;
         let state: State = postcard::from_bytes(&encoded.bytes)?;
-        let working_set = sources.select(directory, &state.prefetch)?;
+        let working_set = sources.select(directory, state.read_ahead())?;
         Ok(Verified {
             native,
             baseline,

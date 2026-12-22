@@ -1,6 +1,6 @@
 use super::{
-    files, state::State, Manifest, PreparedError, PreparedIdentity, PreparedPayload,
-    PreparedTemplate, PreparedTemplateData, ReadAhead, Result, FORMAT, MAGIC,
+    state::State, ImageOrigin, PreparedError, PreparedIdentity, PreparedPayload, PreparedTemplate,
+    ReadAhead, Result,
 };
 use crate::wasm_sandbox::{
     image::{state::CapturedState, MemoryLayer, TemplateImage},
@@ -131,13 +131,6 @@ impl TemplateImage {
         let captured = instance
             .capture_mutable_state()
             .map_err(PreparedError::Engine)?;
-        let mut state = State::capture(self);
-        state.memory_pages = captured.memory_pages;
-        state.prepared_resources = resources;
-        state.has_initialize = capture == LayerKind::RuntimeBaseline;
-        for (global, &captured_value) in state.mut_globals.iter_mut().zip(&captured.globals) {
-            global.value = captured_value;
-        }
         let image = if base.is_some() {
             MemoryLayer::from_overlay(
                 instance.memory(),
@@ -157,44 +150,15 @@ impl TemplateImage {
                 length_bytes: selected.end - selected.start,
             });
         }
-        state.prefetch = prefetch;
+        let state = State::initialized(self, &captured, resources, capture, prefetch);
         state.validate(&image, target.memory_limit)?;
-        let native = match base {
-            Some(_) => Vec::new(),
-            None => self
-                .inner
-                .module()
-                .serialize()
-                .map_err(|error| PreparedError::Engine(error.into()))?,
-        };
-        let payloads = [
-            native,
-            image.encoded().to_vec(),
-            postcard::to_allocvec(&state)?,
-        ];
-        let mut hash = blake3::Hasher::new();
-        hash.update(b"isoplane.initialization-layer.v1\0");
-        hash.update(&self.hash.0);
-        hash.update(&postcard::to_allocvec(&identity)?);
-        hash.update(&postcard::to_allocvec(&base)?);
-        for bytes in &payloads {
-            hash.update(blake3::hash(bytes).as_bytes());
-        }
-        let prepared = PreparedTemplate {
-            data: PreparedTemplateData {
-                manifest: Manifest {
-                    magic: MAGIC,
-                    format: FORMAT,
-                    abi_rev: self.abi_rev,
-                    engine: target.compiler.to_owned(),
-                    identity,
-                    module_hash: *hash.finalize().as_bytes(),
-                    files: std::array::from_fn(|index| files::FileRecord::new(&payloads[index])),
-                    base,
-                },
-                payloads,
-            },
-        };
+        let prepared = self.encode_image(
+            target,
+            identity,
+            image.into_encoded(),
+            &state,
+            ImageOrigin::Initialized { base },
+        )?;
         Ok((prepared, captured))
     }
 }

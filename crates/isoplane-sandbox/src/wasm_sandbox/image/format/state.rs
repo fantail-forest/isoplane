@@ -12,14 +12,14 @@ use crate::wasm_sandbox::{
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct State {
-    pub(super) prefetch: Vec<super::ReadAhead>,
-    pub(super) application_files: crate::wasm_sandbox::GuestFiles,
-    pub(super) memory_pages: u32,
-    pub(super) prepared_resources: isoplane_contracts::guest::native_io::PreparedResources,
-    pub(super) mut_globals: Vec<TemplateGlobal>,
-    pub(super) tables: Vec<TemplateTable>,
-    pub(super) table_nullness: Vec<Vec<bool>>,
-    pub(super) has_initialize: bool,
+    prefetch: Vec<super::ReadAhead>,
+    application_files: crate::wasm_sandbox::GuestFiles,
+    memory_pages: u32,
+    prepared_resources: isoplane_contracts::guest::native_io::PreparedResources,
+    mut_globals: Vec<TemplateGlobal>,
+    tables: Vec<TemplateTable>,
+    table_nullness: Vec<Vec<bool>>,
+    has_initialize: bool,
 }
 
 impl State {
@@ -35,6 +35,30 @@ impl State {
             table_nullness: inner.table_nullness.clone(),
             has_initialize: inner.has_initialize,
         }
+    }
+
+    /// The stored shape remains the template's. Only values established
+    /// by the completed initializer replace the original state.
+    pub(super) fn initialized(
+        template: &TemplateImage,
+        captured: &crate::wasm_sandbox::image::CapturedState,
+        resources: isoplane_contracts::guest::native_io::PreparedResources,
+        kind: super::LayerKind,
+        prefetch: Vec<super::ReadAhead>,
+    ) -> Self {
+        let mut state = Self::capture(template);
+        state.memory_pages = captured.memory_pages;
+        state.prepared_resources = resources;
+        state.has_initialize = kind == super::LayerKind::RuntimeBaseline;
+        for (global, &value) in state.mut_globals.iter_mut().zip(&captured.globals) {
+            global.value = value;
+        }
+        state.prefetch = prefetch;
+        state
+    }
+
+    pub(super) fn read_ahead(&self) -> &[super::ReadAhead] {
+        &self.prefetch
     }
 
     pub(super) fn filesystem(

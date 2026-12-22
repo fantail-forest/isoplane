@@ -284,6 +284,14 @@ impl MemoryLayer {
         self.storage.as_ref().as_ref()
     }
 
+    /// A newly packed layer can give its buffer directly to the encoder.
+    pub(super) fn into_encoded(mut self) -> Vec<u8> {
+        if let Some(ImageStorage::Owned(bytes)) = Arc::get_mut(&mut self.storage) {
+            return std::mem::take(bytes);
+        }
+        self.encoded().to_vec()
+    }
+
     #[cfg(test)]
     fn from_storage(storage: ImageStorage, max_memory_bytes: usize) -> Result<Self, &'static str> {
         Self::from_storage_over(storage, None, max_memory_bytes)
