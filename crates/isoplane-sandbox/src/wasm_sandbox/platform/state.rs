@@ -1,5 +1,6 @@
 use crate::wasm_sandbox::api::{ExecutableLease, RetainedBytes};
 
+mod operations;
 mod scopes;
 use crate::wasm_sandbox::{
     resources::{GuestResourceLimits, GuestResourceTable, ResourceCount, ResourceLimits},
@@ -48,11 +49,11 @@ pub struct InstancePlatform {
     streams: RequestStreams,
     #[cfg(feature = "rust-guests")]
     buffers: RetainedBytes,
-    pub(super) resources: GuestResourceTable,
+    resources: GuestResourceTable,
     clock_ms: AtomicU64,
     trap_latch: Mutex<Option<TrapCode>>,
     #[cfg(feature = "rust-guests")]
-    pub(super) spans: super::traces::TraceSpans,
+    spans: super::traces::TraceSpans,
 }
 
 impl InstancePlatform {
@@ -182,12 +183,8 @@ impl InstancePlatform {
         self.grant.runtime_config_get(out)
     }
 
-    #[cfg(feature = "rust-guests")]
-    pub(super) fn outbound_buffers(&self) -> RetainedBytes {
-        self.buffers.share()
-    }
-
-    pub(super) fn connection_owner(&self) -> &crate::wasm_sandbox::ConnectionOwner {
+    #[cfg(test)]
+    fn connection_owner(&self) -> &crate::wasm_sandbox::ConnectionOwner {
         &self.network
     }
 
@@ -257,6 +254,31 @@ impl InstancePlatform {
     #[cfg(feature = "test-util")]
     pub fn native_resources(&self) -> &GuestResourceTable {
         &self.resources
+    }
+}
+
+#[cfg(feature = "rust-guests")]
+impl InstancePlatform {
+    pub(super) fn begin_trace(&self, payload: &[u8]) -> Option<super::traces::SpanId> {
+        let dispatch = self.current();
+        if let Some(id) = self.spans.begin(
+            dispatch.id(),
+            payload,
+            self.slice_clock_ms(),
+            *self.resource_limits(),
+        ) {
+            return Some(id);
+        }
+        if dispatch.first_dropped_span() {
+            tracing::warn!(tenant = %self.tenant(), instance = %self.instance(),
+                dispatch = dispatch.id().number(), span_limit = self.resource_limits().trace_spans,
+                name_bytes_limit = self.resource_limits().trace_name_bytes, "guest trace spans truncated");
+        }
+        None
+    }
+
+    pub(super) fn end_trace(&self, id: super::traces::SpanId) {
+        self.spans.end(id, self.tenant());
     }
 }
 

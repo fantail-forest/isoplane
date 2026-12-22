@@ -1,18 +1,16 @@
+use super::InstancePlatform;
 use super::NativeRequest;
-use super::{DispatchScope, InstancePlatform};
 use std::sync::Arc;
 
 use super::{BindingError, GuestImport};
 #[cfg(feature = "rust-guests")]
-use crate::wasm_sandbox::{outbound_http::OutboundHttp, resources::BodyHandle};
-use crate::wasm_sandbox::{RequestStreams, ResponseHandle};
+use crate::wasm_sandbox::resources::BodyHandle;
+use crate::wasm_sandbox::ResponseHandle;
 use isoplane_contracts::guest::imports::{HostImport, ImportKind};
 use isoplane_contracts::guest::status::TrapCode;
 
-use crate::wasm_sandbox::api::{
-    ControlSignal, Operation, OperationError, OperationKind, SignalResult,
-};
-use crate::wasm_sandbox::api::{NativeIo, OperationContext};
+#[cfg(feature = "test-util")]
+use crate::wasm_sandbox::api::NativeIo;
 use isoplane_contracts::identity::{DispatchId, OperationId};
 use isoplane_contracts::streams::StreamError;
 
@@ -30,70 +28,11 @@ impl ServingPlatform {
         }
     }
 
-    fn work_cancelled(&self, owner: &DispatchScope) -> bool {
-        owner.cancelled() || self.platform.current().cancelled()
-    }
-
-    fn native_dispatch(&self) -> Option<Arc<DispatchScope>> {
-        match self.native_owner {
-            DispatchId::NONE => Some(self.platform.current()),
-            DispatchId::BACKGROUND => Some(self.platform.retained()),
-            owner => self.platform.dispatch(owner),
-        }
-    }
-
     #[cfg(feature = "rust-guests")]
-    fn outbound<'a>(&'a self, context: &'a OperationContext) -> OutboundHttp<'a> {
-        OutboundHttp::new(
-            self.platform.connection_owner(),
-            &self.platform.resources,
-            context.connections(),
-        )
-    }
-
-    fn request_turn(&self, dispatch: DispatchId) -> Option<OperationId> {
-        let (target, signal) = match dispatch {
-            DispatchId::NONE => return None,
-            DispatchId::BACKGROUND => (self.platform.retained(), ControlSignal::Background),
-            id => (self.platform.dispatch(id)?, ControlSignal::Continuation),
-        };
-        let ctx = self.platform.context_for(&target)?;
-        match ctx.signal(signal) {
-            SignalResult::ControlId(id) => Some(id),
-            SignalResult::BackgroundRequested | SignalResult::Inactive => None,
-        }
-    }
-
-    /// Launch refusal gives the caller zero and produces no completion.
-    fn launch(
+    fn decode_fetch(
         &self,
-        owner: Option<Arc<DispatchScope>>,
-        kind: OperationKind,
-        start: impl FnOnce(Operation<'_>, &DispatchScope, &OperationContext),
-    ) -> Option<OperationId> {
-        let owner = owner?;
-        let context = self.platform.context_for(&owner)?;
-        let Ok(operation) = Operation::begin(context, kind) else {
-            #[cfg(feature = "test-util")]
-            self.platform.launch_refused();
-            tracing::warn!(
-                tenant = %self.platform.tenant(), instance = %self.platform.instance(),
-                dispatch = owner.id().number(), import = kind.import().name(),
-                "pending-futures cap refused an operation"
-            );
-            return None;
-        };
-        let id = operation.id();
-        if self.work_cancelled(&owner) {
-            operation.settle(Err(OperationError::Cancelled));
-        } else {
-            start(operation, &owner, context);
-        }
-        Some(id)
-    }
-
-    #[cfg(feature = "rust-guests")]
-    pub(super) fn decode<T: serde::de::DeserializeOwned>(&self, payload: &[u8]) -> Option<T> {
+        payload: &[u8],
+    ) -> Option<isoplane_contracts::guest::calls::FetchRequest> {
         match postcard::from_bytes(payload) {
             Ok(v) => Some(v),
             Err(e) => {
@@ -110,15 +49,7 @@ impl ServingPlatform {
         &mut self,
         prepared: &isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<(), BindingError> {
-        let now = self
-            .native_dispatch()
-            .as_deref()
-            .and_then(|owner| self.platform.context_for(owner))
-            .map_or_else(tokio::time::Instant::now, OperationContext::reactor_now);
-        self.platform.resources.restore_prepared(prepared, now).map_err(|error| {
-            tracing::warn!(tenant = %self.platform.tenant(), instance = %self.platform.instance(), %error, "prepared native resources refused");
-            BindingError::InvalidRequest("invalid prepared native resources")
-        })
+        self.platform.restore_resources(self.native_owner, prepared)
     }
 
     pub(super) fn memory_limit_bytes(&self) -> u64 {
@@ -132,92 +63,32 @@ impl ServingPlatform {
         isoplane_contracts::guest::native_io::Response,
         isoplane_contracts::guest::native_io::Error,
     > {
-        let owner = self.native_dispatch().ok_or_else(|| {
-            isoplane_contracts::guest::native_io::Error::Denied(
-                "native I/O dispatch has ended".into(),
-            )
-        })?;
-        let context = self.platform.context_for(&owner);
-        super::native::apply(
-            &self.platform.resources,
-            request,
-            NativeIo::bind(self.platform.connection_owner(), context),
-            || self.work_cancelled(&owner),
-        )
+        self.platform.apply_native(self.native_owner, request)
     }
 
     pub(super) fn call_future(&mut self, call: GuestImport<'_>) -> Option<OperationId> {
         match call.import {
-            HostImport::DispatchReady => {
-                self.request_turn(DispatchId::from_number(call.scalars[0]))
-            }
-            HostImport::ReqBodyRead => self.launch(
-                self.platform
-                    .dispatch(DispatchId::from_number(call.scalars[1])),
-                OperationKind::UploadRead,
-                |operation, owner, _| {
-                    RequestStreams::begin_read(owner.exchange(), operation, call.scalars[0] as i32)
-                },
+            HostImport::DispatchReady => self
+                .platform
+                .request_turn(DispatchId::from_number(call.scalars[0])),
+            HostImport::ReqBodyRead => self.platform.read_request(
+                DispatchId::from_number(call.scalars[1]),
+                call.scalars[0] as i32,
             ),
-            HostImport::RespWrite => {
-                let handle = ResponseHandle::from_guest(call.scalars[0] as u32)?;
-                let streams = self.platform.streams();
-                let owner = streams
-                    .owner(&handle)
-                    .and_then(|id| self.platform.dispatch(id));
-                self.launch(
-                    owner,
-                    OperationKind::ResponseWrite,
-                    |operation, owner, _| {
-                        streams.write(owner.exchange(), operation, &handle, call.payload)
-                    },
-                )
-            }
-            #[cfg(feature = "rust-guests")]
-            HostImport::ClockDeadlineIn => self.launch(
-                Some(self.platform.current()),
-                OperationKind::Deadline,
-                |operation, _, _| {
-                    self.platform
-                        .resources
-                        .arm_deadline(operation, std::time::Duration::from_millis(call.scalars[0]))
-                },
+            HostImport::RespWrite => self.platform.write_response(
+                ResponseHandle::from_guest(call.scalars[0] as u32)?,
+                call.payload,
             ),
             #[cfg(feature = "rust-guests")]
-            HostImport::HttpFetch => self.launch(
-                Some(self.platform.current()),
-                OperationKind::Fetch,
-                |operation, _, context| {
-                    let Some(req) =
-                        self.decode::<isoplane_contracts::guest::calls::FetchRequest>(call.payload)
-                    else {
-                        return operation.settle(Err(OperationError::Denied(
-                            "malformed fetch request".into(),
-                        )));
-                    };
-                    let Some(transport) = context.http() else {
-                        return operation.settle(Err(OperationError::Cancelled));
-                    };
-                    self.outbound(context).fetch(
-                        operation,
-                        transport,
-                        req,
-                        self.platform.outbound_buffers(),
-                    )
-                },
-            ),
+            HostImport::ClockDeadlineIn => self
+                .platform
+                .deadline(std::time::Duration::from_millis(call.scalars[0])),
             #[cfg(feature = "rust-guests")]
-            HostImport::HttpBodyRead => self.launch(
-                Some(self.platform.current()),
-                OperationKind::BodyRead,
-                |operation, _, context| {
-                    self.outbound(context).read(
-                        operation,
-                        BodyHandle(call.scalars[0] as u32),
-                        call.scalars[1] as u32,
-                    )
-                },
-            ),
+            HostImport::HttpFetch => self.platform.fetch(|| self.decode_fetch(call.payload)),
+            #[cfg(feature = "rust-guests")]
+            HostImport::HttpBodyRead => self
+                .platform
+                .read_body(BodyHandle(call.scalars[0] as u32), call.scalars[1] as u32),
             _ => {
                 self.platform.latch_trap(TrapCode::Protocol);
                 None
@@ -229,9 +100,16 @@ impl ServingPlatform {
         match call.import {
             HostImport::LogEmit => self.log_emit(call.payload, call.scalars),
             #[cfg(feature = "rust-guests")]
-            HostImport::TraceSpanBegin => self.trace_span_begin(call.payload),
+            HostImport::TraceSpanBegin => self
+                .platform
+                .begin_trace(call.payload)
+                .map_or(0, |id| i64::from(id.0)),
             #[cfg(feature = "rust-guests")]
-            HostImport::TraceSpanEnd => self.trace_span_end(call.scalars[0] as i32),
+            HostImport::TraceSpanEnd => {
+                self.platform
+                    .end_trace(super::traces::SpanId(call.scalars[0] as i32));
+                0
+            }
 
             HostImport::WorkerHandoff => i64::from(self.platform.handoff_requested()),
             HostImport::NativeIoDispatch => {
@@ -240,9 +118,7 @@ impl ServingPlatform {
             }
 
             HostImport::FutureCancel => {
-                if let Some(ctx) = self.platform.context_for(&self.platform.current()) {
-                    ctx.discard_id(call.scalars[0].into());
-                }
+                self.platform.cancel_operation(call.scalars[0].into());
                 0
             }
             HostImport::ReqBodyCanHaveBody => {
@@ -312,21 +188,13 @@ impl ServingPlatform {
         self.platform.instance()
     }
     pub(super) fn test_native_io<T>(&self, call: impl FnOnce(NativeIo<'_>) -> T) -> T {
-        let owner = self.native_dispatch();
-        let context = owner
-            .as_deref()
-            .and_then(|scope| self.platform.context_for(scope));
-        call(NativeIo::bind(self.platform.connection_owner(), context))
+        self.platform.with_native_fixture(self.native_owner, call)
     }
 }
 
 impl ServingPlatform {
     fn req_body_can_have_body(&self, owner: DispatchId) -> i64 {
-        if let Some(present) = self
-            .platform
-            .dispatch(owner)
-            .and_then(|owner| owner.exchange().can_have_body().ok())
-        {
+        if let Some(present) = self.platform.can_have_body(owner) {
             return i64::from(present);
         }
         self.platform
@@ -335,17 +203,7 @@ impl ServingPlatform {
     }
 
     fn resp_new(&self, payload: &[u8], owner: DispatchId) -> i64 {
-        let Some(dispatch) = self.platform.dispatch(owner) else {
-            return 0;
-        };
-        match self.platform.streams().start(
-            dispatch.exchange(),
-            dispatch.cancelled(),
-            payload,
-            self.platform
-                .context_for(&dispatch)
-                .map(OperationContext::executor),
-        ) {
+        match self.platform.start_response(owner, payload) {
             Ok(handle) => i64::from(handle.number()),
             Err(error) => self.response_refused(owner, error),
         }
@@ -390,33 +248,5 @@ impl ServingPlatform {
                 "guest log level outside 0..=4 recorded as error"
             );
         }
-    }
-}
-
-#[cfg(feature = "rust-guests")]
-impl ServingPlatform {
-    fn trace_span_begin(&self, payload: &[u8]) -> i64 {
-        let dispatch = self.platform.current();
-        if let Some(id) = self.platform.spans.begin(
-            dispatch.id(),
-            payload,
-            self.platform.slice_clock_ms(),
-            *self.platform.resource_limits(),
-        ) {
-            return i64::from(id.0);
-        }
-        if dispatch.first_dropped_span() {
-            tracing::warn!(tenant = %self.platform.tenant(), instance = %self.platform.instance(),
-                dispatch = dispatch.id().number(), span_limit = self.platform.resource_limits().trace_spans,
-                name_bytes_limit = self.platform.resource_limits().trace_name_bytes, "guest trace spans truncated");
-        }
-        0
-    }
-
-    fn trace_span_end(&self, id: i32) -> i64 {
-        self.platform
-            .spans
-            .end(super::traces::SpanId(id), self.platform.tenant());
-        0
     }
 }

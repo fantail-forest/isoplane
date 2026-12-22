@@ -65,7 +65,7 @@ impl DispatchScope {
         Self::bind(Exchange::request(dispatch, invocation, upload, reply))
     }
 
-    pub(in crate::wasm_sandbox::platform) fn exchange(&self) -> &Exchange {
+    pub(super) fn exchange(&self) -> &Exchange {
         &self.exchange
     }
 
@@ -118,7 +118,7 @@ impl DispatchScope {
     }
 
     #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox::platform) fn first_dropped_span(&self) -> bool {
+    pub(super) fn first_dropped_span(&self) -> bool {
         self.trace_dropped
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 Some(count.saturating_add(1))
@@ -341,21 +341,7 @@ impl InstancePlatform {
         (self.handoff)()
     }
 
-    #[cfg(feature = "test-util")]
-    pub(in crate::wasm_sandbox::platform) fn launch_refused(&self) {
-        if let Some(observe) = &self.refusal {
-            observe();
-        }
-    }
-
-    pub(in crate::wasm_sandbox::platform) fn retained(&self) -> Arc<DispatchScope> {
-        self.retained.clone()
-    }
-
-    pub(in crate::wasm_sandbox::platform) fn context_for<'a>(
-        &self,
-        owner: &'a DispatchScope,
-    ) -> Option<&'a OperationContext> {
+    pub(super) fn context_for<'a>(&self, owner: &'a DispatchScope) -> Option<&'a OperationContext> {
         let live = self.dispatches.lock();
         if live.closed
             || !(std::ptr::eq(owner, &*self.retained)
@@ -433,7 +419,7 @@ impl InstancePlatform {
 
     #[cfg(feature = "test-util")]
     pub fn test_retained(&self) -> Arc<DispatchScope> {
-        self.retained()
+        self.retained.clone()
     }
 
     #[cfg(feature = "test-util")]
